@@ -143,13 +143,13 @@ describe('the list', () => {
   test("another machine's /proc, as its perl prints it: its listeners, with who owns each", () => {
     const out = ['0\t0100007F:1F90\t111\t1234\tbun\t/home/a/gtm', '0\t0100007F:0BB8\t222\t\t\t', '1\t00000000000000000000000001000000:1538\t333\t2345\tvite\t/home/a/gtm/docs'].join('\n')
     const { listeners, owners } = parseRemotePorts(out)
-    expect(listeners.map((l) => l.port)).toEqual([8080, 3000, 5173])
+    expect(listeners.map((l) => l.port)).toEqual([8080, 3000, 5432])
     expect(owners.get(111)).toEqual({ pid: 1234, comm: 'bun', cwd: '/home/a/gtm' })
     expect(owners.has(222)).toBe(false)
     // the panel's answer is the same, whoever read /proc: the space's own folder marked
     expect(portsFrom(listeners, { owners, worktree: '/home/a/gtm' }).map((s) => [s.port, s.process, !!s.mine])).toEqual([
       [3000, 'bun', true],
-      [5173, 'vite', true],
+      [5432, 'vite', true],
       [8080, undefined, false],
     ])
   })
