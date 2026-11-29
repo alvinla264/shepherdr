@@ -150,9 +150,6 @@ export function SpacePanel({ place }: { place: Place }) {
             <SpaceTab key={i.id} item={i} on={i.id === item.id} />
           ))}
         </div>
-        <IconButton label={ui.sidebars.wide ? 'Narrow the space panel' : 'Widen the space panel'} pressed={ui.sidebars.wide} aria-controls="space-panel" onClick={toggleWide}>
-          {ui.sidebars.wide ? <NarrowIcon className={ic} /> : <WidenIcon className={ic} />}
-        </IconButton>
         <IconButton label="Hide space panel" onClick={togglePanel}>
           <XIcon className={ic} />
         </IconButton>

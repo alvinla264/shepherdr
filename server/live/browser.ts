@@ -37,12 +37,21 @@ export const profileOf = (task: string) => join(boxDir(), 'browser', task)
  *  an underscore can never be), so the two never share a session or a profile */
 export const SPACE_PREFIX = 'space_'
 
+/** one part of a place id, one way only: anything but letters, digits, dots and dashes as %<hex>, so no two places can
+ *  make the same session (a machine with an underscore and a space with a dash stay apart) */
+const part = (s: string) => s.replace(/[^A-Za-z0-9.-]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)
+
+/** `space_<machine>~<space>`, from a place id `p:<machine>:<space>`: unique per space, and a `~` no part can hold */
 export function spaceSession(place: string) {
-  return SPACE_PREFIX + place.replace(/^p:/, '').replace(/[^A-Za-z0-9.-]+/g, '-')
+  const id = place.replace(/^p:/, '')
+  const at = id.indexOf(':')
+  const machine = at < 0 ? '' : id.slice(0, at)
+  const name = at < 0 ? id : id.slice(at + 1)
+  return `${SPACE_PREFIX}${part(machine)}~${part(name)}`
 }
 
-/** one of Shepherdr's sessions for a space (never closed or swept as a task's) */
-export const isSpaceSession = (s: string) => s.startsWith(SPACE_PREFIX)
+/** one of Shepherdr's sessions for a space: exactly that shape, no path in it (never closed or swept as a task's) */
+export const isSpaceSession = (s: string) => /^space_[A-Za-z0-9.%-]*~[A-Za-z0-9.%-]+$/.test(s)
 
 /** the environment that puts a space's browser in its own session and profile */
 export function spaceEnv(place: string): Record<string, string> {

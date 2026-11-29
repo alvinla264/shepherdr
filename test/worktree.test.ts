@@ -62,6 +62,24 @@ describe("a space's folder", () => {
     await expect(spaceTree(repo, 'file', 'escape.txt')).rejects.toThrow('No such file.')
     rmSync(dir, { recursive: true, force: true })
   })
+
+  test('a folder that is not a git repo (a home space) is walked instead, and confined the same way', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shep-home-'))
+    mkdirSync(join(dir, 'notes'))
+    writeFileSync(join(dir, 'notes/today.md'), '# today\n')
+    mkdirSync(join(dir, 'node_modules/x'), { recursive: true })
+    writeFileSync(join(dir, 'node_modules/x/index.js'), 'x\n')
+    writeFileSync(join(dir, 'outside.txt'), 'not yours\n')
+    writeFileSync(join(tmpdir(), 'shep-home-outside.txt'), 'not yours\n')
+    symlinkSync(join(tmpdir(), 'shep-home-outside.txt'), join(dir, 'escape.txt'))
+    const { files } = await spaceTree(dir, 'files')
+    expect(files).toContain('notes/today.md')
+    expect(files).not.toContain('node_modules/x/index.js')
+    expect(await spaceTree(dir, 'file', 'notes/today.md')).toEqual({ path: 'notes/today.md', size: 8, text: '# today\n' })
+    for (const bad of ['../elsewhere', '/etc/passwd', 'escape.txt']) await expect(spaceTree(dir, 'file', bad)).rejects.toThrow('No such file.')
+    rmSync(join(tmpdir(), 'shep-home-outside.txt'), { force: true })
+    rmSync(dir, { recursive: true, force: true })
+  })
 })
 
 describe("a task's files", () => {

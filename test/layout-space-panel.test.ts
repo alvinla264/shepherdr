@@ -48,7 +48,8 @@ describe.skipIf(!browser)("a space's own side panel", () => {
       await port.waitFor()
       expect(await list.getByRole('button', { name: /3000/ }).textContent()).toContain('This space')
       await port.click()
-      await until(async () => fake.cdpCalls.some((c) => c.method === 'Page.navigate' && c.params.url === 'http://127.0.0.1:5173'), (ok) => ok)
+      const opened = await until(async () => fake.cdpCalls.some((c) => c.method === 'Page.navigate' && c.params.url === 'http://127.0.0.1:5173'), (ok) => ok)
+      expect(opened).toBe(true)
       // every command went to the space's session, never a task's
       const session = spaceSession('p:vm-str:gtm')
       expect(session).not.toMatch(/^[A-Za-z0-9]+-\d+$/)

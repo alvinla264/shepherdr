@@ -2,12 +2,13 @@
 
 - Every task has a shared browser, the Browser item of its side panel (a full-screen sheet on a phone). A space has one
   too, in its own side panel beside its coordinator chat: Browser and Files tabs on a desktop, rows of that chat's ⋯ menu
-  on a phone or tablet. Its session is named for the space (`space_<machine>-<space>`, in the `shepherdr` namespace, with
+  on a phone or tablet. Its session is named for the space (`space_<machine>~<space>`, in the `shepherdr` namespace, with
   a profile in `~/.shepherdr/browser/<session>`), never a task's, and it runs on the machine that runs the space: a space
   on another machine asks that machine over the peer link. It opens the same Servers list, whose ports are that
   machine's, and it closes on the same idle rule; there is no agent to take it over from or hand it back to, so the bar
   says Nobody is driving. Two browsers open at once (a task's and a space's) keep separate sessions and profiles.
-- Files there is read only and rooted at the space's folder (its repo, or the home folder for a home space): the same
+- Files there is read only and rooted at the space's folder (its repo, or the home folder for a home space, walked
+  without git: no `.git`, no `node_modules`): the same
   tree and the same rendering as a task's Files (Markdown as prose, HTML sealed in a frame, code as code), no diff, no
   writes, no uploads. It refuses anything outside that folder, exactly as a task's worktree does: git must list the file
   there and its real path must lie inside the folder, so `..`, an absolute path or a symlink leading out is refused.

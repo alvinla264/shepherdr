@@ -119,9 +119,15 @@ describe('a task’s browser', () => {
     expect(isSpaceSession(space.AGENT_BROWSER_SESSION)).toBe(true)
     // a space called "3" still makes no name the clean-up would take for a task's
     expect(/^[A-Za-z0-9]+-\d+$/.test(spaceSession('p:vm-test:3'))).toBe(false)
-    // each space its own, and the same space the same
+    // each space its own, and the same space the same: two names that differ only in a separator stay apart
     expect(spaceSession('p:vm-test:gtm')).not.toBe(spaceSession('p:vm-test:acme'))
     expect(spaceSession('p:vm-test:gtm')).toBe(spaceSession('p:vm-test:gtm'))
+    expect(spaceSession('p:vm-test:my_app')).not.toBe(spaceSession('p:vm-test:my-app'))
+    expect(spaceSession('p:vm_test:a')).not.toBe(spaceSession('p:vm-test:a'))
+    // and nothing that could lead out of the profiles folder is one
+    expect(isSpaceSession(spaceSession('p:vm-test:gtm'))).toBe(true)
+    expect(isSpaceSession('space_/../../inbox')).toBe(false)
+    expect(isSpaceSession('space_vm-test~..')).toBe(true)
   })
 
   test("a task's panel and a space's open their own sessions side by side, without fighting over one", async () => {

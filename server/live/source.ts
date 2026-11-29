@@ -34,7 +34,7 @@ import { sh, validateBase } from './engine/git.ts'
 import * as G from './engine/git.ts'
 import { Artifacts, browserChecker, type ArtifactRec, type Checker } from './artifacts.ts'
 import { Machines } from './machines.ts'
-import { agentEnv, BOX, boxHome } from './box.ts'
+import { agentEnv, BOX, boxHome, run as onBox } from './box.ts'
 import { fileType } from '../../shared/files.ts'
 import { Mirror } from './mirror.ts'
 import { claudeProjectDir, piSessionDir } from './readers/find.ts'
@@ -51,7 +51,7 @@ import { CATALOG, CLI_NAME, CLIS, kindOf, refuse, setForTask, repositorySection,
 import { startVoice } from './voice.ts'
 import { SECRET_NAME, secretPages, Vault } from './secrets.ts'
 import { diffFiles, diffPatch, listFiles, pullRequest, readFile, spaceTree } from './worktree.ts'
-import { readPorts } from './ports.ts'
+import { parseRemotePorts, portsFrom, readPorts, REMOTE_PROC } from './ports.ts'
 import { RequestedNewsMailbox } from './requested-news.ts'
 import { Unread } from './unread.ts'
 import { Monitor, meters, procLines, summary, topProcs, type HealthEvent, type Kind } from './health.ts'
@@ -865,7 +865,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       return this.onPeer(peer, `/api/space-files?${q}`)
     }
     const root = this.spaceRoot(ask.space)
-    if (!root || !existsSync(root)) throw new Error(`No space ${ask.space} here.`)
+    if (!root || !task.existsSync(root)) throw new Error(`No space ${ask.space} here.`)
     return ask.what === 'files' ? spaceTree(root, 'files') : spaceTree(root, 'file', ask.path)
   }
 
@@ -908,8 +908,18 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       return b.ports ?? []
     }
     const root = this.spaceRoot(space)
-    if (!root || !existsSync(root)) throw new Error(`No space ${space} here.`)
-    return readPorts({ worktree: root })
+    if (!root || !task.existsSync(root)) throw new Error(`No space ${space} here.`)
+    return this.listeners(root)
+  }
+
+  /** this user's loopback listeners on the machine this server is for: its own /proc here, or the other machine's over
+   *  SSH (a worker reads it, not the main machine's) */
+  private async listeners(worktree?: string): Promise<PortServer[]> {
+    if (!BOX) return readPorts({ worktree })
+    const r = await onBox(['perl', '-e', REMOTE_PROC], { timeoutMs: 20_000 })
+    if (r.code) return []
+    const { listeners, owners } = parseRemotePorts(r.out)
+    return portsFrom(listeners, { worktree, owners })
   }
 
   /* ---------- the localhost servers a task's machine listens on, for its browser panel ---------- */
@@ -927,7 +937,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     }
     const t = this.engine.tasks.find((x) => x.id === task && this.places.space(x.project))
     if (!t) throw new Error(`No task ${task}.`)
-    return readPorts({ worktree: t.worktree })
+    return this.listeners(t.worktree)
   }
 
   /* ---------- adding spaces ---------- */
