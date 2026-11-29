@@ -32,19 +32,6 @@ export function PanelToggle() {
   )
 }
 
-/** The space header's toggle for its own side panel (desktop) */
-export function SpacePanelToggle() {
-  const ui = useUI()
-  if (!registry.spacePanel.length) return null
-  const open = ui.sidebars.panelOpen
-  const label = open ? 'Hide space panel' : 'Show space panel'
-  return (
-    <IconButton label={label} pressed={open} aria-expanded={open} aria-controls="space-panel" onClick={togglePanel}>
-      <PanelIcon className={ic} />
-    </IconButton>
-  )
-}
-
 /** The task header's toggle for focus (desktop and tablet), beside the panel's: it hides the coordinator chat to the left
  *  (and places) and shows it again */
 export function FocusToggle({ task }: { task: Task }) {

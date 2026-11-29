@@ -37,7 +37,7 @@ import {
 } from './kernel.ts'
 import { PANE_MIN } from './panes.ts'
 import { ChatColumn, Frame, PanelColumn, PlacesColumn, PlacesToggle } from './Frame.tsx'
-import { FocusToggle, PanelSheet, PanelToggle, SpaceMenuRows, SpacePanel, SpacePanelSheet, SpacePanelToggle, TaskMenu, TaskPanel } from './Panel.tsx'
+import { FocusToggle, PanelSheet, PanelToggle, SpaceMenuRows, SpacePanel, SpacePanelSheet, TaskMenu, TaskPanel } from './Panel.tsx'
 import { Drawer as SlideDrawer, Stack } from './Stack.tsx'
 import { machineName, type Place, type Snapshot, type Task } from '@shared/types.ts'
 import {
@@ -324,7 +324,6 @@ function PlaceColumn({ place, pane }: { place: Place; pane?: number }) {
           <View key={i} place={place} />
         ))}
         <PlaceMarks place={place} />
-        {pane === undefined ? <SpacePanelToggle /> : null}
         <PlaceMenu place={place} pane={pane} />
         {pane === undefined ? null : <PaneButtons i={pane} />}
       </Head>

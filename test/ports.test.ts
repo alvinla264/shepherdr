@@ -148,9 +148,9 @@ describe('the list', () => {
     expect(owners.has(222)).toBe(false)
     // the panel's answer is the same, whoever read /proc: the space's own folder marked
     expect(portsFrom(listeners, { owners, worktree: '/home/a/gtm' }).map((s) => [s.port, s.process, !!s.mine])).toEqual([
-      [3000, 'bun', true],
+      [3000, undefined, false],
       [5432, 'vite', true],
-      [8080, undefined, false],
+      [8080, 'bun', true],
     ])
   })
 
