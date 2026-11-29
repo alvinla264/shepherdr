@@ -69,6 +69,20 @@ function inside(wt: string, rel: string) {
 
 const isBinary = (b: Uint8Array) => b.subarray(0, 8000).includes(0)
 
+/* ---------- a space's folder ---------- */
+
+/**
+ * A space's own folder, read only, for the space panel: its files, or one file, by the same rules as a task's worktree
+ * (git lists it there, and only when it really lies inside the folder: no `..`, no absolute path, no link leading out)
+ * and nothing it ignores.
+ */
+export async function spaceTree(root: string, what: 'files'): Promise<TreeFiles>
+export async function spaceTree(root: string, what: 'file', path: unknown): Promise<FileText>
+export async function spaceTree(root: string, what: 'files' | 'file', path?: unknown): Promise<TreeFiles | FileText> {
+  if (what === 'files') return listFiles(root)
+  return readFile(root, path)
+}
+
 const STATUS: Record<string, DiffFile['status']> = { A: 'added', M: 'modified', D: 'deleted', R: 'renamed', C: 'added', T: 'modified' }
 
 /** what the task changed against its base: committed or not, new files too, each with its lines added and taken out */

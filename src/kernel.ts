@@ -57,6 +57,18 @@ export interface PanelItem {
   View: FC<{ task: Task; chatKey: string }>
 }
 
+/**
+ * An item of a space's own side panel (Browser, Files): a tab in the panel beside its coordinator chat on a desktop, a
+ * row of that chat's ⋯ menu opening it as a full-screen sheet on a phone or tablet. Not tied to any task.
+ */
+export interface SpacePanelItem {
+  id: string
+  order: number
+  label: string
+  Icon: FC<{ className?: string }>
+  View: FC<{ place: Place; chatKey: string }>
+}
+
 export interface Registry {
   views: Partial<Views>
   /** parts drawn under a message's bubble (the reaction picker, artifacts, question cards) */
@@ -79,6 +91,8 @@ export interface Registry {
   agentMenu: { order: number; View: FC<{ chatKey: string }> }[]
   /** the items of an open task's side panel */
   taskPanel: PanelItem[]
+  /** the items of a space's own side panel, beside its coordinator chat */
+  spacePanel: SpacePanelItem[]
   /** replaces a chat's body (the terminal) */
   chatBody: { when: (ui: UI, chatKey: string) => boolean; View: FC<{ chatKey: string }> }[]
   /** takes over the composer box while it is on: a voice call, talk to type */
@@ -118,6 +132,7 @@ export const registry: Registry = {
   agentHeader: [],
   agentMenu: [],
   taskPanel: [],
+  spacePanel: [],
   chatBody: [],
   composerLive: [],
   composerAbove: [],
@@ -160,6 +175,7 @@ export function installPlugins(plugins: ClientPlugin[], enabled: string[], user:
   registry.agentHeader.sort(byOrder)
   registry.agentMenu.sort(byOrder)
   registry.taskPanel.sort(byOrder)
+  registry.spacePanel.sort(byOrder)
   registry.composerAbove.sort(byOrder)
   registry.composerSettings.sort(byOrder)
   registry.keys.sort(byOrder)
@@ -1353,6 +1369,11 @@ export function panelHere(ui: UI, snap: Snapshot) {
   return ui.device === 'desktop' && !ui.settings && !!agentChat(ui, snap)
 }
 
+/** a space's own side panel has a column here: a desktop at its coordinator chat (no task's chat in the middle) */
+export function spacePanelHere(ui: UI, snap: Snapshot | null) {
+  return ui.device === 'desktop' && !ui.settings && !!snap && !agentChat(ui, snap) && !panesHere(ui).length
+}
+
 /** the side panel item on screen now, if any: the open panel's tab on a desktop, the sheet on a phone or tablet */
 export function shownItem(ui: UI, snap: Snapshot): string | null {
   if (!agentChat(ui, snap)) return null
@@ -1390,6 +1411,11 @@ export function placesDrawn(ui: UI, snap: Snapshot | null, width = innerWidth) {
 /** open an item: the panel's tab on a desktop, a full-screen sheet on a phone or tablet */
 export function openItem(id: string) {
   setUI((ui) => (ui.device === 'desktop' ? { sidebars: { ...showPanel(ui.sidebars, true, innerWidth), item: id }, taskMenu: false } : { sheet: id, taskMenu: false, plus: null, pick: null }))
+}
+
+/** open one of a space's panel items: its tab on a desktop, a full-screen sheet on a phone or tablet */
+export function openSpaceItem(id: string) {
+  setUI((ui) => (ui.device === 'desktop' ? { sidebars: { ...showPanel(ui.sidebars, true, innerWidth), spaceItem: id }, menu: false } : { sheet: id, menu: false, plus: null, pick: null }))
 }
 
 /** close the sheet (its step in the history goes too) */

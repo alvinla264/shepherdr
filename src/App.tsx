@@ -24,6 +24,7 @@ import {
   listView,
   panelHere,
   placeOf,
+  spacePanelHere,
   registry,
   setUI,
   taskInMiddle,
@@ -36,7 +37,7 @@ import {
 } from './kernel.ts'
 import { PANE_MIN } from './panes.ts'
 import { ChatColumn, Frame, PanelColumn, PlacesColumn, PlacesToggle } from './Frame.tsx'
-import { FocusToggle, PanelSheet, PanelToggle, TaskMenu, TaskPanel } from './Panel.tsx'
+import { FocusToggle, PanelSheet, PanelToggle, SpaceMenuRows, SpacePanel, SpacePanelSheet, SpacePanelToggle, TaskMenu, TaskPanel } from './Panel.tsx'
 import { Drawer as SlideDrawer, Stack } from './Stack.tsx'
 import { machineName, type Place, type Snapshot, type Task } from '@shared/types.ts'
 import {
@@ -98,6 +99,7 @@ export default function App() {
       <div className="relative flex min-h-0 flex-1 flex-col">
         {device === 'phone' ? <PhoneLayout snap={snap} /> : <WideLayout snap={snap} />}
         <PanelSheet />
+        <SpacePanelSheet />
         {registry.overlays.map((O, i) => (
           <O key={i} />
         ))}
@@ -255,7 +257,7 @@ function PlaceMenu({ place, pane }: { place: Place; pane?: number }) {
   const arts = useUI((u) => u.arts === place.chat)
   // split, it opens in the focused pane: a click in a pane focuses it first
   const menu = useUI((u) => u.menu && (pane === undefined || u.split.pane === pane))
-  if (!registry.placeMenu.length) return null
+  if (!registry.placeMenu.length && !registry.spacePanel.length) return null
   const B = phone ? RoundButton : IconButton
   return (
     <div className="relative">
@@ -276,6 +278,13 @@ function PlaceMenu({ place, pane }: { place: Place; pane?: number }) {
               <View place={place} />
             </Fragment>
           ))}
+          {/* the space's own panel, as rows here: its tabs on a desktop, sheets on a phone or tablet */}
+          {registry.spacePanel.length ? (
+            <>
+              {registry.placeMenu.length ? <MenuSeparator /> : null}
+              <SpaceMenuRows place={place} />
+            </>
+          ) : null}
         </Menu>
       ) : null}
     </div>
@@ -315,6 +324,7 @@ function PlaceColumn({ place, pane }: { place: Place; pane?: number }) {
           <View key={i} place={place} />
         ))}
         <PlaceMarks place={place} />
+        {pane === undefined ? <SpacePanelToggle /> : null}
         <PlaceMenu place={place} pane={pane} />
         {pane === undefined ? null : <PaneButtons i={pane} />}
       </Head>
@@ -738,8 +748,10 @@ function WideLayout({ snap }: { snap: Snapshot }) {
   const settings = useUI((u) => !!u.settings)
   const desktop = useUI((u) => u.device === 'desktop')
   const docked = useStore((s) => placesDocked(s.ui, s.snap))
-  // the open task whose side panel has a column here
+  // the open task whose side panel has a column here, or the space's own beside its chat
   const panel = useUI((u) => (panelHere(u, snap) ? u.task : null))
+  const spacePanel = useStore((s) => spacePanelHere(s.ui, s.snap) && s.ui.sidebars.panelOpen)
+  const place = placeOf(snap, useUI((u) => u.place))
   const Settings = registry.views.settings
   if (settings && Settings && desktop)
     return (
@@ -751,8 +763,9 @@ function WideLayout({ snap }: { snap: Snapshot }) {
     )
   if (desktop) {
     const task = panel ? taskOf(snap, panel) : null
+    const space = !task && spacePanel ? place : null
     return (
-      <Frame places tasks panel={!!task}>
+      <Frame places tasks panel={!!task || !!space}>
         <Sidebar />
         <Middle snap={snap} />
         <TaskColumn snap={snap} />
@@ -760,6 +773,10 @@ function WideLayout({ snap }: { snap: Snapshot }) {
         {task ? (
           <PanelColumn>
             <TaskPanel task={task} />
+          </PanelColumn>
+        ) : space ? (
+          <PanelColumn id="space-panel" label="Space panel">
+            <SpacePanel place={space} />
           </PanelColumn>
         ) : null}
       </Frame>
