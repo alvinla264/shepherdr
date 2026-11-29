@@ -365,9 +365,9 @@ describe.skipIf(!browser)('the ⋯ menu is one design', () => {
       const menus = page.getByRole('menu')
       const gone = () => menus.waitFor({ state: 'detached' })
       // a tap or click on the chat, well away from it (the ⋯ menu comes down past the middle: space, search, the
-      // terminal, artifacts and the space's own panel)
+      // terminal, artifacts and the space's own panel; the phone keeps to the gutter left of the messages)
       const outside = async () => {
-        if (name === 'phone') await page.touchscreen.tap(viewport.width / 2, viewport.height - 180)
+        if (name === 'phone') await page.touchscreen.tap(8, viewport.height - 180)
         else await page.mouse.click(viewport.width / 2, viewport.height - 120)
       }
       await plus.click()
