@@ -1451,7 +1451,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       const text = state === 'other'
         ? `Its terminal is running ${program ?? 'another program'}, not the agent, so nothing was sent. Stop it and try again.`
         : key.includes('/')
-          ? 'Its agent isn’t running, so nothing was typed. What was sent waits, and goes in first once it is back.'
+          ? 'Its agent isn’t running, so nothing was typed. What was sent waits, and goes in first once it is back (or says so, with Retry, after ten minutes).'
           : 'Its agent isn’t running, so nothing was typed. Starting it again; what was sent waits for it.'
       const id = `missing:${key}:${now}`
       this.chats.post(key, { id, card: { id, text } })

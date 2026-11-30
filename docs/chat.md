@@ -8,7 +8,10 @@ Every agent, coordinator or task agent, gets the same chat.
 - Write to a busy agent any time: it goes in at once and steers the agent mid-turn (Claude Code, Codex and pi take it
   at their next step). It waits only while the agent shows a menu or permission prompt, where typed text could pick an
   option (the bubble says so, and it goes in once the prompt is answered), or while the agent is still starting.
-  Commands like /compact or a model change wait for the turn to end.
+  Commands like /compact or a model change wait for the turn to end. A wait never lasts forever: after ten minutes the
+  message stops standing in the way, so what you send next goes in ahead of it, and it is given back under its own words
+  as not sent, with Retry. What Shepherdr itself queued (a heartbeat, a news line, an answer typed on a card, which has
+  no bubble of its own) is never dropped: it keeps its place and goes in when it can.
 - Startup trust and MCP approval prompts appear as choice cards, even before the first message. The card keeps the
   CLI's screen text and offers Open terminal if it cannot read the choices. Answers are checked before messages go
   in. Only task worktrees Shepherdr creates are pre-trusted in Claude Code and Codex; a space you picked still asks.
@@ -25,7 +28,8 @@ Every agent, coordinator or task agent, gets the same chat.
   run?) is a card to answer, and what you write meanwhile waits for it. A command the CLI didn't run fails with Retry.
 - Nothing is typed into a terminal that no longer holds the agent. If its CLI exited (the pane is back at its shell)
   or something else runs there (an editor, a pager, a test), a message is not typed: one that was meant for the agent
-  waits for it and goes in first once it is back, and a terminal running another program is left alone, with the chat
+  waits for it and goes in first once it is back, and never holds up what you send next for more than ten minutes: after
+  that the waiting message is given back with Retry. A terminal running another program is left alone, with the chat
   saying which program holds it. The app's own Terminal panel still types as you do: you see the pane there.
 - Every chat shows what its agent does, calmly and in plain words (Claude Code and Codex, read from their logs). Just
   before a turn's last reply its steps sit as at most three quiet rows, each an icon for its kind (read, edit, run,

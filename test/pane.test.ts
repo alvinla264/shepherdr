@@ -107,7 +107,7 @@ describe('nothing is typed into a pane that is not the agent', () => {
     expect(sent).toMatchObject({ waiting: true, waitsFor: 'start' })
     const waited = a.waiting(key)
     expect(waited.map((o) => o.text)).toEqual(['Rename it to boards.'])
-    // it waits for the pane, with no deadline
+    // it waits for the pane; after holdFor without one it is given back to the screen, with Retry
     expect(waited[0].awaitsAgent).toBe(true)
     // the next launch: what waited is read before what the launch itself tells it, after the instructions a CLI takes
     // no flag for, and it keeps its own bubble
@@ -160,13 +160,68 @@ describe('nothing is typed into a pane that is not the agent', () => {
     expect(a.waiting(key)[0]).toMatchObject({ text: 'hello', awaitsAgent: true })
   })
 
-  test('what waits for a pane waits as long as it takes: no deadline fails it', async () => {
+  test('what waited for an agent whose pane lost it goes in once it is back, however long it waited', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.outbox = [{ id: 'waited', key, cid: 'w1', text: 'Rename it to boards.', at: Date.now() - a.holdFor - 60_000, awaitsAgent: true }]
+    // the pane holds the agent again: the next sweep sees that and it goes in, not skipped as stuck for good
+    for (let i = 0; i < 50 && !typed.length; i++) {
+      a.checkStranded()
+      await Bun.sleep(20)
+    }
+    expect(typed).toEqual(['message: Rename it to boards.'])
+    expect(a.waiting(key)).toHaveLength(0)
+  })
+
+  test('an old answer kept for an absent agent never makes your new message fail on its behalf', async () => {
+    const { a, key } = oneAgent(async () => shellAtPrompt())
+    a.outbox = [
+      { id: 'old', key, text: 'the answer typed on a card', at: Date.now() - a.holdFor - 60_000, awaitsAgent: true },
+      { id: 'new', key, cid: 'c2', text: 'Ship it', at: Date.now(), awaitsAgent: true },
+    ]
+    for (let i = 0; i < 5; i++) {
+      a.checkStranded()
+      await Bun.sleep(20)
+    }
+    // its own ten minutes are not up: it keeps waiting, and is not reported as not sent for the old one's sake
+    expect(a.waiting(key).map((o) => o.id)).toEqual(['old', 'new'])
+    expect(a.failedLately(key)).toEqual([])
+  })
+
+  test('what the sweep gives back while a menu is being read is not typed after all', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.status = (() => 'blocked') as typeof a.status
+    // a moment short of the bound when it is picked up
+    a.outbox = [{ id: 'soon', key, cid: 'c1', text: 'Ship it', at: Date.now() - a.holdFor + 5 }]
+    let read!: () => void
+    a.beforeInput = () => new Promise<void>((r) => (read = r))
+    const p = a.deliver(key)
+    await Bun.sleep(20)
+    // the ten minutes pass while the menu is read, and the sweep gives it back
+    a.checkStranded(Date.now())
+    expect(a.waiting(key)).toHaveLength(0)
+    // the menu cleared as the read came back: still nothing is typed, so it is not given back and typed as well
+    a.status = (() => 'idle') as typeof a.status
+    read()
+    await p
+    expect(typed).toEqual([])
+  })
+
+  test('what waits for a pane has no short deadline, and is given back after holdFor rather than held forever', async () => {
     const { a, key } = oneAgent(async () => shellAtPrompt())
     a.unreadyFor = 0
     await a.send(key, 'still here', { cid: 'c12' })
     await a.deliver(key)
+    a.checkStranded(Date.now())
     expect(a.waiting(key).some((o) => o.cid === 'c12')).toBe(true)
     expect(a.failedLately(key)).toEqual([])
+    // ten minutes on: given back, its words kept for Retry, and never typed into that shell (the pane is read first)
+    a.holdFor = 0
+    for (let i = 0; i < 50 && a.waiting(key).length; i++) {
+      a.checkStranded()
+      await Bun.sleep(20)
+    }
+    expect(a.waiting(key).some((o) => o.cid === 'c12')).toBe(false)
+    expect(a.failedLately(key)).toEqual([{ cid: 'c12', error: 'Waited too long for the agent. Retry sends it now.' }])
   })
 
   test('a tell meant for an agent whose pane runs another program is refused, not queued for later', async () => {

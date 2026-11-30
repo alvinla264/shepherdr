@@ -1169,6 +1169,115 @@ describe('what you send shows at once', () => {
       agents.outbox = agents.outbox.filter((o) => o.key !== chat)
     }
   })
+  test('your words behind a heartbeat that can’t go in never wait forever: it steps aside and they go in', async () => {
+    const agents = src.agents
+    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    const prompt = herdr.prompt
+    const status = agents.status
+    const holdFor = agents.holdFor
+    const record = agents.records[chat]
+    agents.records[chat] = { ...(record ?? {}), key: chat, name: 'beaten' } as (typeof agents.records)[string]
+    const done = inPane('beaten')
+    const typed: string[] = []
+    herdr.prompt = (async (_name: string, text: string) => void typed.push(text)) as typeof prompt
+    // herdr reads its agent as working, and so it stays: the turn it waits for never ends
+    agents.status = () => 'working'
+    const reachable = agents.reachable
+    agents.reachable = true
+    try {
+      // a heartbeat of Shepherdr's own waits for the turn; your words queue behind it, saying why
+      expect(await agents.send(chat, hidden('beat', 'heartbeat'), { idle: true })).toMatchObject({ waiting: true, waitsFor: 'turn' })
+      expect(await agents.send(chat, 'Rename it to boards.', { cid: 'behind' })).toMatchObject({ waiting: true, waitsFor: 'turn' })
+      expect(typed).toEqual([])
+      // a moment on it still waits: the bound is not a short one
+      agents.checkStranded(Date.now())
+      expect(typed).toEqual([])
+      // after it, the beat no longer stands in the way and your words go in, once, at once
+      agents.holdFor = 0
+      agents.checkStranded()
+      await until(() => typed.includes('Rename it to boards.'))
+      // let the deliver that went in finish (it reads the agent again at the end)
+      await Bun.sleep(1600)
+      expect(typed).toEqual(['Rename it to boards.'])
+      // the beat keeps its place and goes in when it can: nothing of Shepherdr's is thrown away
+      expect(agents.waiting(chat).map((o) => [o.cid, o.text])).toEqual([[undefined, hidden('beat', 'heartbeat')]])
+      // they were never typed, and never failed: nothing to Retry, nothing counted twice
+      expect(src.chats.chat(chat).failed?.some((f) => f.cid === 'behind') ?? false).toBe(false)
+    } finally {
+      herdr.prompt = prompt
+      agents.status = status
+      agents.holdFor = holdFor
+      agents.reachable = reachable
+      done()
+      if (record) agents.records[chat] = record
+      else delete agents.records[chat]
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    }
+  })
+  test('an answer that has no id of its own is never dropped: it keeps its place while what has one is given back', async () => {
+    const agents = src.agents
+    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    const status = agents.status
+    const holdFor = agents.holdFor
+    const record = agents.records[chat]
+    agents.records[chat] = { ...(record ?? {}), key: chat, name: 'answered' } as (typeof agents.records)[string]
+    const done = inPane('answered')
+    // a menu nobody answers stands in the way
+    agents.status = () => 'blocked'
+    const answer = '<answer from="Elias" question="Which branch?">main</answer>'
+    try {
+      // an answer typed on a card goes to the agent with no id of its own (it has no bubble to Retry from)
+      await agents.send(chat, answer)
+      expect(await agents.send(chat, 'Ship it', { cid: 'later' })).toMatchObject({ waiting: true, waitsFor: 'menu' })
+      // ten minutes on: the message with an id is given back under its words, with Retry; the answer is kept
+      agents.holdFor = 0
+      agents.checkStranded()
+      expect(agents.waiting(chat).map((o) => o.text)).toEqual([answer])
+      expect(src.chats.chat(chat).failed).toContainEqual({ cid: 'later', error: 'Waited too long for the agent. Retry sends it now.' })
+    } finally {
+      agents.status = status
+      agents.holdFor = holdFor
+      done()
+      if (record) agents.records[chat] = record
+      else delete agents.records[chat]
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    }
+  })
+  test('one that can’t go in for ten minutes is not lost: it says so under its words, with Retry', async () => {
+    const agents = src.agents
+    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    const prompt = herdr.prompt
+    const status = agents.status
+    const holdFor = agents.holdFor
+    const record = agents.records[chat]
+    agents.records[chat] = { ...(record ?? {}), key: chat, name: 'stuck' } as (typeof agents.records)[string]
+    const done = inPane('stuck')
+    const typed: string[] = []
+    herdr.prompt = (async (_name: string, text: string) => void typed.push(text)) as typeof prompt
+    // a menu stands in the way, and nobody answers it
+    agents.status = () => 'blocked'
+    try {
+      expect(await agents.send(chat, 'Ship it', { cid: 'm1' })).toMatchObject({ waiting: true, waitsFor: 'menu' })
+      // a while on it still waits, without failing
+      agents.checkStranded(Date.now())
+      expect(agents.waiting(chat).some((o) => o.cid === 'm1')).toBe(true)
+      expect(src.chats.chat(chat).failed?.some((f) => f.cid === 'm1') ?? false).toBe(false)
+      // ten minutes on: given back, its words kept for Retry, nothing typed (so nothing can go in twice)
+      agents.holdFor = 0
+      agents.checkStranded()
+      expect(agents.waiting(chat).some((o) => o.cid === 'm1')).toBe(false)
+      expect(src.chats.chat(chat).failed).toContainEqual({ cid: 'm1', error: 'Waited too long for the agent. Retry sends it now.' })
+      expect(typed).toEqual([])
+    } finally {
+      herdr.prompt = prompt
+      agents.status = status
+      agents.holdFor = holdFor
+      done()
+      if (record) agents.records[chat] = record
+      else delete agents.records[chat]
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    }
+  })
   test("the first message to an agent just started waits until herdr takes input for it, then goes in once; no 'Not sent'", async () => {
     const agents = src.agents
     agents.outbox = agents.outbox.filter((o) => o.key !== chat)

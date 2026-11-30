@@ -159,7 +159,8 @@ export interface OutItem {
   idle?: boolean
   /** a slash command you typed: Shepherdr follows what it does (commands.ts) */
   command?: boolean
-  /** it met a pane that no longer held the agent: it waits as long as it takes for one that does (no deadline) */
+  /** it met a pane that no longer held the agent: it waits for one that does, without standing in the way of what is
+   *  behind it once holdFor is up (see stuck) */
   awaitsAgent?: boolean
 }
 
@@ -307,6 +308,14 @@ export class Agents extends Emitter<Events> {
    *  for it is tried again on each refresh, and fails after unreadyFor */
   private unready = new Map<string, number>()
   unreadyFor = 60_000
+  /** how long anything may wait to go in before it stops standing in the way of what is behind it, and a message the
+   *  screen sent is given back rather than held forever (releaseStale): a long or stuck turn, a menu nobody answers,
+   *  an agent herdr never counts as ready */
+  holdFor = 10 * 60_000
+  /** what is being typed into an agent right now, by item id: the sweep leaves it alone */
+  private putting = new Set<string>()
+  /** the chats whose pane is being read to see whether an agent that lost it is back */
+  private lostReading = new Set<string>()
   reachable = true
   lastReach = Date.now()
   watchedPanes = new Set<string>()
@@ -685,6 +694,7 @@ export class Agents extends Emitter<Events> {
   /** what a screen sent waits only on a menu or a starting agent: one whose agent is gone (or herdr out of reach) for a
    *  while fails */
   checkStranded(now = Date.now()) {
+    this.releaseStale(now)
     const keys = new Set(this.outbox.filter((o) => o.cid && !o.cid.startsWith('requested-news:') && !o.awaitsAgent).map((o) => o.key))
     for (const key of this.stranded.keys()) if (!keys.has(key)) this.stranded.delete(key)
     for (const key of keys) {
@@ -698,6 +708,9 @@ export class Agents extends Emitter<Events> {
       this.stranded.delete(key)
       this.fail(key, this.reachable ? 'The agent stopped before it went in.' : "Lost herdr before it went in.")
     }
+    // and what has stopped standing in the way (stuck) lets what is behind it go in now
+    for (const key of new Set(this.outbox.map((o) => o.key))) if (!this.heldBy(key)) void this.deliver(key)
+    if (this.outbox.some((o) => o.awaitsAgent && now - o.at >= this.holdFor)) void this.lostAgent(now).catch(() => undefined)
   }
 
   /** what a screen sent that waits for this agent fails: the screen says why and offers Retry. `all`: nothing can go
@@ -710,6 +723,69 @@ export class Agents extends Emitter<Events> {
     this.save()
     this.failures = [...this.failures.filter((f) => now - f.at < 600_000), ...mine.filter((o) => o.cid).map((o) => ({ key, cid: o.cid!, error, at: now }))]
     this.emit('failed', key)
+  }
+
+  /** has this waited past holdFor and still can't go in now (a hold that lifts by itself, or a pane that lost its
+   *  agent)? Such a one stops standing in the way of the items behind it: it keeps its place and goes in the moment it
+   *  can, but nothing waits on it forever. Not one being typed right now. */
+  private stuck(key: string, o: OutItem, now = Date.now()) {
+    return now - o.at >= this.holdFor && !this.putting.has(o.id) && (!!this.holdOf(key, o) || !!o.awaitsAgent)
+  }
+
+  /** the first of this chat's waiting items that may go in now: the one in line, unless it has stopped standing in the
+   *  way (see stuck) */
+  private firstInLine(key: string, now = Date.now()) {
+    const mine = this.outbox.filter((o) => o.key === key)
+    const head = mine[0]
+    if (!head || !this.stuck(key, head, now)) return head
+    return mine.find((o) => !this.stuck(key, o, now))
+  }
+
+  /** What a screen sent that has waited this long (holdFor) and still can't go in is given back rather than held
+   *  forever: it fails, so the chat says why under its words with Retry (its cid keeps its words for that), and it was
+   *  never typed, so nothing can go in twice. What Shepherdr itself queued (a heartbeat, a news line, an answer typed
+   *  on a card) has no screen to be given back to and is never dropped: it keeps its place and goes in when it can,
+   *  without standing in the way (stuck, firstInLine). */
+  private releaseStale(now = Date.now()) {
+    this.giveBack(this.outbox.filter((o) => !!o.cid && !o.cid.startsWith('requested-news:') && now - o.at >= this.holdFor && !this.putting.has(o.id) && !!this.holdOf(o.key, o)), now)
+  }
+
+  /** what waited past holdFor for a pane that lost its agent: if it holds one again, it goes in; if it doesn't, what a
+   *  screen sent is given back (the pane has to be read, so this runs off the sweep) */
+  private async lostAgent(now = Date.now()) {
+    const lost = new Set(this.outbox.filter((o) => o.awaitsAgent && now - o.at >= this.holdFor).map((o) => o.key))
+    for (const key of lost) {
+      if (this.lostReading.has(key)) continue
+      this.lostReading.add(key)
+      try {
+        const pane = await this.paneOf(key)
+        // read again once the pane has been: what happened meanwhile (the agent back, one being typed) is what counts,
+        // and each item is given back only once its own wait is up
+        const mine = this.outbox.filter((o) => o.key === key && o.awaitsAgent)
+        if (!mine.length) continue
+        if (pane?.state === 'agent') {
+          // it is back: they are for it now, not stuck any more
+          for (const o of mine) o.awaitsAgent = undefined
+          this.save()
+          void this.deliver(key)
+          continue
+        }
+        this.giveBack(mine.filter((o) => now - o.at >= this.holdFor && !!o.cid && !o.cid.startsWith('requested-news:')), now)
+      } finally {
+        this.lostReading.delete(key)
+      }
+    }
+  }
+
+  /** given back to the screen that sent them, with the words why: the chat shows each under its own words, with Retry.
+   *  Never one being typed right now, so nothing that did go in says it didn't */
+  private giveBack(items: OutItem[], now = Date.now()) {
+    items = items.filter((o) => !this.putting.has(o.id))
+    if (!items.length) return
+    for (const o of items) this.failures = [...this.failures.filter((f) => now - f.at < 600_000), { key: o.key, cid: o.cid!, error: 'Waited too long for the agent. Retry sends it now.', at: now }]
+    this.outbox = this.outbox.filter((o) => !items.includes(o))
+    this.save()
+    for (const key of new Set(items.map((o) => o.key))) this.emit('failed', key)
   }
 
   private onEvent(e: HerdrEvent) {
@@ -943,7 +1019,8 @@ export class Agents extends Emitter<Events> {
     if (opening.length) {
       this.outbox = this.outbox.filter((o) => !held.includes(o))
       const at = this.outbox.findIndex((o) => o.key === r.key)
-      const items = opening.map((o) => (typeof o === 'string' ? { launchId: r.launchId, id: randomUUID(), key: r.key, text: o, at: Date.now() } : o))
+      // they belong to the agent that just started, not to the pane that didn't hold the one before it
+      const items = opening.map((o) => (typeof o === 'string' ? { launchId: r.launchId, id: randomUUID(), key: r.key, text: o, at: Date.now() } : { ...o, awaitsAgent: undefined }))
       this.outbox.splice(at < 0 ? this.outbox.length : at, 0, ...items)
       this.save()
     }
@@ -1140,7 +1217,8 @@ export class Agents extends Emitter<Events> {
         hold = holdFrom(e)
         // another program in the pane is the human's own: what was meant for the agent is refused, never queued for it
         if (e instanceof PaneMissing && (e.state === 'other' || e.state === 'unknown')) throw e
-        // a pane that lost its agent holds what you sent for as long as it takes: no 'not ready yet' deadline
+        // a pane that lost its agent holds what you sent: no 'not ready yet' deadline, but it stops standing in the way
+        // after holdFor (see stuck)
         if (e instanceof PaneMissing) item.awaitsAgent = true
         else if (hold === 'start' && !this.unready.has(key)) this.unready.set(key, Date.now())
         if (cid && !hold) throw new Error(`The agent didn't take it: ${(e as Error).message}`)
@@ -1197,7 +1275,7 @@ export class Agents extends Emitter<Events> {
     let next: OutItem | undefined
     try {
       for (;;) {
-        next = this.outbox.find((o) => o.key === key)
+        next = this.firstInLine(key)
         if (!next) return void this.unready.delete(key)
         if (next.launchId && next.launchId !== this.records[key]?.launchId || this.acceptInput && !this.acceptInput(next)) { this.outbox = this.outbox.filter((o) => o !== next); this.save(); continue }
         if (next.cid?.startsWith('requested-news:') && this.newsReceipts.includes(next.cid)) {
@@ -1208,7 +1286,14 @@ export class Agents extends Emitter<Events> {
         await this.beforeInput?.(key)
         if (next.launchId && next.launchId !== this.records[key]?.launchId || this.acceptInput && !this.acceptInput(next)) { this.outbox = this.outbox.filter((o) => o !== next); this.save(); continue }
         if (this.heldBy(key, next)) return
-        await this.put(key, next)
+        // the sweep gave it back while the agent's menu was read: it is not ours to type any more
+        if (!this.outbox.includes(next)) continue
+        this.putting.add(next.id)
+        try {
+          await this.put(key, next)
+        } finally {
+          this.putting.delete(next.id)
+        }
         this.unready.delete(key)
         this.went(next)
         this.outbox = this.outbox.filter((o) => o !== next)
@@ -1222,8 +1307,8 @@ export class Agents extends Emitter<Events> {
       // a menu came up just now: it goes in once the menu is gone
       const hold = holdFrom(e)
       if (hold === 'menu') return
-      // its pane doesn't hold the agent: it waits as long as it takes for one that does (a task's until its task is
-      // restarted or told to go), so it is not failed on a deadline
+      // its pane doesn't hold the agent: it waits for one that does (a task's until its task is restarted or told to
+      // go), and stops standing in the way of what is behind it after holdFor
       if (e instanceof PaneMissing) {
         if (waitsForAgent(e)) {
           if (next && !next.awaitsAgent) {
