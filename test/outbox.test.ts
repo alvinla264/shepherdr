@@ -32,6 +32,14 @@ describe('it gives way to the real message', () => {
     expect(partsOf(o[0], chat()).map((m) => [keyOf(m), m.waiting])).toEqual([['c1', undefined]])
     expect(settle(o, chat({ id: 'm1', who: 'you', text: 'Ship it', cid: 'c1', at: T + 6000 }))).toEqual([])
   })
+  test('given back after waiting too long, it says why and keeps its words for Retry', () => {
+    // it was shown waiting, then the server gave it back: no message of its id, and the reason in the chat
+    const gave = { ...chat(), failed: [{ cid: 'c1', error: 'Waited too long for the agent. Retry sends it now.' }] }
+    const o = settle([out({ state: 'sent', waiting: true, queued: true })], gave, T + 1000)
+    expect(o).toMatchObject([{ state: 'failed', error: 'Waited too long for the agent. Retry sends it now.', waiting: undefined, queued: undefined }])
+    // its bubble is back under its words, with Retry and Remove
+    expect(partsOf(o[0])[0]).toMatchObject({ text: 'Ship it', waiting: undefined })
+  })
   test('without its id (an older machine): only the very same message, new since you sent it', () => {
     const o = [out({ state: 'sent', serverAt: T, prior: ['m0'] }), out({ cid: 'c2', text: 'And this', state: 'sent', serverAt: T, prior: ['m0'] })]
     const back = chat(old, { id: 'm1', who: 'you', text: 'Ship  it', at: T + 500 })
