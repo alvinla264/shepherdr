@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SHEP-2: Proof</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 12px; font: 15px/1.5 Inter, system-ui, sans-serif; color: var(--fg); background: transparent; }
+  h1 { font-size: 19px; line-height: 1.3; margin: 4px 0 10px; font-weight: 650; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg3); margin: 22px 0 8px; font-weight: 600; }
+  p { margin: 0 0 10px; }
+  .lead p { color: var(--fg2); }
+  .card { background: var(--well); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0 0 10px; }
+  .cap { font-size: 13px; color: var(--fg3); margin: 6px 0 0; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--fg2); font-size: 12.5px; }
+  .num { font-size: 26px; font-weight: 650; line-height: 1.1; color: var(--fg); }
+  .row { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line2); }
+  .row:last-child { border-bottom: 0; }
+  .row .k { color: var(--fg2); }
+  .bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 8px 0 4px; background: var(--line2); }
+  .bar i { display: block; height: 100%; }
+  .refused { background: var(--need); flex: 1; }
+  .took { background: var(--ready); width: 2px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 0 0 6px; color: var(--fg2); }
+  .fixed { color: var(--ready); font-weight: 600; }
+  .notproven li { color: var(--fg3); }
+</style>
+</head>
+<body>
+  <h1>SHEP-2: a task agent always gets its brief</h1>
+  <div class="lead">
+    <p>A brief that herdr would not accept any more is now typed into the agent's own terminal once herdr keeps refusing
+      it, so a task no longer starts with an empty session.</p>
+    <p>A start that is replaced before its brief went in keeps that brief for the next start instead of dropping it.</p>
+  </div>
+
+  <h2>What went wrong, measured on this machine</h2>
+  <div class="card">
+    <div class="row"><span class="k">go queued for SHEP-2/Agent</span><span class="mono">10:23:01</span></div>
+    <div class="row"><span class="k">Typed into the agent</span><span class="mono">10:33:47</span></div>
+    <div class="row"><span class="k">Waited</span><span class="num">10m46s</span></div>
+    <p class="cap">Shepherdr's outbox (<code>outbox.json</code>) and what it typed (<code>typed.json</code>).</p>
+  </div>
+  <div class="card">
+    <p style="margin:0"><strong>herdr refused to prompt, every two seconds</strong></p>
+    <div class="bar" aria-label="1442 refused prompts, 4 accepted"><i class="refused"></i><i class="took"></i></div>
+    <p class="cap">1,442 <code>agent.prompt</code> calls failed, 4 went through, scattered over 37 minutes
+      (<code>~/.config/herdr/herdr-server.log</code>).</p>
+  </div>
+  <div class="card">
+    <p style="margin:0 0 6px"><strong>Why herdr refused</strong></p>
+    <pre>{"name": "shep-shep-2", "agent": "pi", "agent_status": "idle",
+ "launch_pending": true}            ← herdr still counts it as starting</pre>
+    <p class="cap">herdr's own <code>agent.list</code>: the pane held the agent and it was idle, and herdr still would not
+      prompt it. The refusal (<code>agent_not_ready</code>) was read as "still starting", so Shepherdr only waited.</p>
+  </div>
+  <div class="card">
+    <p style="margin:0 0 6px"><strong>So the session was empty</strong></p>
+    <pre>SHEP-3's pi session folder: no file at all
+SHEP-2's first user message: 10:33:47 — the go, not the brief</pre>
+    <p class="cap">The launch queued the brief, never got it in, then a restart on outdated launch files gave the launch a
+      new id and the queued brief was dropped as stale. Nothing ever typed it.</p>
+  </div>
+
+  <h2>What changed</h2>
+  <div class="card">
+    <p style="margin:0 0 6px"><strong>1. herdr's refusal is no longer waited out.</strong> After 15 seconds of the same
+      refusal, with the pane holding this chat's agent and it idle, the words go in as the terminal takes them
+      (<code>pane.send_input</code>, what <code>herdr pane run</code> does).</p>
+    <div class="row"><span class="k">not into another program in the pane</span><span class="fixed">covered</span></div>
+    <div class="row"><span class="k">not onto a CLI still starting</span><span class="fixed">covered</span></div>
+    <div class="row"><span class="k">not into an agent mid-turn</span><span class="fixed">covered</span></div>
+    <div class="row"><span class="k">never twice</span><span class="fixed">covered</span></div>
+    <p class="cap">Each of those is a test in <code>test/pane.test.ts</code>.</p>
+  </div>
+  <div class="card">
+    <p style="margin:0 0 6px"><strong>2. A launch's own words belong to the chat, not the launch.</strong> The brief (and a
+      restart's note) carries no launch id, so a replaced launch keeps it. A CLI's instructions still belong to one launch
+      and are never replayed into another.</p>
+    <p class="cap"><code>launchItems</code> in <code>server/live/agents.ts</code>, tested directly.</p>
+  </div>
+  <div class="card">
+    <div class="row"><span class="k">typecheck (<code>bun run typecheck</code>)</span><span class="fixed">passes</span></div>
+    <div class="row"><span class="k">tests on this machine</span><span class="k">not run: AGENTS.md keeps the CPU for herdr</span></div>
+    <div class="row"><span class="k">tests written, for GitHub's Check</span><span class="mono">test/pane.test.ts</span></div>
+  </div>
+
+  <h2>Not proven</h2>
+  <ul class="notproven">
+    <li>That typing into a real pi terminal delivers the brief: this branch cannot run live here (the guard leaves the
+      live session as it is). The mechanism is the one a human uses to type into that pane.</li>
+    <li>GitHub's Check on the branch: it runs after the merge, per this repo's rules.</li>
+    <li>herdr's own <code>launch_pending</code> bookkeeping: untouched. This is Shepherdr working around it, not fixing
+      herdr.</li>
+  </ul>
+</body>
+</html>

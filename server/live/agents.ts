@@ -183,6 +183,8 @@ export interface PaneIO {
   prompt(target: string, text: string): Promise<unknown>
   text(pane_id: string, text: string): Promise<unknown>
   keys(pane_id: string, keys: string[]): Promise<unknown>
+  /** text and its Enter in one input admission, as the terminal takes them (herdr's pane.send_input) */
+  run(pane_id: string, text: string): Promise<unknown>
 }
 
 export interface SendOpts {
@@ -249,6 +251,22 @@ export function holdFrom(e: unknown): Hold | undefined {
   return undefined
 }
 
+/** herdr's refusals that mean the pane or the connection took nothing at all: what was meant for it is still for its
+ *  next launch. `unreachable` is a socket that never connected, so no request was written. */
+export function neverTyped(e: unknown) {
+  const code = (e as HerdrError).code
+  return (
+    code === 'unreachable' ||
+    code === 'pane_not_found' ||
+    code === 'stale_pane_target' ||
+    code === 'pane_unavailable' ||
+    code === 'invalid_params' ||
+    // herdr checked the input and refused it before queueing it (a key it doesn't know, a full or closed queue)
+    code === 'pane_send_failed' ||
+    code === 'invalid_key'
+  )
+}
+
 /** what an agent's hooks said is read again at most this often */
 const SAID_MS = 250
 
@@ -264,6 +282,22 @@ export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"
  */
 export function launchOpening(instructions: string | undefined, held: OutItem[], first?: string): (string | OutItem)[] {
   return [...(instructions ? [instructions] : []), ...held, ...(first ? [first] : [])]
+}
+
+/**
+ * What a launch puts in the outbox, as items: the instructions a CLI has no flag for belong to this launch (a later
+ * launch says its own), while the launch's own words (a task's brief, a restart's note) belong to the chat. Those carry
+ * no launchId, so a launch replaced before they went in cannot lose them: nothing of the human's is dropped.
+ */
+export function launchItems(opening: (string | OutItem)[], launchId: string, key: string, first?: string, now = Date.now()): OutItem[] {
+  // launchOpening puts the launch's own words last: those, and what waited for the pane, belong to the chat itself
+  const words = first ? opening.length - 1 : -1
+  return opening.map((o, i) =>
+    typeof o === 'string'
+      ? { ...(i === words ? {} : { launchId }), id: randomUUID(), key, text: o, at: now }
+      : // what waited for the pane belongs to the agent that just started, not to the pane that didn't hold the one before
+        { ...o, awaitsAgent: undefined },
+  )
 }
 
 export class Agents extends Emitter<Events> {
@@ -362,6 +396,7 @@ export class Agents extends Emitter<Events> {
     prompt: (target, text) => herdr.prompt(target, text),
     text: (pane_id, text) => herdr.paneText(pane_id, text),
     keys: (pane_id, keys) => herdr.paneKeys(pane_id, keys),
+    run: (pane_id, text) => herdr.run(pane_id, text),
   }
   /** its pane no longer holds its agent, so nothing was typed: the source starts it again, once, and tells the chat */
   missing?: (key: string, state: PaneState | 'unknown', program?: string) => void
@@ -1019,9 +1054,7 @@ export class Agents extends Emitter<Events> {
     if (opening.length) {
       this.outbox = this.outbox.filter((o) => !held.includes(o))
       const at = this.outbox.findIndex((o) => o.key === r.key)
-      // they belong to the agent that just started, not to the pane that didn't hold the one before it
-      const items = opening.map((o) => (typeof o === 'string' ? { launchId: r.launchId, id: randomUUID(), key: r.key, text: o, at: Date.now() } : { ...o, awaitsAgent: undefined }))
-      this.outbox.splice(at < 0 ? this.outbox.length : at, 0, ...items)
+      this.outbox.splice(at < 0 ? this.outbox.length : at, 0, ...launchItems(opening, r.launchId!, r.key, first))
       this.save()
     }
     setTimeout(() => this.deliver(r.key), 1000)
@@ -1233,12 +1266,61 @@ export class Agents extends Emitter<Events> {
     return { waiting: true, waitsFor: hold ?? this.whyWaits(key), item }
   }
 
+  /** how long herdr may keep refusing a message because it hasn't counted the agent ready yet (launch pending) before
+   *  the words go in as typed input: longer than a CLI takes to start, so a starting CLI is never typed onto its
+   *  welcome screen. Past that herdr has refused for a full minute while its own status says the agent is idle */
+  paneFallbackFor = 60_000
+  /** when herdr first refused each waiting item as not ready: in memory only, so a restart tries again from the start */
+  private refused = new WeakMap<OutItem, number>()
+
+  /**
+   * The pane to type these words into, when herdr is only refusing them because it hasn't counted the agent ready yet and
+   * the pane it names holds that agent, idle: the same look decides the pane and its agent, and the agent must still be
+   * in that pane afterwards. Nothing into another program, nothing into an agent that isn't idle.
+   */
+  private async readyPane(key: string, item: OutItem, e: unknown): Promise<string | undefined> {
+    // a pane that no longer holds the agent is a different case: it waits for the agent that starts next
+    if (e instanceof PaneMissing || holdFrom(e) !== 'start') return undefined
+    const since = this.refused.get(item) ?? Date.now()
+    this.refused.set(item, since)
+    if (Date.now() - since < this.paneFallbackFor) return undefined
+    const a = this.info(key)
+    if (!a || !['idle', 'done'].includes(a.agent_status)) return undefined
+    const info = await this.panes.info(a.pane_id).catch(() => null)
+    // looked at across an await: it must still be that idle agent in that pane, and this one must hold it
+    const now = this.info(key)
+    if (!info || now?.pane_id !== a.pane_id || !['idle', 'done'].includes(now.agent_status)) return undefined
+    return paneState(this.records[key]?.kind ?? now.agent ?? '', info) === 'agent' ? a.pane_id : undefined
+  }
+
+  /**
+   * herdr read "launch pending" as "starting" and refused the words with agent_not_ready although the pane holds the
+   * agent and it takes typed input: rather than hold a brief (or a go) for as long as that lasts, they go in as the
+   * terminal takes them. herdr acknowledges admission, not execution: an answer lost after it may have taken the words
+   * is never typed again (saying them twice is worse), while a request that never reached a pane leaves them waiting.
+   */
+  private async typeIntoPane(key: string, pane: string, item: OutItem) {
+    console.error(`shepherdr: herdr won't prompt ${this.records[key].name} yet: typing into its pane`)
+    try {
+      await this.panes.run(pane, item.text)
+    } catch (e) {
+      if (neverTyped(e)) throw e
+      console.error(`shepherdr: ${this.records[key].name}'s pane didn't answer: ${(e as Error).message}`)
+    }
+  }
+
   /** one thing into the CLI. A slash command is checked: a CLI may take its Enter for a pick in the list of commands
    *  it shows as you type, so while it still sits in the input, Enter goes again; one that never runs is wiped from
    *  the input and fails, so the chat says so instead of waiting on it. Nothing goes into a pane that isn't the agent. */
   private async put(key: string, item: OutItem) {
     await this.requireAgent(key)
-    await this.panes.prompt(this.records[key].name, item.text)
+    try {
+      await this.panes.prompt(this.records[key].name, item.text)
+    } catch (e) {
+      const pane = await this.readyPane(key, item, e)
+      if (!pane) throw e
+      await this.typeIntoPane(key, pane, item)
+    }
     const pane = item.command && this.info(key)?.pane_id
     if (!pane) return
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))

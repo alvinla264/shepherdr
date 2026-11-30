@@ -87,6 +87,9 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
   return new Promise<T>((resolve, reject) => {
     let buf = ''
     let done = false
+    // whether the request was written: a socket that breaks before that typed nothing, and one that breaks after it
+    // may have been answered already
+    let wrote = false
     const sock = open(path)
     const finish = (f: () => void) => {
       if (done) return
@@ -96,7 +99,10 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
       f()
     }
     const timer = setTimeout(() => finish(() => reject(new HerdrError('timeout', `herdr ${method} timed out`))), timeoutMs)
-    sock.on('connect', () => sock.write(`${JSON.stringify({ id, method, params })}\n`))
+    sock.on('connect', () => {
+      wrote = true
+      sock.write(`${JSON.stringify({ id, method, params })}\n`)
+    })
     sock.on('data', (d) => {
       buf += d.toString('utf8')
       let i: number
@@ -110,8 +116,17 @@ export async function rpc<T = unknown>(method: string, params: Record<string, un
         else finish(() => resolve(f.result as T))
       }
     })
-    // its socket refusing, or gone: herdr stopped or is starting again. Said plainly, never "connect ECONNREFUSED …"
-    sock.on('error', (e) => finish(() => reject(new HerdrError('unreachable', !e || gone(e) ? "herdr isn't answering" : e.message))))
+    // its socket refusing, or gone: herdr stopped or is starting again. Said plainly, never "connect ECONNREFUSED …".
+    // Before the request was written nothing was sent; after it, herdr may have answered already (see neverTyped)
+    sock.on('error', (e) =>
+      finish(() =>
+        reject(
+          wrote
+            ? new HerdrError('lost', `the connection to herdr broke during ${method}`)
+            : new HerdrError('unreachable', !e || gone(e) ? "herdr isn't answering" : e.message),
+        ),
+      ),
+    )
     sock.on('close', () => finish(() => reject(new HerdrError('closed', `herdr closed the connection during ${method}`))))
   })
 }
@@ -137,6 +152,7 @@ export interface AgentInfo {
   workspace_id: string
   title?: string | null
   terminal_title_stripped?: string | null
+  /** herdr's own ready signal: sent only when true (false is left out), so a starting or launch-pending agent has none */
   interactive_ready?: boolean
 }
 
@@ -198,6 +214,8 @@ export const herdr = {
   sendKeys: (target: string, keys: string[]) => rpc('agent.send_keys', { target, keys }),
   paneKeys: (pane_id: string, keys: string[]) => rpc('pane.send_keys', { pane_id, keys }),
   paneText: (pane_id: string, text: string) => rpc('pane.send_text', { pane_id, text }),
+  /** text and its Enter in one input admission, as `herdr pane run` does: for a CLI whose agent herdr won't prompt yet */
+  run: (pane_id: string, text: string) => rpc('pane.send_input', { pane_id, text, keys: ['enter'] }),
   read: (pane_id: string, format: 'ansi' | 'text' = 'ansi', lines = 200) =>
     rpc<{ read?: { text: string }; text?: string }>('pane.read', { pane_id, source: 'recent', format, lines, strip_ansi: format !== 'ansi' }).then((r) => r.read?.text ?? r.text ?? ''),
   /** what the pane shows right now, plain: unlike a deep read it never scrolls a working agent's view */

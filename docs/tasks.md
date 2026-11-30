@@ -18,7 +18,9 @@
   skills: whether to plan first, how to build and check it, what to fix after a review and what proof to show. Ask for another CLI, model or effort for one task and the coordinator adds
   `--agent`, `--model` or `--effort` to `task add`; for another reviewer, `--reviewer`, `--reviewer-model` or
   `--reviewer-effort`. Tap the task and you are in its agent's chat, where it asks, shows
-  artifacts and tells you when it is done; the task's brief shows exactly what its agent got.
+  artifacts and tells you when it is done; the task's brief shows exactly what its agent got. The brief is the first
+  thing its agent reads: if herdr hasn't counted the CLI ready yet while its terminal holds it, Shepherdr types the brief
+  into that terminal itself, and a start that is replaced before the brief went in keeps it for the next one.
 - Want something noted but not started? Ask for it "for later": the coordinator adds it with `--later`, and its agent
   starts all the same, with "don't start yet, wait for a go" in its brief. It says in one line that it has it and the task shows To do (`shepherdr todo`).
   Tap it and you are in its chat, like any other: say go when you are ready, or say what to change. The agent decides
