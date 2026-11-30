@@ -8,7 +8,9 @@ Every agent, coordinator or task agent, gets the same chat.
 - Write to a busy agent any time: it goes in at once and steers the agent mid-turn (Claude Code, Codex and pi take it
   at their next step). It waits only while the agent shows a menu or permission prompt, where typed text could pick an
   option (the bubble says so, and it goes in once the prompt is answered), or while the agent is still starting.
-  Commands like /compact or a model change wait for the turn to end. A wait never lasts forever: after ten minutes the
+  An agent herdr hasn't counted ready yet but whose terminal holds it and herdr calls idle is typed into directly once
+  that lasts a full minute, longer than a CLI takes to start, so nothing waits minutes on a starting agent. Commands like
+  /compact or a model change wait for the turn to end. A wait never lasts forever: after ten minutes the
   message stops standing in the way, so what you send next goes in ahead of it, and it is given back under its own words
   as not sent, with Retry. What Shepherdr itself queued (a heartbeat, a news line, an answer typed on a card, which has
   no bubble of its own) is never dropped: it keeps its place and goes in when it can.

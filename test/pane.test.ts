@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { paneProgram, paneState } from '../server/live/pane.ts'
 
 process.env.SHEPHERDR_HOME = mkdtempSync(join(tmpdir(), 'shep-pane-'))
-const { Agents, hidden, launchOpening } = await import('../server/live/agents.ts')
+const { Agents, hidden, launchItems, launchOpening } = await import('../server/live/agents.ts')
+const { HerdrError } = await import('../server/live/herdr.ts')
 type ProcessInfo = import('../server/live/herdr.ts').ProcessInfo
 
 /** a process in the pane's foreground, as herdr reports it */
@@ -74,6 +75,7 @@ function oneAgent(info: () => Promise<ProcessInfo>) {
     prompt: async (_target, text) => void typed.push(`message: ${text}`),
     text: async (_pane, text) => void typed.push(`text: ${text}`),
     keys: async (_pane, keys) => void typed.push(`keys: ${keys.join(' ')}`),
+    run: async (pane, text) => void typed.push(`run ${pane}: ${text}`),
   }
   return { a, key, typed }
 }
@@ -96,6 +98,7 @@ describe('nothing is typed into a pane that is not the agent', () => {
       prompt: async (_target, text) => void typed.push(`message: ${text}`),
       text: async (_pane, text) => void typed.push(`text: ${text}`),
       keys: async (_pane, keys) => void typed.push(`keys: ${keys.join(' ')}`),
+      run: async (pane, text) => void typed.push(`run ${pane}: ${text}`),
     }
     return { b, key, typed }
   }
@@ -243,5 +246,213 @@ describe('nothing is typed into a pane that is not the agent', () => {
     await a.typeText(key, 'ls')
     await a.typeKeys(key, ['enter'])
     expect(typed).toEqual(['text: ls', 'keys: enter'])
+  })
+})
+
+// A task's agent starts with its brief as the first thing it reads. herdr keeps an agent it started "launch pending"
+// until it has seen it ready, and refuses to prompt it (agent_not_ready) while its pane holds it and it takes typed
+// input: waiting that out left task agents with an empty session for minutes (SHEP-2). The brief is typed into the pane
+// itself once herdr has refused for a full minute while its own status says the agent is idle, and a launch that is
+// replaced before it goes in cannot lose it.
+describe('a launch’s brief reaches the agent even when herdr will not prompt it yet', () => {
+  const brief = 'Deliver launch briefs\n\nFix lost task briefs at launch: diagnose empty agent sessions.'
+
+  /** what herdr answers while it still counts the agent as starting, though the pane holds it */
+  const notReady = () => {
+    throw new HerdrError('agent_not_ready', 'agent shep-she-20 is not ready')
+  }
+
+  test('once refused for longer than a CLI takes to start, the words go in as typed input, once only', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([`run p1: ${brief}`])
+    expect(a.waiting(key)).toEqual([])
+    // it went in once: nothing types it again
+    await a.deliver(key)
+    expect(typed).toEqual([`run p1: ${brief}`])
+  })
+
+  test('not during a CLI’s startup: the first minute is waited out', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    expect(a.paneFallbackFor).toBe(60_000)
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([])
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+  })
+
+  test('never into another program holding the pane, however long herdr refuses', async () => {
+    const { a, key, typed } = oneAgent(async () => vim)
+    a.panes.prompt = async () => notReady()
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    // the words are refused, as any message to a pane running an editor is: what matters is that nothing is typed
+    await a.deliver(key)
+    expect(typed).toEqual([])
+  })
+
+  test('an agent mid-turn is left alone: the pane is not a way around what herdr holds', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.live.set('shep-she-20', { agent: 'claude', agent_status: 'working', cwd: '/x', name: 'shep-she-20', pane_id: 'p1', tab_id: 't', workspace_id: 'w' })
+    a.panes.prompt = async () => notReady()
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([])
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+  })
+
+  test('the pane it types into is the one it just checked, even when the agent moves meanwhile', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => {
+      // herdr's refusal, and the agent is in another pane by the time the words are typed
+      a.live.set('shep-she-20', { agent: 'claude', agent_status: 'idle', cwd: '/x', name: 'shep-she-20', pane_id: 'p2', tab_id: 't', workspace_id: 'w' })
+      throw new HerdrError('agent_not_ready', 'agent shep-she-20 is not ready')
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([`run p2: ${brief}`])
+  })
+
+  test('an agent that starts working while its pane is read is left for the next look', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    let looks = 0
+    a.panes.info = async (_pane) => {
+      // the pane is read as an idle agent's, and a turn starts before the look comes back
+      if (++looks > 1) a.live.set('shep-she-20', { agent: 'claude', agent_status: 'working', cwd: '/x', name: 'shep-she-20', pane_id: 'p1', tab_id: 't', workspace_id: 'w' })
+      return claude
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([])
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+  })
+
+  test('an input herdr refused before queueing it typed nothing: the words wait', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.panes.run = async (pane, text) => {
+      typed.push(`run ${pane}: ${text}`)
+      throw new HerdrError('pane_send_failed', 'input queue is full')
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+    expect(a.sentLately(key)).toEqual([])
+  })
+
+  test('a connection that broke after the words were sent counts as gone in, never typed twice', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.panes.run = async (pane, text) => {
+      typed.push(`run ${pane}: ${text}`)
+      throw new HerdrError('lost', 'the connection to herdr broke during pane.send_input')
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(a.waiting(key)).toEqual([])
+    await a.deliver(key)
+    expect(typed).toEqual([`run p1: ${brief}`])
+  })
+
+  test('an agent that moves while its pane is being read is left for the next look', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    let looks = 0
+    a.panes.info = async (_pane) => {
+      // the pane is read as the agent's, and the agent is somewhere else by the time the look comes back
+      if (++looks > 1) a.live.set('shep-she-20', { agent: 'claude', agent_status: 'idle', cwd: '/x', name: 'shep-she-20', pane_id: 'p2', tab_id: 't', workspace_id: 'w' })
+      return claude
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([])
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+  })
+
+  test('an answer lost after herdr took the words is never typed a second time', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.panes.run = async (pane, text) => {
+      typed.push(`run ${pane}: ${text}`)
+      // admitted, and the answer never comes back
+      throw new HerdrError('closed', 'herdr closed the connection during pane.send_input')
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(a.waiting(key)).toEqual([])
+    // and it is not typed again: saying the brief twice is worse than a dropped answer
+    await a.deliver(key)
+    expect(typed).toEqual([`run p1: ${brief}`])
+  })
+
+  test('a request that never reached herdr typed nothing: the words wait, and go in later', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.panes.run = async (pane, text) => {
+      typed.push(`run ${pane}: ${text}`)
+      throw new HerdrError('unreachable', "herdr isn't answering")
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    // nothing was taken, so it is not counted as gone in
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+    expect(a.sentLately(key)).toEqual([])
+  })
+
+  test('a pane that was not there took nothing: the words wait, and a later pane gets them once', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.panes.prompt = async () => notReady()
+    a.panes.run = async (pane, text) => {
+      typed.push(`run ${pane}: ${text}`)
+      throw new HerdrError('pane_not_found', 'pane not found')
+    }
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+    // the pane is back and herdr still refuses: the words are typed there, once
+    a.panes.run = async (pane, text) => void typed.push(`run ${pane}: ${text}`)
+    await a.deliver(key)
+    expect(a.waiting(key)).toEqual([])
+    expect(typed).toEqual([`run p1: ${brief}`, `run p1: ${brief}`])
+  })
+
+  test('a brief a replaced launch never typed in is not lost, while its instructions stay with that launch', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.records[key].launchId = 'L2'
+    a.outbox = [
+      { id: 'old-instructions', key, launchId: 'L1', text: '<shepherdr>private instructions</shepherdr>', at: Date.now() },
+      { id: 'brief', key, text: brief, at: Date.now() },
+    ]
+    await a.deliver(key)
+    expect(typed).toEqual([`message: ${brief}`])
+    expect(a.waiting(key)).toEqual([])
+  })
+
+  test('what a launch queues: its instructions for this launch, the human’s words for the chat', () => {
+    const held = { id: 'h', key: 'SHE-20/Agent', text: 'Rename it to boards.', at: 1, awaitsAgent: true }
+    const items = launchItems(launchOpening('<instructions>', [held], brief), 'L1', 'SHE-20/Agent', brief, 5)
+    expect(items.map((o) => [o.text, o.launchId, o.awaitsAgent])).toEqual([
+      ['<instructions>', 'L1', undefined],
+      ['Rename it to boards.', undefined, undefined],
+      [brief, undefined, undefined],
+    ])
+    // a later launch says its own instructions, and never replays an earlier launch's
+    expect(launchItems(['<instructions>'], 'L2', 'SHE-20/Agent').map((o) => o.launchId)).toEqual(['L2'])
+    // no launch's own words (an empty note) leaves the instructions with the launch they belong to
+    expect(launchItems(launchOpening('<instructions>', [], ''), 'L3', 'SHE-20/Agent', '').map((o) => [o.text, o.launchId])).toEqual([['<instructions>', 'L3']])
   })
 })
