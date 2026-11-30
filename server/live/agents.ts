@@ -1284,12 +1284,15 @@ export class Agents extends Emitter<Events> {
     const since = this.refused.get(item) ?? Date.now()
     this.refused.set(item, since)
     if (Date.now() - since < this.paneFallbackFor) return undefined
+    // a CLI takes typed words mid-turn at its next step, so one herdr calls working is no reason to hold them: without
+    // its integration reporting state, herdr calls a CLI that sits at its prompt working for as long as it runs
+    const takesTyping = (s?: AgentStatus) => ['idle', 'done', 'working'].includes(s ?? '')
     const a = this.info(key)
-    if (!a || !['idle', 'done'].includes(a.agent_status)) return undefined
+    if (!a || !takesTyping(a.agent_status)) return undefined
     const info = await this.panes.info(a.pane_id).catch(() => null)
-    // looked at across an await: it must still be that idle agent in that pane, and this one must hold it
+    // looked at across an await: it must still be that agent in that pane, and this one must hold it
     const now = this.info(key)
-    if (!info || now?.pane_id !== a.pane_id || !['idle', 'done'].includes(now.agent_status)) return undefined
+    if (!info || now?.pane_id !== a.pane_id || !takesTyping(now.agent_status)) return undefined
     return paneState(this.records[key]?.kind ?? now.agent ?? '', info) === 'agent' ? a.pane_id : undefined
   }
 
