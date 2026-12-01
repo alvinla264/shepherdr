@@ -8,7 +8,7 @@ import { keyOf, partsOf, priorOf, reasonOf, SEND_TIMEOUT, type Outgoing } from '
 import { AlertIcon, BackIcon, CameraIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
 import { canDictate, dictate, dictSample, type Dictation } from '@client/dictation.ts'
 import { extOf, isImage } from '@shared/files.ts'
-import { modeName, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type UpdateCard } from '@shared/types.ts'
+import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type UpdateCard } from '@shared/types.ts'
 import { buzz, mine, openBar, openPicker, quick, react } from '@plugins/reactions/client.tsx'
 import { EDGE } from '@client/gestures.ts'
 import { still } from '@client/motion.ts'
@@ -1358,6 +1358,7 @@ const chosen = new Map<string, number[]>()
 
 /** how a card was answered: a pick (or an Other answer) on it, a message in the chat, or the CLI's own terminal */
 function answeredHow(q: Question) {
+  if (q.sent === QUESTION_DISMISSED) return 'Dismissed'
   if (q.via === 'chat') return 'Answered in chat'
   if (q.via === 'terminal') return 'Answered in the terminal'
   return q.sent === -1 && !q.said ? 'Answered' : `Sent to ${q.to}`
@@ -1429,14 +1430,14 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
     // a pick replaces the words typed in place of the choices
     if (typed[i]) setTyped(i, '')
   }
-  const send = async () => {
-    if (sent || sending.current || !ready) return
+  const send = async (dismiss = false) => {
+    if (sent || sending.current || (!dismiss && !ready)) return
     sending.current = true
     setBusy(true)
     setErr('')
     let accepted = false
     try {
-      const r = await act({
+      const r = await act(dismiss ? { type: 'dismiss', chat: chat.key, question: q.id, space } : {
         type: 'answer',
         chat: chat.key,
         question: q.id,
@@ -1510,7 +1511,7 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
                 }}
               />
             ) : null}
-            {sent ? (
+            {sent && q.sent !== QUESTION_DISMISSED ? (
               <Sent>
                 <CheckIcon className={ic} />
                 <span className="min-w-0 break-words text-fg2">{partAnswer(part)}</span>
@@ -1540,7 +1541,8 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
           />
           <div className="flex items-center justify-end gap-2">
             {err ? <span role="alert" className="mr-auto text-[0.75rem] text-need phone:text-[0.8125rem]">{err}</span> : null}
-            <Primary soft disabled={busy || !ready} onClick={send}>
+            {q.id.startsWith('ask:') ? <button type="button" disabled={busy} className="min-h-11 text-fg2" onClick={() => send(true)}>Dismiss</button> : null}
+            <Primary soft disabled={busy || !ready} onClick={() => send()}>
               Send
             </Primary>
             {busy ? <span role="status" className="text-[0.8125rem] text-fg2">Sending…</span> : null}
@@ -1577,16 +1579,17 @@ function SingleCard({ q, chat, msg, from, space, source }: CardProps) {
   const ordinary = q.ordinary === true && (q.kind === 'Form' || q.kind === 'Question') && !q.multi && !q.terminal && !q.screen && !q.steps && !q.reject && !q.noNote && q.noteRequiredFor === undefined && !q.id.startsWith('menu:')
   const immediate = ordinary && !sent && !composing && !note && !other
   const choose = (j: number) => setSel(q.multi ? (sel.includes(j) ? sel.filter((x) => x !== j) : [...sel, j]) : [j])
-  const send = async (reject = false, choice = sel[0] ?? -1) => {
+  const send = async (mode: 'answer' | 'reject' | 'dismiss' = 'answer', choice = sel[0] ?? -1) => {
     if (sent || sending.current) return
     // sending a plan back needs a note: the box says so and takes the focus
-    if (needNote && !note.trim()) return noteRef.current?.focus()
+    if (mode !== 'dismiss' && needNote && !note.trim()) return noteRef.current?.focus()
     sending.current = true
     setBusy(true)
     setErr('')
     let accepted = false
     try {
-      const r = await act({ type: 'answer', chat: chat.key, question: q.id, choice: reject ? -1 : choice, choices: q.multi ? (reject ? [] : sel) : undefined, note: note.trim() || undefined, other: other.trim() || undefined, space })
+      const reject = mode === 'reject'
+      const r = await act(mode === 'dismiss' ? { type: 'dismiss', chat: chat.key, question: q.id, space } : { type: 'answer', chat: chat.key, question: q.id, choice: reject ? -1 : choice, choices: q.multi ? (reject ? [] : sel) : undefined, note: note.trim() || undefined, other: other.trim() || undefined, space })
       if (r?.ok === false) setErr(r.error ?? "That didn't go through.")
       else {
         accepted = true
@@ -1630,7 +1633,7 @@ function SingleCard({ q, chat, msg, from, space, source }: CardProps) {
             onClick={() => {
               if (immediate) {
                 setSel([j])
-                void send(false, j)
+                void send('answer', j)
               } else choose(j)
             }}
             className="group press relative flex min-h-10 w-full items-center gap-2.5 rounded-row px-3 py-2 text-left shadow-[inset_0_0_0_1px_var(--line2)] enabled:hover:bg-hover disabled:cursor-default disabled:opacity-40 aria-pressed:shadow-[inset_0_0_0_1.5px_var(--fg)] disabled:aria-pressed:opacity-100 coarse:min-h-11 phone:min-h-12"
@@ -1695,7 +1698,8 @@ function SingleCard({ q, chat, msg, from, space, source }: CardProps) {
           ) : null}
           <div className="flex items-center justify-end gap-2">
             {err ? <span role="alert" className="mr-auto text-[0.75rem] text-need phone:text-[0.8125rem]">{err}</span> : null}
-            {q.reject ? <button type="button" disabled={busy} onClick={() => send(true)}>{q.reject}</button> : null}
+            {q.id.startsWith('ask:') ? <button type="button" disabled={busy} className="min-h-11 text-fg2" onClick={() => send('dismiss')}>Dismiss</button> : null}
+            {q.reject ? <button type="button" disabled={busy} onClick={() => send('reject')}>{q.reject}</button> : null}
             {!immediate ? <Primary soft disabled={busy || !picked} onClick={() => send()}>
               Send
             </Primary> : null}

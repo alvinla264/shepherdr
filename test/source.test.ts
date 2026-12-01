@@ -550,6 +550,93 @@ describe('choice cards', () => {
     }
   })
 
+  test('dismissal targets one card and its asking agent once, including concurrent clicks, reload and retries', async () => {
+    const chat = placeId.home()
+    const said: { key: string; text: string }[] = []
+    const send = src.agents.send
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    src.agents.send = (async (key: string, text: string) => {
+      said.push({ key, text })
+      await held
+      return { waiting: false }
+    }) as typeof send
+    try {
+      await src.cli(['ask', 'Same title', '--choice', 'Yes', '--choice', 'No'], { chat })
+      const first = src.chats.log(chat).posted.at(-1)!.question!.id
+      await src.cli(['ask', 'Same title', '--question', 'First?', '--choice', 'A', '--choice', 'B', '--question', 'Second?', '--choice', 'C', '--choice', 'D'], { chat })
+      const second = src.chats.log(chat).posted.at(-1)!.question!.id
+      expect(await src.act({ type: 'dismiss', chat: 'another/Agent', question: first })).toMatchObject({ ok: false })
+      const a = src.act({ type: 'dismiss', chat, question: first })
+      const b = src.act({ type: 'dismiss', chat, question: first })
+      expect(await src.act({ type: 'answer', chat, question: first, choice: 0 })).toMatchObject({ ok: false })
+      release()
+      expect(await a).toMatchObject({ ok: true })
+      expect(await b).toMatchObject({ ok: true })
+      expect(said).toEqual([{ key: chat, text: `<question-dismissed from="${src.user}" id="${first}" title="Same title"/>` }])
+      const reload = () => new Chats(src.agents, (k) => k, () => src.user)
+      expect(reload().chat(chat).messages.find((m) => m.question?.id === first)?.question).toMatchObject({ sent: -2 })
+      expect(reload().openCard(chat)).toBe('ask')
+      expect(src.asks()[chat]).toBe(second)
+      const cached = src.chats
+      src.chats = reload()
+      try {
+        expect(await src.act({ type: 'dismiss', chat, question: first })).toMatchObject({ ok: true })
+      } finally {
+        src.chats = cached
+      }
+      expect(said).toHaveLength(1)
+      // A multi-question card dismisses as one event, never one fabricated answer per part.
+      expect(await src.act({ type: 'dismiss', chat, question: second })).toMatchObject({ ok: true })
+      expect(said[1]).toEqual({ key: chat, text: `<question-dismissed from="${src.user}" id="${second}" title="Same title"/>` })
+      const restored = reload().chat(chat).messages.find((m) => m.question?.id === second)?.question
+      expect(restored).toMatchObject({ sent: -2, parts: [{ title: 'First?' }, { title: 'Second?' }] })
+      expect(restored?.parts?.every((p) => p.sent === undefined)).toBe(true)
+      expect(src.asks()[chat]).toBeUndefined()
+      expect(await src.act({ type: 'answer', chat, question: second, choice: -1, parts: [{ choice: 0 }, { choice: 0 }] })).toMatchObject({ ok: false })
+      expect(said).toHaveLength(2)
+      src.chats.post(chat, { id: 'dismissed-later', who: 'you', text: 'A later topic' })
+      expect(reload().openCard(chat)).toBeUndefined()
+    } finally {
+      release()
+      src.agents.send = send
+    }
+  })
+
+  test('failed dismissal delivery leaves the question open for retry; answered and native cards cannot be dismissed', async () => {
+    const chat = placeId.home()
+    const send = src.agents.send
+    const said: string[] = []
+    src.agents.send = (async (_key: string, text: string) => {
+      if (!said.length) {
+        said.push('refused')
+        throw new Error('The agent did not take it')
+      }
+      said.push(text)
+      return { waiting: false }
+    }) as typeof send
+    try {
+      await src.cli(['ask', 'Try later?', '--choice', 'Yes', '--choice', 'No'], { chat })
+      const qid = src.chats.log(chat).posted.at(-1)!.question!.id
+      await expect(src.act({ type: 'dismiss', chat, question: qid })).rejects.toThrow('The agent did not take it')
+      expect(src.chats.chat(chat).messages.find((m) => m.question?.id === qid)?.question?.sent).toBeUndefined()
+      expect(await src.act({ type: 'dismiss', chat, question: qid })).toMatchObject({ ok: true })
+      expect(await src.act({ type: 'dismiss', chat, question: qid })).toMatchObject({ ok: true })
+      expect(said).toHaveLength(2)
+      await src.cli(['ask', 'Answered instead?', '--choice', 'Yes', '--choice', 'No'], { chat })
+      const answered = src.chats.log(chat).posted.at(-1)!.question!.id
+      await src.act({ type: 'answer', chat, question: answered, choice: 0 })
+      expect(await src.act({ type: 'dismiss', chat, question: answered })).toMatchObject({ ok: false })
+      src.chats.post(chat, { id: 'not-an-ask', question: { id: 'plan:keep', title: 'A plan', kind: 'Plan', choices: [], to: chat } })
+      expect(await src.act({ type: 'dismiss', chat, question: 'plan:keep' })).toMatchObject({ ok: false })
+      expect(await src.act({ type: 'dismiss', chat, question: 'menu:keep' })).toMatchObject({ ok: false })
+      expect(said).toHaveLength(3)
+      src.chats.answer(chat, 'plan:keep', 0)
+    } finally {
+      src.agents.send = send
+    }
+  })
+
   test('a question marked optional may be left blank, and --ordinary is refused on a card of several', async () => {
     const chat = placeId.home()
     const said: string[] = []
@@ -673,6 +760,30 @@ describe("a task's question on its needs-you card in its space's chat", () => {
     expect(said.join('\n')).toContain("don't answer it too")
     // answered once: the task's own chat can't answer it again
     expect(await src.act({ type: 'answer', chat: key, question: qid, choice: 0 })).toMatchObject({ ok: false })
+  })
+
+  test('dismissal on a forwarded card notifies only its task agent, once; neither copy revives or answers', async () => {
+    const { t, place } = await workedTask('dismisscopy')
+    await until(() => src.engine.statusOf(t) === 'need')
+    const key = `${t.id}/Agent`
+    await src.cli(['ask', 'Keep this request?', '--choice', 'Yes', '--choice', 'No'], { chat: key })
+    const qid = src.chats.log(key).posted.at(-1)!.question!.id
+    engine().emit('card', t, 'need', 'Question for you')
+    const delivered: { key: string; text: string }[] = []
+    const send = src.agents.send
+    src.agents.send = (async (key: string, text: string) => (delivered.push({ key, text }), { waiting: false })) as typeof send
+    try {
+      expect(await src.act({ type: 'dismiss', chat: key, question: qid, space: place })).toMatchObject({ ok: true })
+      expect(await src.act({ type: 'dismiss', chat: key, question: qid })).toMatchObject({ ok: true })
+      expect(delivered).toEqual([{ key, text: `<question-dismissed from="${src.user}" id="${qid}" title="Keep this request?"/>` }])
+      expect(src.chats.chat(key).messages.find((m) => m.question?.id === qid)?.question).toMatchObject({ sent: -2, elsewhere: { chat: place } })
+      const copy = src.chat(place)!.messages.findLast((m) => m.card?.task === t.id)!.card!.ask!
+      expect(copy).toMatchObject({ open: false, questions: [{ id: qid, sent: -2, elsewhere: { label: 'Dismissed in', chat: key } }] })
+      expect(await src.act({ type: 'answer', chat: key, question: qid, choice: 0, space: place })).toMatchObject({ ok: false })
+      expect(delivered).toHaveLength(1)
+    } finally {
+      src.agents.send = send
+    }
   })
 
   test('answered in the task chat instead: the card follows, and says where', async () => {
@@ -1083,6 +1194,30 @@ describe('what you send shows at once', () => {
     agents.reachable = reachable
     agents.outbox = agents.outbox.filter((o) => o.key !== chat)
   })
+  test('dismissal queued behind a menu survives reload and retries without a second event or answer', async () => {
+    const agents = src.agents
+    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    await src.cli(['ask', 'Dismiss while blocked?', '--choice', 'Yes', '--choice', 'No'], { chat })
+    const qid = src.chats.log(chat).posted.at(-1)!.question!.id
+    await as('blocked', async () => {
+      expect(await src.act({ type: 'dismiss', chat, question: qid })).toMatchObject({ ok: true })
+      const fresh = new Chats(agents, (k) => k, () => src.user)
+      expect(fresh.chat(chat).messages.find((m) => m.question?.id === qid)?.question?.sent).toBe(-2)
+      expect(await src.act({ type: 'dismiss', chat, question: qid })).toMatchObject({ ok: true })
+      const queued = agents.waiting(chat)
+      expect(queued).toHaveLength(1)
+      expect(queued[0]).toMatchObject({ key: chat, text: `<question-dismissed from="${src.user}" id="${qid}" title="Dismiss while blocked?"/>` })
+      const reloaded = new Agents()
+      try {
+        expect(reloaded.waiting(chat).filter((o) => o.text === queued[0].text)).toHaveLength(1)
+      } finally {
+        reloaded.stop()
+      }
+    })
+    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+    agents.save()
+  })
+
   test('requested news waiting in the outbox is neither stranded nor shown as a failed message', async () => {
     const agents = src.agents
     agents.outbox = agents.outbox.filter((o) => o.key !== chat)

@@ -27,6 +27,7 @@ import { activityOf, codexThreadLog, cutOutput, headlessJob, JobLogs, lastLine, 
 /** a chat line of yours that shows as words: a page's Send and words about an artifact under what they answer, a secret,
  *  a note with what it is on (answers are read on their own, one line each, by answersAs) */
 function shownAs(p: Parsed): { title?: string; text: string } | undefined {
+  if (p.kind === 'dismiss') return { title: `Dismissed “${p.title}”`, text: '' }
   if (p.kind === 'secret') return { title: 'Gave a secret', text: `${p.name}${p.where ? `, for ${p.where}` : ''}` }
   if (p.kind === 'artifact-send') return { title: `Sent from "${p.title}"`, text: p.text }
   if (p.kind === 'artifact-say') return { title: `About "${p.title}"`, text: p.text }

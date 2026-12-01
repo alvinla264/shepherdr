@@ -274,6 +274,9 @@ export interface QuestionPart {
   said?: string
 }
 
+/** Explicit dismissal of a Shepherdr ask card; -1 keeps its historical answer-without-a-pick meaning. */
+export const QUESTION_DISMISSED = -2
+
 export interface Question {
   id: string
   title: string
@@ -298,7 +301,7 @@ export interface Question {
   /** no note box at all */
   noNote?: boolean
   to: string
-  /** index of the choice sent, once answered; -1 answered without a pick */
+  /** index of the choice sent, once answered; -1 answered without a pick, -2 explicitly dismissed */
   sent?: number
   /** answered without a pick: the words it was answered with (an Other answer, or the message that answered it) */
   said?: string
@@ -936,6 +939,8 @@ export type Action =
   /** fromAlert: a notification's button, which answers only the card the chat still waits on (an old alert's can't
       answer what came after, or a card already settled in words) */
   | { type: 'answer'; chat: string; question: string; choice: number; choices?: number[]; note?: string; other?: string; fromAlert?: boolean; space?: string; parts?: AnswerPart[] }
+  /** Explicitly close one Shepherdr ask card and notify its asking agent, without answering any question. */
+  | { type: 'dismiss'; chat: string; question: string; space?: string }
   | { type: 'page-send'; chat: string; page: string; text: string }
   | { type: 'page-note'; chat: string; page: string; note: string; target?: string }
   /** an artifact's page sent something, you noted on it, or wrote about it in its viewer: to its keeper. By its place,
