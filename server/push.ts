@@ -5,7 +5,7 @@ import type { Alert } from '../shared/types.ts'
 import { readJson, writeJson } from './store.ts'
 import { web } from './web.ts'
 
-export const DEFAULT_PUSH_CONTACT = 'https://github.com/eliasstravik/shepherdr'
+export const DEFAULT_PUSH_CONTACT = 'https://github.com/alvinla264/shepherdr'
 
 /** Reject local or malformed contacts before web-push signs anything. Existing keys stay unchanged. */
 export function pushContact(value = process.env.SHEPHERDR_PUSH_CONTACT): string {

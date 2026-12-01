@@ -13,7 +13,7 @@ import { basename, dirname, join, sep } from 'node:path'
 export const OLD_ID = 'herdr-projects'
 /** written once it ran: never again on this machine */
 export const TOOK_OVER = 'took-over-herdr-projects.json'
-const GOING_BACK = 'https://github.com/eliasstravik/shepherdr#going-back-to-herdr-projects'
+const GOING_BACK = 'https://github.com/alvinla264/shepherdr#going-back-to-herdr-projects'
 
 export interface TookOver {
   at: number
