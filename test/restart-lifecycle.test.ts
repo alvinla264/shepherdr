@@ -47,7 +47,7 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world() {
+function world(o: { refuseClose?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
@@ -72,6 +72,7 @@ function world() {
         return { tab: { tab_id: `new-${next}` }, root_pane: { pane_id: pane } }
       }
       case 'pane.close': {
+        if (o.refuseClose && p.pane_id === old.pane_id) fail('confirmation_required', 'closing this pane would close a worktree group')
         if (p.pane_id.startsWith('parent:') && [...panes].filter((id) => id.startsWith('parent:')).length === 1) {
           refused.push(p.pane_id)
           fail('confirmation_required', 'closing this pane would close a worktree group')
@@ -124,5 +125,26 @@ test('restart preserves a parent worktree group, its other agent, and the coordi
     expect(w.started).toEqual([{ pane: restarted!.pane_id, args: ['--session-id', 'saved-session'] }])
     expect(w.a.record(key)?.logs).toEqual([join(home, 'saved-session.jsonl')])
     expect(w.a.record(key)?.finished).toBe(false)
+  } finally { w.a.stop() }
+})
+
+test('a refused close does not mark the surviving agent finished or strand its waiting message', async () => {
+  const w = world({ refuseClose: true })
+  try {
+    await w.a.refresh()
+    w.a.pauseDelivery(key, true)
+    const queued = await w.a.send(key, 'Keep my queued words', { cid: 'close-refused' })
+    await expect(w.a.restart(spec)).rejects.toThrow('closing this pane would close a worktree group')
+    // No refresh-based repair is needed: a failed close never ended this run.
+    expect(w.a.record(key)?.finished).not.toBe(true)
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+    expect(w.started).toEqual([])
+    expect(w.closed).toEqual([])
+    expect(w.a.waiting(key)).toEqual([queued.item])
+    const delivered = new Promise<void>((resolve) => w.a.on('sent', (item) => { if (item.cid === 'close-refused') resolve() }))
+    w.a.pauseDelivery(key, false)
+    await delivered
+    expect(w.messages).toEqual([{ pane: old.pane_id, text: 'Keep my queued words' }])
+    expect(w.a.holdOf(key)).toBeUndefined()
   } finally { w.a.stop() }
 })

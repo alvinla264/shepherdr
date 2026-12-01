@@ -1016,8 +1016,7 @@ export class Agents extends Emitter<Events> {
       this.stopping.add(spec.key)
       try {
         const first = await before?.()
-        await this.finish(spec.key, true)
-        return await this.launch({ ...spec, ...(first ? { first } : {}) })
+        return await this.launch({ ...spec, ...(first ? { first } : {}) }, true)
       } finally {
         this.stopping.delete(spec.key)
         this.deliver(spec.key)
@@ -1042,11 +1041,21 @@ export class Agents extends Emitter<Events> {
     return p
   }
 
-  private async launch(input: Spec) {
+  private async launch(input: Spec, restarting = false) {
     this.launchAllowed?.(input)
     const prepared = await (this.prepare?.(input) ?? input)
     // preparation crosses awaits: whatever owned this launch may have stopped meanwhile
     this.launchAllowed?.(prepared)
+    let replacement: string | undefined
+    if (restarting) {
+      const previous = this.info(prepared.key)
+      // Closing the last pane also closes its workspace, or herdr refuses when it is a parent worktree group.
+      // Reserve the next pane first, in that same workspace: the group and every other pane stay put. Use the
+      // prepared environment even for an isolated launch. A refused/uncertain close leaves this shell tab intact;
+      // closing it in cleanup could itself close the group if the old pane actually went away.
+      if (previous) replacement = (await herdr.createTab(previous.workspace_id, prepared.tab ?? prepared.name, prepared.cwd, prepared.env ?? {})).root_pane.pane_id
+      await this.finish(prepared.key, true)
+    }
     const { first, pane: place, was, fresh, ...spec } = prepared
     this.secretAccess.revoke(spec.key)
     this.routes.delete(spec.key)
@@ -1079,7 +1088,7 @@ export class Agents extends Emitter<Events> {
       const log = carryClaudeSession(id, r.cwd)
       if (log) r.logs = [...r.logs.filter((f) => !f.endsWith(`/${id}.jsonl`)), log]
     }
-    const pane = place && !r.isolation ? await place() : await this.paneFor(r, was)
+    const pane = replacement ?? (place && !r.isolation ? await place() : await this.paneFor(r, was))
     const args = this.args(r, !!resume)
     this.save()
     if (r.isolation) {
