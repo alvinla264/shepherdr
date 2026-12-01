@@ -110,6 +110,12 @@ Spaces (a folder on a machine with a name and its own coordinator; each machine 
                                                  ids stay)
   shepherdr space remove <name>                  Shepherdr forgets it (its folder stays); not while its tasks work,
                                                  never the home space
+  shepherdr space move <name> <path>             point a space at another repository folder: its name, tasks and chat
+                                                 stay, and its coordinator goes on in the new one. Refused while a
+                                                 task is open or kept work is still in a worktree, and while
+                                                 something else is open in its herdr space; the leaving
+                                                 coordinator leaves a handoff note for the new one. The space's
+                                                 own coordinator asks another chat or you to run it
   shepherdr mode <space> regular|autopilot       Autopilot off (regular) or on for a space's coordinator
   shepherdr heartbeat [<space>]                  a coordinator's heartbeat on Autopilot: its trigger in words (when:
                                                  heartbeat.when, the news that wakes it at once: heartbeat.on), when
