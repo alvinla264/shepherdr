@@ -35,7 +35,7 @@ One plain line, exit 1, nothing run:
 | command | refused when |
 | --- | --- |
 | `systemctl` | `stop`, `restart`, `try-restart`, `condrestart`, `force-reload`, `reload-or-restart`, `reload-or-try-restart`, `try-reload-or-restart`, `kill`, `mask` or `isolate` of a unit named `*herdr*` (so `herdr.service`, `herdr-core`, `shepherdr.service`), `hc-*` (herdr-core's holders), or of `--all`, `default.target`, `multi-user.target`, `graphical.target`, `rescue.target`, `emergency.target`, or a unit glob (`*`, `?`, `[`); `disable --now` of those units |
-| `pkill`, `killall` | any name or pattern it is given: a bare name that is the live server or herdr (`bun`, `node`, `perl`, `sh`, `bash`, `dash`, `zsh`, `systemd`, `systemctl`, `herdr`, `herdr-core`, `shepherdr`, `hc-*`); a pattern (`pkill`'s patterns are regexes; `-f`, `-r` or a cluster like `-9f`) mentioning `herdr`, `shepherdr`, `server/main`, `main.ts`, `cli.ts`, `supervise.ts`, `plugin.ts`, `bun`, `node` or `perl`; a pattern of nothing but wildcards (`pkill -f .`, `killall -r '.*'`); `-u`/`--user` with no name at all (`killall -u alvin`, every process of that user) |
+| `pkill`, `killall` | a name or pattern that matches one of the live session's own processes. `pkill` reads its pattern as a regex against a process name, `pkill -f` (or a cluster like `-9f`, or `-fualvin`) against the whole command line, `killall` a literal name (or with `-r`, or BSD's `-m`, a regex against a name); `-i`/`-I` folds case. Refused when it matches one of the names `bun`, `node`, `perl`, `sh`, `bash`, `dash`, `zsh`, `systemd`, `systemctl`, `herdr`, `herdr-core`, `shepherdr`, or anything under `hc-` (herdr-core's holders, however many); or, with `-f`, one of the live command lines: `bun server/main.ts`, `.releases/…/server/main.ts`, `main.ts`, `server/cli.ts`, `scripts/supervise.ts`, `plugin.ts`, `herdr server`, `herdr-core serve`, `herdr-core hold …`, `shepherdr`. Those lines are listed in the script and again from this machine's own installation (`guard_main` passes its checkout as `SHEPHERDR_GUARD_ROOT`), so `bun /home/me/.*/scripts/supervise.ts` is refused too. The pattern is read as the regex it is: `herd[r]`, `h.rdr`, `herd(r)`, `herdr?`, `herdrx*`, `h[er]+dr`, `bun(-debug)?`, `bun.*` and `server/main\.ts` all reach it, `|` is tried branch by branch (a group inside a group too), a group is one atom for a quantifier after it, and `^`/`$` anchor the search, so `^bun$` passes. A class's own `!` stays a plain character (`herd[!r]` is refused), a word-boundary escape is dropped, and `killall -m herd[r]` is read as a regex. It is a search, so the whole pattern must match somewhere in the name or line: `bun test`, `bun+server/main.ts` and `node_modules/.bin/vite` name nothing live and pass. Also refused: a pattern of nothing but wildcards (`pkill -f .`, `killall -r '.*'`), one that can match nothing at all (`pkill -f 'x?'`), and one with an empty branch (`pkill 'herdrx|'`) or more than 16 branches, which match far more than one can check; `-u`/`--user` with no name at all (`killall -u alvin`, every process of that user) |
 | `herdr` | `start`, `stop`, `restart`; `update`; `server stop`; `session stop` or `session delete`, after any `--session`/`--machine`/`--remote` |
 | `shepherdr` | `install`, `update`, `uninstall`, `migrate`, `web`, `secrets`; `secret set`, `secret rm`, `secret elevenlabs` — after any leading `--url`, `--space`, `--machine` or `--home` |
 
@@ -53,19 +53,29 @@ set-property herdr.service CPUWeight=1000`, `systemctl --user restart some-other
 `shepherdr task list`, `shepherdr restart SHE-12` (a task's own agent), `shepherdr set heartbeat.when …`,
 `shepherdr space remove …`, `shepherdr secret ask …`, `shepherdr merge …`, `shepherdr doctor`.
 
-Some patterns are refused that would not have hurt (`pkill -f 'bun test'`, `pkill -f node_modules/.bin/vite`): a
-narrower pattern passes. A shell that unsets `SHEPHERDR_GUARD_PATH` gets "cannot find the real …" and exit 127 rather
-than a wrapper that runs itself.
+Some patterns that would not have hurt are still refused (a repetition such as `bun.{1}`: the guard reads the words
+of a regex it cannot carry as a glob), and one that names a live word in passing is not (`pkill -f 'bun test'`,
+`pkill -f node_modules/.bin/vite` pass: no live command line contains them). A shell that unsets
+`SHEPHERDR_GUARD_PATH` gets "cannot find the real …" and exit 127 rather than a wrapper that runs itself.
 
 ## Not covered
 
 - `kill -9 <pid>` with a number, `kill $(pgrep …)` (pgrep is not guarded), or the same command by its full store path.
 - Clearing PATH, `env PATH=…`, or a subprocess started before the guard was on PATH.
 - Host root, systemd itself, and anything the human runs outside an agent.
-- A regex the guard reads as plain text: `pkill 'herd[r]'` passes, because the guard matches the words it knows in what it is given.
+- A regex construct the guard does not carry as a glob: a repetition (`herdr{2}`, `herd{,2}r`) is read as plain
+  words with its braces taken out. A group inside a group is written out first; more than 16 branches is refused
+  rather than read. A pattern carrying a literal `|` the guard cannot place is refused.
+- A live process whose command line or name is not one of the shapes the guard knows: the lists hold this machine's
+  checkout path plus a representative one, the `bun`/`node` runs of `server/main.ts`, `scripts/supervise.ts`, `cli.ts`
+  and `plugin.ts`, `herdr`, `herdr-core` and `shepherdr`; a renamed entry point or a process started some other way is
+  not matched.
 
 ## Changing it
 
-`guard_verdict` in `bin/guard/.guard` is the policy: pure, `sh`, no I/O. `test/guard.test.ts` holds the table of what
+`guard_verdict` in `bin/guard/.guard` is the policy: pure `sh`, no I/O beyond the one variable `guard_main` sets
+(`SHEPHERDR_GUARD_ROOT`). The live session's own names and command
+lines are the two lists above `guard_kill_one`; change those with the policy when the live session's shape changes.
+`test/guard.test.ts` holds the table of what
 is allowed and refused and runs it directly; the same file proves a refusal never reaches a stub real binary, and that
 the launch puts the directory first. Add a case to both.

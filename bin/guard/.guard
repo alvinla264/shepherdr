@@ -15,11 +15,33 @@
 # real command, then exec.
 
 # guard_verdict COMMAND [ARGUMENT ...]: pure. Given a command and its arguments it sets guard_reason and returns 1 when
-# the invocation would take the live session down, 0 otherwise. It runs nothing and reads nothing.
+# the invocation would take the live session down, 0 otherwise. It runs nothing, and reads nothing but the one variable
+# guard_main sets: SHEPHERDR_GUARD_ROOT, the checkout (or helper) this guard was installed from, so that the command
+# lines it must recognise carry this machine's own paths.
 guard_verdict() {
   guard_verdict_cmd=$1
   shift
   guard_reason=
+  guard_live_extra=
+  case ${SHEPHERDR_GUARD_ROOT-} in
+    '') : ;;
+    *)
+      guard_live_extra="$SHEPHERDR_GUARD_ROOT/scripts/supervise.ts
+bun $SHEPHERDR_GUARD_ROOT/scripts/supervise.ts
+node $SHEPHERDR_GUARD_ROOT/scripts/supervise.ts
+$SHEPHERDR_GUARD_ROOT/.releases/r1/server/main.ts
+bun $SHEPHERDR_GUARD_ROOT/.releases/r1/server/main.ts
+node $SHEPHERDR_GUARD_ROOT/.releases/r1/server/main.ts
+$SHEPHERDR_GUARD_ROOT/server/cli.ts
+bun $SHEPHERDR_GUARD_ROOT/server/cli.ts
+node $SHEPHERDR_GUARD_ROOT/server/cli.ts
+$SHEPHERDR_GUARD_ROOT/server/plugin.ts
+bun $SHEPHERDR_GUARD_ROOT/server/plugin.ts
+node $SHEPHERDR_GUARD_ROOT/server/plugin.ts
+$SHEPHERDR_GUARD_ROOT/scripts/plugin.ts
+bun $SHEPHERDR_GUARD_ROOT/scripts/plugin.ts"
+      ;;
+  esac
   case $guard_verdict_cmd in
     systemctl) guard_systemctl "$@" ;;
     pkill | killall) guard_kill "$guard_verdict_cmd" "$@" ;;
@@ -70,7 +92,12 @@ guard_kill() {
   guard_names=
   guard_user=
   guard_value=
-  # options first: which of the words are names or patterns, and whether one of them is a whole user's processes
+  guard_full=
+  guard_regex=
+  guard_fold=
+  # options first: which of the words are names or patterns, whether one of them is a whole user's processes, and how
+  # the names are read: a command line (-f), a regex (-r, or BSD killall's -m), case-insensitively (-i), or the literal
+  # name killall takes
   for guard_arg in "$@"; do
     if [ -n "$guard_value" ]; then
       guard_value=
@@ -78,13 +105,27 @@ guard_kill() {
     fi
     case $guard_arg in
       -u | --user | -U) guard_user=1; guard_value=option ;;
-      -u?* | -[!-]*u?*) guard_user=1 ;;
       --user=*) guard_user=1 ;;
       -P | --parent | -s | --signal | -t | --terminal | -G | --pgroup | -F | --pidfile | -Z | --context) guard_value=option ;;
+      -f | --full) guard_full=1 ;;
+      -r | --regexp | -m) guard_regex=1 ;;
+      -i | -I | --ignore-case) guard_fold=1 ;;
+      -[!-]*)
+        # a short option may carry its value (-ualvin) or sit in a cluster (-9f, -fs, -9I): read every letter
+        case $guard_arg in *f*) guard_full=1 ;; esac
+        case $guard_arg in *r* | *m*) guard_regex=1 ;; esac
+        case $guard_arg in *i* | *I*) guard_fold=1 ;; esac
+        case $guard_arg in *u*) guard_user=1 ;; esac
+        ;;
       --*=*) : ;;
       -*) : ;;
     esac
   done
+  # a pkill pattern is always a regex; a killall name is a name unless -r or -m; and -f makes either a command line
+  guard_mode=regex
+  [ "$guard_kind" = killall ] && guard_mode=literal
+  [ -n "$guard_regex" ] && guard_mode=regex
+  [ -n "$guard_full" ] && guard_mode=full
   # then every name or pattern it is given (killall takes several): one that reaches the live session refuses the lot
   guard_value=
   for guard_arg in "$@"; do
@@ -95,7 +136,7 @@ guard_kill() {
     case $guard_arg in
       -u | --user | -U | -P | --parent | -s | --signal | -t | --terminal | -G | --pgroup | -F | --pidfile | -Z | --context) guard_value=option ;;
       -* | --*=* | -u?* | -[!-]*u?*) : ;;
-      *) guard_names=1; guard_kill_one "$guard_kind" "$guard_arg" || return 1 ;;
+      *) guard_names=1; guard_kill_one "$guard_kind" "$guard_arg" "$guard_mode" || return 1 ;;
     esac
   done
   # killall -u alvin with no name kills every process that user has, the live server among them
@@ -106,10 +147,51 @@ guard_kill() {
   return 0
 }
 
-# one name or pattern: does it reach the live session?
+# The live session's own processes, as pkill and killall see them. A plain pkill matches a process name (the first
+# fifteen characters of what it runs); pkill -f matches the whole command line; killall matches a name literally unless
+# it is given -r (or BSD's -m). A pattern reaches the live session when it matches one of these, read as the regular
+# expression it is: `herdr`, `herd[r]`, `h.rdr`, `herdr?` and `herdrx*` all do; `bun test` and
+# `node_modules/.bin/vite` do not.
+guard_live_names='bun
+node
+perl
+sh
+bash
+dash
+zsh
+systemd
+systemctl
+herdr
+herdr-core
+shepherdr
+hc-serve-1'
+guard_live_lines='/checkout/.releases/r1/server/main.ts
+/checkout/scripts/supervise.ts
+/checkout/server/cli.ts
+/checkout/server/plugin.ts
+bun /checkout/scripts/supervise.ts
+bun /checkout/.releases/r1/server/main.ts
+bun server/main.ts
+node /checkout/scripts/supervise.ts
+server/main.ts
+main.ts
+supervise.ts
+cli.ts
+plugin.ts
+.releases
+herdr
+herdr server
+herdr-core serve
+herdr-core hold --socket /run/user/1000/herdr-core/default.holder.sock
+hc-serve-1
+shepherdr'
+
+# one name or pattern: does it reach the live session? guard_mode is full (pkill -f: a command line), regex (a pattern)
+# or literal (killall's plain name)
 guard_kill_one() {
   guard_kind=$1
   guard_pattern=$2
+  guard_mode=${3-regex}
   # a pattern of nothing but wildcards and punctuation names no process: it reaches all of them
   case $guard_pattern in
     *[A-Za-z0-9]*) : ;;
@@ -118,23 +200,490 @@ guard_kill_one() {
       return 1
       ;;
   esac
-  # pkill's pattern is a regular expression and killall -r's too: a word that runs, or lies next to, the live session
+  # killall's plain name is a name, not a pattern: `killall h.rdr` is a process called h.rdr
+  if [ "$guard_mode" = literal ]; then
+    if [ -n "$guard_fold" ]; then guard_fold_text "$guard_pattern"; guard_pattern=$guard_folded; fi
+    guard_matches_name "$guard_pattern" || return 0
+    guard_reason="would $guard_kind processes by '$guard_pattern', which is the live server or herdr"
+    return 1
+  fi
+  [ -n "$guard_fold" ] && { guard_fold_text "$guard_pattern"; guard_pattern=$guard_folded; }
+  # an empty alternative (`a|`, `(|b)`) is a regex that matches every command line
   case $guard_pattern in
-    *herdr* | *Herdr* | *HERDR* | *shepherdr* | *server/main* | *main.ts* | *cli.ts* | *supervise.ts* | *plugin.ts* | *bun* | *node* | *perl*)
-      guard_reason="would $guard_kind processes by '$guard_pattern', which can reach the live session (use a narrower pattern)"
+    '|'* | *'|' | *'||'* | *'(|'* | *'|)'*)
+      guard_reason="would $guard_kind every process ('$guard_pattern' has an empty alternative)"
       return 1
       ;;
   esac
-  # and a bare name that is the live server or herdr
-  case $guard_pattern in
-    bun | node | perl | sh | bash | dash | zsh | systemd | systemctl | herdr | herdr-core | shepherdr | hc-*)
-      guard_reason="would $guard_kind processes by '$guard_pattern', which is the live server or herdr"
+  # the pattern as the regular expression it is, alternation written out, matched against the live session's own names
+  # or command lines: one branch that reaches it refuses the lot
+  guard_expand "$guard_pattern"
+  if [ -n "$guard_overflow" ]; then
+    guard_reason="would $guard_kind processes by '$guard_pattern', which has too many alternatives to read safely"
+    return 1
+  fi
+  while IFS= read -r guard_branch; do
+    [ -n "$guard_branch" ] || continue
+    guard_kill_alt "$guard_kind" "$guard_branch" "$guard_mode" || return 1
+  done <<EOF
+$guard_alts
+EOF
+  return 0
+}
+
+# one branch of a pattern (what sat between two `|`): does it reach the live session?
+guard_kill_alt() {
+  guard_kind=$1
+  guard_reach=$2
+  guard_mode=${3-regex}
+  # ^ and $ anchor the search at the start or end of the name or command line
+  guard_anchor_start=
+  guard_anchor_end=
+  case $guard_reach in '^'*) guard_anchor_start=1 ;; esac
+  case $guard_reach in *'$') guard_anchor_end=1 ;; esac
+  # hc-* is herdr-core's holder family: any name under it is a live process, however many there are
+  guard_family=$guard_reach
+  case $guard_family in '^'*) guard_family=${guard_family#^} ;; esac
+  case $guard_family in
+    hc-*)
+      guard_reason="would $guard_kind processes by '$guard_reach', which is a herdr-core holder (the live session's)"
+      return 1
+      ;;
+  esac
+  guard_all_lines=$guard_live_lines
+  [ -n "$guard_live_extra" ] && guard_all_lines="$guard_all_lines
+$guard_live_extra"
+  if guard_to_globs "$guard_reach"; then
+    guard_tail=$guard_globs
+    while [ -n "$guard_tail" ]; do
+      guard_item=${guard_tail#|}
+      case $guard_item in
+        *'|'*) guard_tail="|${guard_item#*|}"; guard_item=${guard_item%%|*} ;;
+        *) guard_tail= ;;
+      esac
+      # a branch that can match nothing matches every process, the live session's among them
+      if [ -z "$guard_item" ]; then
+        guard_reason="would $guard_kind every process '$guard_reach' matches"
+        return 1
+      fi
+      if [ "$guard_mode" = full ]; then
+        guard_matches_live "$guard_item" "$guard_all_lines" "$guard_anchor_start" "$guard_anchor_end" || continue
+        guard_reason="would $guard_kind processes by '$guard_reach', which can reach the live session (use a narrower pattern)"
+      else
+        guard_matches_live "$guard_item" "$guard_live_names" "$guard_anchor_start" "$guard_anchor_end" || continue
+        guard_reason="would $guard_kind processes by '$guard_reach', which is the live server or herdr"
+      fi
+      return 1
+    done
+    return 0
+  fi
+  # an alternation this could not place: no safe reading, so it is refused
+  case $guard_reach in
+    *'|'*)
+      guard_reason="would $guard_kind processes by '$guard_reach', whose alternation cannot be read safely (use a narrower pattern)"
+      return 1
+      ;;
+  esac
+  # a regex with constructs this reads as plain text (repetition): the words it names, as before, with the repetition
+  # markers taken out so that `herd{,2}r` still reads as herdr and an unclosed `{` cannot loop
+  guard_words=
+  guard_opaque=$guard_reach
+  while [ -n "$guard_opaque" ]; do
+    case $guard_opaque in
+      '{'*)
+        guard_trimmed=${guard_opaque#*'}'}
+        if [ "$guard_trimmed" = "$guard_opaque" ]; then
+          guard_opaque=${guard_opaque#?}
+        else
+          guard_opaque=$guard_trimmed
+        fi
+        ;;
+      *)
+        guard_ch=${guard_opaque%"${guard_opaque#?}"}
+        guard_opaque=${guard_opaque#?}
+        [ "$guard_ch" = '+' ] || guard_words=$guard_words$guard_ch
+        ;;
+    esac
+  done
+  case $guard_words in
+    *herdr* | *Herdr* | *HERDR* | *shepherdr* | *server/main* | *main.ts* | *cli.ts* | *supervise.ts* | *plugin.ts* | *bun* | *node* | *perl*)
+      guard_reason="would $guard_kind processes by '$guard_reach', which can reach the live session (use a narrower pattern)"
       return 1
       ;;
   esac
   return 0
 }
 
+# guard_expand PATTERN: sets guard_alts to the pattern with its alternation written out, one whole pattern per line, so
+# that each branch is matched against the live session on its own: `(bun|node) test` is `bun test` and `node test`, and
+# a group inside a group is written out the same way. A pattern with more than 16 branches sets guard_overflow.
+guard_expand() {
+  guard_alts=$1
+  guard_overflow=
+  guard_round=0
+  while [ "$guard_round" -lt 5 ]; do
+    guard_round=$((guard_round + 1))
+    guard_more=
+    guard_changed=
+    guard_count=0
+    while IFS= read -r guard_one; do
+      [ -n "$guard_one" ] || continue
+      guard_count=$((guard_count + 1))
+      if [ "$guard_count" -gt 16 ]; then
+        guard_overflow=1
+        return 0
+      fi
+      guard_pieces=$(guard_split_alternatives "$guard_one")
+      case $guard_pieces in *'
+'*) guard_changed=1 ;; esac
+      guard_more=$guard_more$guard_pieces'
+'
+    done <<EOF
+$guard_alts
+EOF
+    guard_alts=$guard_more
+    [ -n "$guard_changed" ] || break
+  done
+  return 0
+}
+
+# guard_split_alternatives PATTERN: one line per branch of the first group that has one (or of the pattern itself when
+# its `|` are at the top level and not inside a group). A group with no `|` is left alone; a group inside such a group
+# is written out first, so that `(a|(b|c))` becomes `(a|b)` and `(a|c)`, then `a`, `b`, `a`, `c`.
+guard_split_alternatives() {
+  guard_before=
+  guard_rest=$1
+  while [ -n "$guard_rest" ]; do
+    case $guard_rest in
+      *'('*)
+        guard_before=$guard_before${guard_rest%%'('*}
+        guard_rest=${guard_rest#*'('}
+        ;;
+      *) break ;;
+    esac
+    guard_depth=1
+    guard_body=
+    guard_after=
+    while [ -n "$guard_rest" ]; do
+      guard_ch=${guard_rest%"${guard_rest#?}"}
+      guard_rest=${guard_rest#?}
+      case $guard_ch in
+        '(')
+          guard_depth=$((guard_depth + 1))
+          guard_body=$guard_body$guard_ch
+          ;;
+        ')')
+          guard_depth=$((guard_depth - 1))
+          if [ "$guard_depth" = 0 ]; then
+            guard_after=$guard_rest
+            break
+          fi
+          guard_body=$guard_body$guard_ch
+          ;;
+        *) guard_body=$guard_body$guard_ch ;;
+      esac
+    done
+    case $guard_body in
+      *'('* | *')'*)
+        # a group inside this one: write that one out first, here, with the group's surroundings around each branch
+        guard_inners=$(guard_split_alternatives "$guard_body")
+        while IFS= read -r guard_inner; do
+          printf '%s\n' "$guard_before($guard_inner)$guard_after"
+        done <<EOF
+$guard_inners
+EOF
+        return 0
+        ;;
+      *'|'*)
+        guard_branches=$guard_body
+        while :; do
+          case $guard_branches in
+            *'|'*) guard_branch=${guard_branches%%|*}; guard_branches=${guard_branches#*|} ;;
+            *) guard_branch=$guard_branches; guard_branches= ;;
+          esac
+          printf '%s\n' "$guard_before$guard_branch$guard_after"
+          [ -n "$guard_branches" ] || break
+        done
+        return 0
+        ;;
+    esac
+    guard_before="$guard_before($guard_body)"
+    guard_rest=$guard_after
+  done
+  # no group with alternation: the pattern's own `|`, if any, are at its top level
+  guard_whole=$guard_before$guard_rest
+  case $guard_whole in
+    *'|'*)
+      guard_branches=$guard_whole
+      while :; do
+        case $guard_branches in
+          *'|'*) guard_branch=${guard_branches%%|*}; guard_branches=${guard_branches#*|} ;;
+          *) guard_branch=$guard_branches; guard_branches= ;;
+        esac
+        printf '%s\n' "$guard_branch"
+        [ -n "$guard_branches" ] || break
+      done
+      return 0
+      ;;
+  esac
+  printf '%s\n' "$guard_whole"
+}
+
+# guard_to_globs PATTERN: sets guard_globs to the pattern read as shell globs, separated by `|` (an empty alternative
+# is two delimiters in a row), so that the shell can match each against a name or command line. A glob and a regex
+# differ where a human writes one: `.` is any character (`?`), `x*` is x or nothing (`x` or `x*`), `x+` is one x or
+# more (`x*`), `x?` is x or nothing, `[^…]` is `[!…]`, a backslash makes the next character plain (or, for a word
+# boundary, nothing), `^`/`$` anchor the search, and a group carries only what it surrounds. A construct a glob cannot
+# carry (repetition braces) returns 1: the caller falls back to reading the words plainly.
+guard_to_globs() {
+  guard_globs='|'
+  guard_prev='|'
+  guard_left=$1
+  while [ -n "$guard_left" ]; do
+    guard_ch=${guard_left%"${guard_left#?}"}
+    guard_left=${guard_left#?}
+    case $guard_ch in
+      '[')
+        case $guard_left in *']'*) : ;; *) return 1 ;; esac
+        guard_class=${guard_left%%]*}
+        guard_left=${guard_left#*]}
+        [ -n "$guard_class" ] || return 1
+        # a regex class's `^` is a glob class's `!`; a regex class's own `!` is a plain character, so it moves off the front
+        case $guard_class in
+          '^'*) guard_class="!${guard_class#?}" ;;
+          '!'*)
+            guard_rest_class=${guard_class#?}
+            [ -n "$guard_rest_class" ] || return 1
+            guard_class="${guard_rest_class}!"
+            ;;
+        esac
+        guard_append "[$guard_class]"
+        ;;
+      '\')
+        [ -n "$guard_left" ] || return 1
+        guard_ch=${guard_left%"${guard_left#?}"}
+        guard_left=${guard_left#?}
+        case $guard_ch in
+          # a word boundary or buffer assertion is zero-width: it constrains nothing this reads
+          'b' | 'B' | 'w' | 'W' | '<' | '>') : ;;
+          '*' | '?' | '[' | '\') guard_append "[$guard_ch]" ;;
+          *) guard_append "$guard_ch" ;;
+        esac
+        ;;
+      '.')
+        # `.*` is any run of characters, which a glob's own `*` already is
+        case $guard_left in
+          '*'*) guard_left=${guard_left#?}; guard_append '*' ;;
+          *) guard_append '?' ;;
+        esac
+        ;;
+      '*') guard_star ;;
+      '+') guard_plus ;;
+      '?')
+        # a regex `?` makes what it follows optional; a glob's `?` is one character
+        [ -n "$guard_prev" ] || return 1
+        guard_optional
+        ;;
+      '(')
+        # a group is one atom: what it surrounds, as a regular expression of its own, then what follows applies to it
+        guard_depth=1
+        guard_body=
+        guard_after=
+        while [ -n "$guard_left" ]; do
+          guard_inner_ch=${guard_left%"${guard_left#?}"}
+          guard_left=${guard_left#?}
+          case $guard_inner_ch in
+            '(')
+              guard_depth=$((guard_depth + 1))
+              guard_body=$guard_body$guard_inner_ch
+              ;;
+            ')')
+              guard_depth=$((guard_depth - 1))
+              if [ "$guard_depth" = 0 ]; then
+                guard_after=$guard_left
+                break
+              fi
+              guard_body=$guard_body$guard_inner_ch
+              ;;
+            *) guard_body=$guard_body$guard_inner_ch ;;
+          esac
+        done
+        [ "$guard_depth" = 0 ] || return 1
+        guard_group_after=$guard_after
+        guard_outer_globs=$guard_globs
+        guard_outer_prev=$guard_prev
+        guard_to_globs "$guard_body" || return 1
+        guard_inner_globs=$guard_globs
+        guard_globs=$guard_outer_globs
+        guard_prev=$guard_outer_prev
+        guard_concat "$guard_inner_globs" || return 1
+        guard_left=$guard_group_after
+        ;;
+      '^' | '$' | ')')
+        :
+        ;;
+      '{' | '}' | '|')
+        return 1
+        ;;
+      *)
+        guard_append "$guard_ch"
+        ;;
+    esac
+    [ "$(guard_count_items "$guard_globs")" -le 16 ] || return 1
+  done
+  return 0
+}
+
+# guard_append ATOM: add one glob atom to every alternative, remembering them without it (for a regex `?` after it)
+guard_append() {
+  guard_last_atom=$1
+  guard_prev=$guard_globs
+  guard_new=
+  guard_tail=$guard_globs
+  while [ -n "$guard_tail" ]; do
+    guard_item=${guard_tail#|}
+    case $guard_item in
+      *'|'*) guard_tail="|${guard_item#*|}"; guard_item=${guard_item%%|*} ;;
+      *) guard_tail= ;;
+    esac
+    guard_new=$guard_new"|$guard_item$1"
+  done
+  guard_globs=$guard_new
+}
+
+# guard_optional: each alternative also without the atom just added (regex `x?` is x or nothing)
+guard_optional() {
+  guard_globs=$guard_prev$guard_globs
+  guard_prev=
+  guard_last_atom=
+}
+
+# guard_star: what came before the atom just added, and that atom any number of times after one (regex `x*`)
+guard_star() {
+  guard_new=
+  guard_tail=$guard_globs
+  while [ -n "$guard_tail" ]; do
+    guard_item=${guard_tail#|}
+    case $guard_item in
+      *'|'*) guard_tail="|${guard_item#*|}"; guard_item=${guard_item%%|*} ;;
+      *) guard_tail= ;;
+    esac
+    guard_new=$guard_new"|$guard_item*"
+  done
+  guard_globs=$guard_prev$guard_new
+  guard_prev=
+  guard_last_atom=
+}
+
+# guard_plus: the atom just added, once, or twice and then any number more (regex `x+`); the second x is kept so that a
+# pattern like `bun+server/main.ts` does not reach `bun server/main.ts`, which the regex cannot
+guard_plus() {
+  [ -n "$guard_last_atom" ] || return 1
+  guard_new=
+  guard_tail=$guard_globs
+  while [ -n "$guard_tail" ]; do
+    guard_item=${guard_tail#|}
+    case $guard_item in
+      *'|'*) guard_tail="|${guard_item#*|}"; guard_item=${guard_item%%|*} ;;
+      *) guard_tail= ;;
+    esac
+    guard_new=$guard_new"|$guard_item$guard_last_atom*"
+  done
+  guard_globs=$guard_globs$guard_new
+  guard_prev=
+  guard_last_atom=
+}
+
+# guard_concat INNER: every alternative, followed by every alternative of INNER (a group, one atom)
+guard_concat() {
+  guard_prev=$guard_globs
+  guard_new=
+  guard_tail=$guard_globs
+  while [ -n "$guard_tail" ]; do
+    guard_item=${guard_tail#|}
+    case $guard_item in
+      *'|'*) guard_tail="|${guard_item#*|}"; guard_item=${guard_item%%|*} ;;
+      *) guard_tail= ;;
+    esac
+    guard_inner_tail=$1
+    while [ -n "$guard_inner_tail" ]; do
+      guard_inner=${guard_inner_tail#|}
+      case $guard_inner in
+        *'|'*) guard_inner_tail="|${guard_inner#*|}"; guard_inner=${guard_inner%%|*} ;;
+        *) guard_inner_tail= ;;
+      esac
+      guard_new=$guard_new"|$guard_item$guard_inner"
+    done
+  done
+  guard_globs=$guard_new
+  guard_last_atom=
+}
+
+# guard_count_items LIST: how many `|`-separated alternatives it has
+guard_count_items() {
+  guard_number=0
+  guard_tail=$1
+  while [ -n "$guard_tail" ]; do
+    guard_number=$((guard_number + 1))
+    guard_item=${guard_tail#|}
+    case $guard_item in
+      *'|'*) guard_tail="|${guard_item#*|}" ;;
+      *) guard_tail= ;;
+    esac
+  done
+  printf '%s' "$guard_number"
+}
+
+# guard_fold_text TEXT: sets guard_folded to TEXT in lower case, for a case-insensitive pattern (-i)
+guard_fold_text() {
+  guard_folded=
+  guard_left=$1
+  while [ -n "$guard_left" ]; do
+    guard_ch=${guard_left%"${guard_left#?}"}
+    guard_left=${guard_left#?}
+    case $guard_ch in
+      A) guard_ch=a ;; B) guard_ch=b ;; C) guard_ch=c ;; D) guard_ch=d ;; E) guard_ch=e ;;
+      F) guard_ch=f ;; G) guard_ch=g ;; H) guard_ch=h ;; I) guard_ch=i ;; J) guard_ch=j ;;
+      K) guard_ch=k ;; L) guard_ch=l ;; M) guard_ch=m ;; N) guard_ch=n ;; O) guard_ch=o ;;
+      P) guard_ch=p ;; Q) guard_ch=q ;; R) guard_ch=r ;; S) guard_ch=s ;; T) guard_ch=t ;;
+      U) guard_ch=u ;; V) guard_ch=v ;; W) guard_ch=w ;; X) guard_ch=x ;; Y) guard_ch=y ;;
+      Z) guard_ch=z ;;
+    esac
+    guard_folded=$guard_folded$guard_ch
+  done
+}
+
+# guard_matches_name NAME: is it one of the live session's process names? (hc-* is herdr-core's holders, a family)
+guard_matches_name() {
+  case $1 in hc-?*) return 0 ;; esac
+  while IFS= read -r guard_candidate; do
+    [ -n "$guard_candidate" ] || continue
+    [ "$guard_candidate" = "$1" ] && return 0
+  done <<EOF
+$guard_live_names
+EOF
+  return 1
+}
+
+# guard_matches_live GLOB LIST [ANCHORED-AT-START [ANCHORED-AT-END]]: does the glob match any line of the
+# newline-separated list, as a search the way pkill and killall read a pattern, or anchored by ^ or $? One line at a
+# time, so that a pattern carrying a space stays one pattern, and one glob at a time, so the shell reads it as a
+# pattern.
+guard_matches_live() {
+  guard_pat=$1
+  [ -n "${3-}" ] || guard_pat="*$guard_pat"
+  [ -n "${4-}" ] || guard_pat="$guard_pat*"
+  guard_lines=$2
+  while IFS= read -r guard_candidate; do
+    [ -n "$guard_candidate" ] || continue
+    case $guard_candidate in
+      $guard_pat) return 0 ;;
+    esac
+  done <<EOF
+$guard_lines
+EOF
+  return 1
+}
 # herdr: its own update, and its server or a session stopped or deleted (what runs Shepherdr)
 guard_herdr() {
   while [ $# -gt 0 ]; do
@@ -230,6 +779,17 @@ EOF
 
 guard_main() {
   guard_self=$0
+  # the checkout this guard was installed from, so that the live session's own command lines carry this machine's paths
+  if [ -z "${SHEPHERDR_GUARD_ROOT-}" ]; then
+    case $guard_self in
+      */bin/guard/*)
+        guard_root=${guard_self%/bin/guard/*}
+        [ -n "$guard_root" ] || guard_root=.
+        SHEPHERDR_GUARD_ROOT=$(cd "$guard_root" 2>/dev/null && pwd)
+        [ -n "$SHEPHERDR_GUARD_ROOT" ] && export SHEPHERDR_GUARD_ROOT
+        ;;
+    esac
+  fi
   guard_verdict "${guard_self##*/}" "$@" || {
     guard_refuse "$@"
     exit 1

@@ -4,7 +4,7 @@
 // stubs in a temporary folder that only record their arguments.
 import { afterAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GUARD_COMMANDS, agentEnv, guardDir, guarded } from '../server/live/box.ts'
@@ -17,7 +17,8 @@ const script = join(guard, '.guard')
 
 /** what the pure policy says: guard_verdict COMMAND ARG…, sourced so that only it runs */
 function policy(command: string, args: string[]) {
-  const r = spawnSync('sh', ['-c', '. "$1" || exit 2; shift; if guard_verdict "$@"; then printf "ALLOW"; else printf "REFUSE %s" "$guard_reason"; exit 1; fi', 'sh', script, command, ...args], { encoding: 'utf8' })
+  // the checkout the guard was installed from, as guard_main passes it, so the live command lines carry real paths
+  const r = spawnSync('sh', ['-c', '. "$1" || exit 2; shift; if guard_verdict "$@"; then printf "ALLOW"; else printf "REFUSE %s" "$guard_reason"; exit 1; fi', 'sh', script, command, ...args], { encoding: 'utf8', env: { ...process.env, SHEPHERDR_GUARD_ROOT: '/home/me/checkout' } })
   return { said: r.stdout, code: r.status }
 }
 
@@ -29,6 +30,22 @@ const ALLOWED: [string, string[]][] = [
   ['pkill', ['-f', 'vite']],
   ['pkill', ['sleep']],
   ['pkill', ['-f', 'SomeTestName']],
+  // -f reads a command line: a pattern that only names bun or node in passing is not the live session
+  ['pkill', ['-f', 'bun test']],
+  ['pkill', ['-f', 'node_modules/.bin/vite']],
+  ['pkill', ['-f', 'vite|chrome']],
+  ['pkill', ['-f', '(bun|node) test']],
+  ['pkill', ['-f', '(a|b)(c|d)']],
+  ['pkill', ['-f', 'h[er]dr']],
+  ['pkill', ['-f', '^bun$']],
+  ['pkill', ['-f', '^bun(-debug)?$']],
+  ['pkill', ['-f', 'vite(-debug)?']],
+  ['pkill', ['-f', 'bun+server/main.ts']],
+  ['pkill', ['-f', 'bun /tmp/demo.ts']],
+  ['pkill', ['-f', 'herd\\.r']],
+  ['killall', ['-r', 'herd[.]r']],
+  ['killall', ['h.rdr']],
+  ['killall', ['worker{dev']],
   ['killall', ['chrome']],
   ['killall', ['my-server']],
   ['herdr', ['status']],
@@ -71,6 +88,38 @@ const REFUSED: [string, string[]][] = [
   ['killall', ['bun', 'sleep']],
   ['pkill', ['-f', 'herdr', '-u', 'alvin']],
   ['pkill', ['-9f', 'server/main.ts']],
+  // a regex is read as the regex it is: a character class, a wildcard character or a group still reaches herdr
+  ['pkill', ['-f', 'herd[r]']],
+  ['pkill', ['herd[r]']],
+  ['pkill', ['-f', 'h.rdr']],
+  ['pkill', ['-f', 'herd(r)']],
+  ['pkill', ['-f', 'herd{,2}r']],
+  ['pkill', ['-f', 'bun|vite']],
+  ['pkill', ['-f', '/.releases/']],
+  ['pkill', ['-f', 'server/main\\.ts']],
+  ['pkill', ['bun.*']],
+  ['pkill', ['-f', 'herdr?']],
+  ['pkill', ['-f', 'herdr-core hold']],
+  ['pkill', ['-f', '(herdr|x)']],
+  ['pkill', ['-f', '(h(e|x)rdr|vite)']],
+  ['pkill', ['-f', 'h[er]+dr']],
+  ['pkill', ['herdrx*']],
+  ['pkill', ['herdrx|']],
+  ['pkill', ['-i', 'HERDR']],
+  ['pkill', ['-f', '-i', 'HERD[R]']],
+  ['killall', ['-m', 'herd[r]']],
+  ['pkill', ['herd[!r]']],
+  ['killall', ['hc-serve-123']],
+  ['killall', ['-r', 'hc-serve-123']],
+  ['pkill', ['hc-serve-123']],
+  ['pkill', ['-f', 'hc-serve-123']],
+  ['killall', ['-I', 'HERDR']],
+  ['pkill', ['-fualvin', 'server/main.ts']],
+  ['pkill', ['-f', 'bun(-debug)?']],
+  ['pkill', ['-f', 'bun /home/me/.*/scripts/supervise.ts']],
+  ['pkill', ['-f', 'bun /home/me/checkout/.releases/r1/server/main.ts']],
+  ['pkill', ['-f', 'bun.*scripts/supervise.ts']],
+  ['killall', ['-r', 'herdr.*']],
   ['pkill', ['herdr.*']],
   ['pkill', ['-u', 'alvin']],
   ['killall', ['-u', 'alvin']],
@@ -125,7 +174,9 @@ function stubs() {
     writeFileSync(join(real, command), `#!/bin/sh\nprintf 'called\\n' >> ${JSON.stringify(calls)}\nfor a in "$@"; do printf 'arg [%s]\\n' "$a" >> ${JSON.stringify(calls)}; done\nprintf 'path [%s]\\n' "$PATH" >> ${JSON.stringify(calls)}\n`, { mode: 0o755 })
     chmodSync(join(real, command), 0o755)
   }
-  const env = { HOME: dir, PATH: `${guard}:${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_PATH: `${real}:/usr/bin:/bin`, SHEPHERDR_CHAT: 'SHE-21/Agent' }
+  // the checkout guard_main passes to the policy (the same one the policy table is read with), so the wrapper sees the
+  // same live command lines however it was started
+  const env = { HOME: dir, PATH: `${guard}:${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_PATH: `${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_ROOT: '/home/me/checkout', SHEPHERDR_CHAT: 'SHE-21/Agent' }
   const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8') : '')
   return { dir, real, calls, env, called }
 }
@@ -166,6 +217,18 @@ describe('the guard wrappers', () => {
     expect(s.called()).toBe('')
     expect(spawnSync('sh', ['-c', 'herdr status'], { env: s.env, encoding: 'utf8' }).status).toBe(0)
     expect(s.called()).toContain('called\narg [status]\n')
+  })
+
+  test("names this machine's own checkout from where it was installed", () => {
+    const s = stubs()
+    const env = { ...s.env }
+    delete (env as Partial<typeof env>).SHEPHERDR_GUARD_ROOT
+    // as an agent's shell runs it, by the path this guard was installed at: its checkout is the worktree it sits in
+    const checkout = realpathSync(root)
+    const r = spawnSync('sh', ['-c', `"${join(guard, 'pkill')}" -f "bun ${checkout}/scripts/supervise.ts"`], { env, encoding: 'utf8' })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('The human can run it')
+    expect(s.called()).toBe('')
   })
 
   test('without the PATH it guards it runs nothing rather than itself', () => {
