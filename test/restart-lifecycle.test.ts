@@ -47,7 +47,7 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean; refuseTab?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean } = {}) {
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
@@ -89,6 +89,7 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; extraPane?: bool
         return {}
       }
       case 'agent.start': {
+        if (o.refuseStart) fail('launch_failed', 'could not start the replacement')
         if (agents.has(p.name)) fail('duplicate_agent_name', 'old agent still owns the name')
         started.push({ pane: p.pane_id, args: p.args })
         const agent = { ...old, agent: p.kind, pane_id: p.pane_id, interactive_ready: !o.wait, launch_pending: !!o.wait }
@@ -136,6 +137,8 @@ test('restart preserves a parent worktree group, its other agent, and the coordi
 
 test('a refused close does not mark the surviving agent finished or strand its waiting message', async () => {
   const w = world({ refuseClose: true })
+  let prepared = false
+  w.a.prepare = async (input) => { prepared = true; return input }
   try {
     await w.a.refresh()
     w.a.pauseDelivery(key, true)
@@ -146,6 +149,7 @@ test('a refused close does not mark the surviving agent finished or strand its w
     expect(w.a.record(key)?.sessionId).toBe('saved-session')
     expect(w.started).toEqual([])
     expect(w.closed).toEqual([])
+    expect(prepared).toBe(false)
     expect(w.a.waiting(key)).toEqual([queued.item])
     const delivered = new Promise<void>((resolve) => w.a.on('sent', (item) => { if (item.cid === 'close-refused') resolve() }))
     w.a.pauseDelivery(key, false)
@@ -190,9 +194,12 @@ test('queued, mid-restart and subsequent messages go to the replacement once it 
 
 test('a replacement-tab failure leaves the old run and its messages usable', async () => {
   const w = world({ refuseTab: true })
+  let prepared = false
+  w.a.prepare = async (input) => { prepared = true; return input }
   try {
     await w.a.refresh()
     await expect(w.a.restart(spec)).rejects.toThrow('could not create a replacement tab')
+    expect(prepared).toBe(false)
     expect(w.closed).toEqual([])
     expect(w.started).toEqual([])
     expect(w.a.record(key)?.finished).not.toBe(true)
@@ -210,6 +217,39 @@ test('a restart does not close an unrelated pane in the same workspace', async (
     expect(w.closed).toEqual([old.pane_id])
     expect(w.panes.has('parent:human')).toBe(true)
     expect(w.panes.has(sibling.pane_id)).toBe(true)
+  } finally { w.a.stop() }
+})
+
+test('a failed replacement start retains the reserved shell and worktree workspace', async () => {
+  const w = world({ refuseStart: true })
+  try {
+    await w.a.refresh()
+    w.a.pauseDelivery(key, true)
+    const queued = await w.a.send(key, 'Keep this after a failed start', { cid: 'start-failed' })
+    await expect(w.a.restart(spec)).rejects.toThrow('could not start the replacement')
+    expect(w.closed).toEqual([old.pane_id])
+    expect(w.panes.has('parent:new-1')).toBe(true)
+    expect(w.panes.has(sibling.pane_id)).toBe(true)
+    expect(w.a.waiting(key)).toEqual([queued.item])
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+    expect(w.a.record(key)?.logs).toEqual([join(home, 'saved-session.jsonl')])
+  } finally { w.a.stop() }
+}, 15_000)
+
+test('preparation runs only after the old pane closes, and its failure keeps the reserved shell', async () => {
+  const w = world()
+  w.a.prepare = async () => {
+    expect(w.closed).toEqual([old.pane_id])
+    throw new Error('could not prepare isolation')
+  }
+  try {
+    await w.a.refresh()
+    await expect(w.a.restart(spec)).rejects.toThrow('could not prepare isolation')
+    expect(w.closed).toEqual([old.pane_id])
+    expect(w.panes.has('parent:new-1')).toBe(true)
+    expect(w.panes.has(sibling.pane_id)).toBe(true)
+    expect(w.started).toEqual([])
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
   } finally { w.a.stop() }
 })
 

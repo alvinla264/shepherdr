@@ -1043,19 +1043,20 @@ export class Agents extends Emitter<Events> {
 
   private async launch(input: Spec, restarting = false) {
     this.launchAllowed?.(input)
+    let replacement: string | undefined
+    if (restarting) {
+      const previous = this.info(input.key)
+      // Closing the last pane also closes its workspace, or herdr refuses when it is a parent worktree group.
+      // Reserve the next pane first, in that same workspace: the group and every other pane stay put. Keep this
+      // shell on any failure; closing it in cleanup could itself close the group after the old pane went away.
+      if (previous) replacement = (await herdr.createTab(previous.workspace_id, input.tab ?? input.name, input.cwd, input.env ?? {})).root_pane.pane_id
+      await this.finish(input.key, true)
+    }
+    // Isolation preparation replaces the old sandbox: do not tear it down until the old pane is closed. Its clean
+    // shell setup below installs the prepared wrapper PATH even when the reserved tab predates that preparation.
     const prepared = await (this.prepare?.(input) ?? input)
     // preparation crosses awaits: whatever owned this launch may have stopped meanwhile
     this.launchAllowed?.(prepared)
-    let replacement: string | undefined
-    if (restarting) {
-      const previous = this.info(prepared.key)
-      // Closing the last pane also closes its workspace, or herdr refuses when it is a parent worktree group.
-      // Reserve the next pane first, in that same workspace: the group and every other pane stay put. Use the
-      // prepared environment even for an isolated launch. A refused/uncertain close leaves this shell tab intact;
-      // closing it in cleanup could itself close the group if the old pane actually went away.
-      if (previous) replacement = (await herdr.createTab(previous.workspace_id, prepared.tab ?? prepared.name, prepared.cwd, prepared.env ?? {})).root_pane.pane_id
-      await this.finish(prepared.key, true)
-    }
     const { first, pane: place, was, fresh, ...spec } = prepared
     this.secretAccess.revoke(spec.key)
     this.routes.delete(spec.key)
@@ -1093,7 +1094,7 @@ export class Agents extends Emitter<Events> {
     this.save()
     if (r.isolation) {
       try { await isolatedShell(pane, r.isolation.path) }
-      catch (e) { r.finished = true; this.save(); await herdr.closePane(pane).catch(() => undefined); throw e }
+      catch (e) { r.finished = true; this.save(); if (!replacement) await herdr.closePane(pane).catch(() => undefined); throw e }
     }
     // a new pane needs a moment before its shell is at the prompt, and herdr only queues the launch over its socket:
     // startAgent waits for the prompt and for herdr to settle it (an isolation launch waits for its own shell below)
@@ -1103,7 +1104,7 @@ export class Agents extends Emitter<Events> {
       console.error(`shepherdr: could not start ${r.name}: ${(e as Error).message}`)
       r.finished = true
       this.save()
-      await herdr.closePane(pane).catch(() => undefined)
+      if (!replacement) await herdr.closePane(pane).catch(() => undefined)
       throw e
     }
     await this.refresh()
@@ -1115,7 +1116,7 @@ export class Agents extends Emitter<Events> {
       } catch (e) {
         r.finished = true
         this.save()
-        await herdr.closePane(pane).catch(() => undefined)
+        if (!replacement) await herdr.closePane(pane).catch(() => undefined)
         throw e
       }
     }

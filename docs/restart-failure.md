@@ -50,8 +50,9 @@ supported by the close handler.
 
 ## Change
 
-A restart prepares the requested launch, reserves a replacement tab in the **existing agent's workspace**, then
-closes only the old agent pane and uses the reserved pane. It never confirms a group close, closes a workspace,
+A restart reserves a replacement tab in the **existing agent's workspace**, closes only the old agent pane,
+then prepares the requested launch and uses the reserved pane. Preparation stays after the close because preparing
+isolation tears down the old sandbox; a refused close must not tear down a surviving isolated run. It never confirms a group close, closes a workspace,
 removes a worktree, or terminates another agent. Session/log resumption and outbox identities remain on their existing
 paths. A restart with no existing agent still uses its normal pane provider.
 
@@ -59,7 +60,8 @@ A strict close now marks the record finished and revokes routing only **after th
 leaves the surviving run's state intact, so its queued words can go back in without relying on #24's later refresh.
 The replacement shell tab is deliberately left when a close fails or its outcome is uncertain: deleting it in
 cleanup might itself close the workspace/group if the old pane actually disappeared. The error is still reported;
-no replacement agent is started after that failed close.
+no replacement agent is started after that failed close. Preparation or launch failure after the old close also
+keeps this shell, rather than letting failure cleanup close the workspace.
 
 ## Safe proof boundary
 
