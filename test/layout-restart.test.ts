@@ -1,6 +1,7 @@
 // Restarting an agent, in a real browser (layout.ts): the launch controls in a chat's + menu, the restart sheet from
 // them or a ⋯ menu, and the card its chat shows after.
 import { describe, expect, test } from 'bun:test'
+import type { Locator } from 'playwright-core'
 import { layout } from './layout.ts'
 
 const { browser, world, server } = await layout({ everything: true })
@@ -165,6 +166,41 @@ describe.skipIf(!browser)('restarting an agent', () => {
     await sheet.waitFor({ state: 'detached' })
     expect(world.chats[p.chat].messages.filter((m) => m.card?.restart).length).toBe(cards)
     await ctx.close()
+  }, 30_000)
+
+  test('a card whose words are prose wraps and keeps all of them on a phone; a short one stays on its line', async () => {
+    const key = 'GTM-17/Agent'
+    const before = world.chats[key].messages
+    const at = Date.now()
+    const prose =
+      'Codex took over from Claude Code: its provider stopped answering mid-turn, so Shepherdr started the backup agent on the same worktree and branch.'
+    world.chats[key].messages = [
+      ...before,
+      // the card `shepherdr cantGoOn` posts when a backup agent takes over: no task, no note, just a sentence
+      { id: 'takeover:GTM-17:1', who: 'agent', at, card: { id: 'takeover:GTM-17:1', text: prose } },
+      { id: 'restart:GTM-17', who: 'agent', at: at + 1, card: { id: 'restart:GTM-17', restart: true, text: 'Restarted on Codex' } },
+    ]
+    const page = await browser!.newPage({ viewport: { width: 320, height: 844 } })
+    try {
+      await page.goto(`http://127.0.0.1:${server!.port}/?place=p:vm-str:gtm&task=GTM-17`)
+      // measured as drawn: the words' own width against the width the card leaves them, and how tall that makes them
+      const read = (loc: Locator) =>
+        loc.evaluate((el) => ({ text: el.textContent ?? '', h: el.getBoundingClientRect().height, scrollW: el.scrollWidth, clientW: el.clientWidth }))
+      const long = page.locator('[data-card-text]').filter({ hasText: 'took over from' }).last()
+      await long.waitFor()
+      const words = await read(long)
+      expect(words.text).toBe(prose)
+      // nothing is cut off: no overflow, so every word shows, over more than one line
+      expect(words.scrollW).toBeLessThanOrEqual(words.clientW + 1)
+      const short = await read(page.locator('[data-card-text]').filter({ hasText: 'Restarted on Codex' }).last())
+      expect(short.scrollW).toBeLessThanOrEqual(short.clientW + 1)
+      // the short one is the one line it always was; the prose takes the height it needs
+      expect(Math.round(words.h)).toBeGreaterThan(Math.round(short.h) * 1.5)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+    } finally {
+      world.chats[key].messages = before
+      await page.close()
+    }
   }, 30_000)
 
   test('the handoff note and the package another CLI was handed show as cards, fitting a phone', async () => {

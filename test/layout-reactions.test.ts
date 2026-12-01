@@ -355,7 +355,8 @@ describe.skipIf(!browser)('typing dots', () => {
 })
 
 describe.skipIf(!browser)('a news card', () => {
-  // every kind of news card: one line of a few words, the PR link set apart on it, never a summary under it
+  // every kind of news card: a few words on one line (a sentence wraps to be read in full), the PR link set apart
+  // on it, never a summary under it
   const pr = { number: 40, url: 'https://github.com/x/y/pull/40' }
   const said = `Failed enrichments now retry on their own: ${'three tries with a growing wait, each logged in the run, '.repeat(4)}and that is all.`
   const cards: UpdateCard[] = [
@@ -369,8 +370,10 @@ describe.skipIf(!browser)('a news card', () => {
     { id: 'pr-red', red: 'main', text: 'went red: Check failed' },
     { id: 'pr-health', health: { level: 'over', machine: 'vm-str' }, text: 'CPU load is high: 9.1' },
   ]
+  /** the cards whose few words fit on one line at either width, checked as such */
+  const short = ['pr-ready', 'pr-merged', 'pr-closed', 'pr-stalled', 'pr-red', 'pr-health']
   for (const width of [390, 1280])
-    test(`is one line, its words cut short where they don't fit, at ${width} px`, async () => {
+    test(`is one line while its words fit, and wraps a longer one, at ${width} px`, async () => {
       if (!world.chats['p:vm-str:~'].messages.some((m) => m.id === 'pr-ready')) world.chats['p:vm-str:~'].messages.push(...cards.map((c) => cardMessage(c, Date.now() - 20)))
       const page = await browser!.newPage({ viewport: { width, height: 844 } })
       await page.goto(url())
@@ -393,7 +396,9 @@ describe.skipIf(!browser)('a news card', () => {
             box: card.getBoundingClientRect().toJSON() as Box,
           }
         })
-        expect(got.words).toBeLessThanOrEqual(got.line + 1)
+        // nothing is cut off: the words take the room they need, on one line or several
+        expect(got.cut).toBe(false)
+        expect(got.words).toBeGreaterThanOrEqual(got.line)
         expect(got.text).not.toContain('retry')
         expect(got.text).not.toContain('Facts')
         if (c.pr) {
@@ -402,8 +407,10 @@ describe.skipIf(!browser)('a news card', () => {
           expect(got.link!.top).toBeGreaterThanOrEqual(got.box.top)
           expect(got.link!.bottom).toBeLessThanOrEqual(got.box.bottom)
         }
-        if (c.id === 'pr-wrong') expect(got.cut).toBe(true)
-        else if (!got.cut) expect(got.text).toStartWith(`${c.task ?? c.red ?? c.health?.machine} ${c.text.trim()}`)
+        // a few words stay on their own line; a sentence takes the lines it needs, whole
+        if (c.id === 'pr-wrong') expect(got.words).toBeGreaterThan(got.line * 1.5)
+        else if (short.includes(c.id)) expect(got.words).toBeLessThanOrEqual(got.line + 1)
+        expect(got.text).toStartWith(`${c.task ?? c.red ?? c.health?.machine} ${c.text.trim()}`)
       }
       await page.close()
     }, 30_000)

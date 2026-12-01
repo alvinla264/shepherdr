@@ -1028,14 +1028,34 @@ function Row({ at, arrive, children }: { at: number; arrive: string; children: R
 const NOW: Record<string, string> = { done: 'done', work: 'working', ready: 'ready', merging: 'merging', queued: 'queued' }
 
 const cardBox = 'relative flex max-w-full items-center gap-2 self-start rounded-box px-3 py-2 text-left text-[0.9375rem] shadow-[inset_0_0_0_1px_var(--line2)]'
-/** the card's words on one line: cut short with an ellipsis where the chat is narrow, what follows them kept whole */
-const cardLine = 'flex min-w-0 items-baseline whitespace-nowrap'
+/** a card's words: one line while they fit, and a line that does not fit wraps over as many as it takes, so the prose a
+    card carries (a takeover, why an agent stopped) is never cut to one unreadable line on a phone; what follows the
+    words (a task's state now, its pull request) is kept whole */
+const cardLine = 'flex min-w-0 flex-wrap items-baseline'
+const cardText = 'min-w-0 break-words'
 const cardAside = 'shrink-0 text-[0.8125rem] text-fg2'
 
-/** Shepherdr's update card about a task: one line, a dot, its id and a few words; a tap opens the task, where its
-    summary is; held (or the smiley beside it) it reacts, like a message. A mode card marks when the place's
-    coordinator went on a mode; a restart card what its agent started again on; a machine's health or a red main says
-    what happened. Those open nothing */
+/** a card's line: what it is about, in bold, then what it has to say, then what follows it */
+function CardText({ lead, text, aside }: { lead?: string; text: string; aside?: ReactNode }) {
+  return (
+    <span className={cardLine}>
+      <span data-card-text className={cardText}>
+        {lead ? (
+          <>
+            <b className="font-semibold">{lead}</b>{' '}
+          </>
+        ) : null}
+        {text}
+      </span>
+      {aside}
+    </span>
+  )
+}
+
+/** Shepherdr's update card about a task: a dot, its id and a few words (one line while they fit, more lines when they
+    are prose); a tap opens the task, where its summary is; held (or the smiley beside it) it reacts, like a message. A
+    mode card marks when the place's coordinator went on a mode; a restart card what its agent started again on; a
+    machine's health or a red main says what happened. Those open nothing */
 function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard; chat: string; at?: number; press?: ReturnType<typeof useHold>; keys?: object; className?: string }) {
   const snap = useSnap()!
   // a machine's health: what crossed its limit (red) or came back under it
@@ -1043,11 +1063,7 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
     return (
       <div data-anchor data-health-card={c.health.level} {...press} {...keys} className={clsx(cardBox, className)}>
         <MachineIcon className={clsx(ic, 'shrink-0', c.health.level === 'over' ? 'text-need' : 'text-fg2')} />
-        <span className={cardLine}>
-          <span className="truncate">
-            <b className="font-semibold">{c.health.machine}</b> {c.text}
-          </span>
-        </span>
+        <CardText lead={c.health.machine} text={c.text} />
       </div>
     )
   // the project's main went red on GitHub
@@ -1055,11 +1071,7 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
     return (
       <div data-anchor data-red-card {...press} {...keys} className={clsx(cardBox, className)}>
         <Dot s="need" className="shrink-0" />
-        <span className={cardLine}>
-          <span className="truncate">
-            <b className="font-semibold">{c.red}</b> {c.text}
-          </span>
-        </span>
+        <CardText lead={c.red} text={c.text} />
       </div>
     )
   // its agent started again: on what
@@ -1067,9 +1079,7 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
     return (
       <div data-anchor data-restart-card {...press} {...keys} className={clsx(cardBox, className)}>
         <RestartIcon className={clsx(ic, 'shrink-0 text-fg2')} />
-        <span className={cardLine}>
-          <span className="truncate">{c.text}</span>
-        </span>
+        <CardText text={c.text} />
       </div>
     )
   // its agent's living handoff note: one card, replaced in place as it keeps it current
@@ -1099,11 +1109,7 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
     return (
       <div data-anchor data-mode-card={c.mode} {...press} {...keys} className={clsx(cardBox, className)}>
         <ModeIcon className={clsx(ic, 'shrink-0 text-fg2')} />
-        <span className={cardLine}>
-          <span className="truncate">
-            <b className="font-semibold">{c.mode ? modeName(c.mode) : ''}</b> {c.text}
-          </span>
-        </span>
+        <CardText lead={c.mode ? modeName(c.mode) : ''} text={c.text} />
       </div>
     )
   const t = taskOf(snap, c.task)
@@ -1111,18 +1117,21 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
   const line = (
     <button type="button" data-anchor {...press} onClick={() => openTask(task)} className={clsx(cardBox, 'hover:bg-hover', className)}>
       <Dot s={c.status ?? 'idle'} className="shrink-0" />
-      <span className={cardLine}>
-        <span className="truncate">
-          <b className="font-semibold">{c.task}</b> {c.text}
-        </span>
-        {t && t.status !== c.status ? <span className={cardAside}>&nbsp;· now {NOW[t.status] ?? t.status}</span> : null}
-        {c.pr ? (
-          // set apart like a task row's
-          <span className={cardAside}>
-            &nbsp;· <PrOnCard pr={c.pr} />
-          </span>
-        ) : null}
-      </span>
+      <CardText
+        lead={c.task}
+        text={c.text}
+        aside={
+          <>
+            {t && t.status !== c.status ? <span className={cardAside}>&nbsp;· now {NOW[t.status] ?? t.status}</span> : null}
+            {c.pr ? (
+              // set apart like a task row's
+              <span className={cardAside}>
+                &nbsp;· <PrOnCard pr={c.pr} />
+              </span>
+            ) : null}
+          </>
+        }
+      />
     </button>
   )
   if (!c.ask) return line
