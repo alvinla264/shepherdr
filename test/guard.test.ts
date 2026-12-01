@@ -4,7 +4,7 @@
 // stubs in a temporary folder that only record their arguments.
 import { afterAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { GUARD_COMMANDS, agentEnv, guardDir, guarded } from '../server/live/box.ts'
@@ -174,7 +174,9 @@ function stubs() {
     writeFileSync(join(real, command), `#!/bin/sh\nprintf 'called\\n' >> ${JSON.stringify(calls)}\nfor a in "$@"; do printf 'arg [%s]\\n' "$a" >> ${JSON.stringify(calls)}; done\nprintf 'path [%s]\\n' "$PATH" >> ${JSON.stringify(calls)}\n`, { mode: 0o755 })
     chmodSync(join(real, command), 0o755)
   }
-  const env = { HOME: dir, PATH: `${guard}:${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_PATH: `${real}:/usr/bin:/bin`, SHEPHERDR_CHAT: 'SHE-21/Agent' }
+  // the checkout guard_main passes to the policy (the same one the policy table is read with), so the wrapper sees the
+  // same live command lines however it was started
+  const env = { HOME: dir, PATH: `${guard}:${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_PATH: `${real}:/usr/bin:/bin`, SHEPHERDR_GUARD_ROOT: '/home/me/checkout', SHEPHERDR_CHAT: 'SHE-21/Agent' }
   const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8') : '')
   return { dir, real, calls, env, called }
 }
@@ -215,6 +217,18 @@ describe('the guard wrappers', () => {
     expect(s.called()).toBe('')
     expect(spawnSync('sh', ['-c', 'herdr status'], { env: s.env, encoding: 'utf8' }).status).toBe(0)
     expect(s.called()).toContain('called\narg [status]\n')
+  })
+
+  test("names this machine's own checkout from where it was installed", () => {
+    const s = stubs()
+    const env = { ...s.env }
+    delete (env as Partial<typeof env>).SHEPHERDR_GUARD_ROOT
+    // as an agent's shell runs it, by the path this guard was installed at: its checkout is the worktree it sits in
+    const checkout = realpathSync(root)
+    const r = spawnSync('sh', ['-c', `"${join(guard, 'pkill')}" -f "bun ${checkout}/scripts/supervise.ts"`], { env, encoding: 'utf8' })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('The human can run it')
+    expect(s.called()).toBe('')
   })
 
   test('without the PATH it guards it runs nothing rather than itself', () => {
