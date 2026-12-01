@@ -167,6 +167,10 @@ export function startApp({ source, dist, push, port, host = '127.0.0.1', updates
           const key = q.get('chat') ?? ''
           return json({ chat: source.chat(key) ?? null, status: source.chatStatus?.(key) })
         }
+        if (path === '/api/chat-history') {
+          if (!source.history) return json({ error: 'Older history is not available here.' }, 404)
+          return json(await source.history(q.get('chat') ?? '', q.get('before') ?? ''))
+        }
         if (path === '/api/snapshot') return json(source.snapshot())
         // which Shepherdr answers: a start from another plugin folder or version stops it (scripts/plugin.ts)
         if (path === '/api/version') return json(running())

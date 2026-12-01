@@ -26,6 +26,11 @@ function texts(c: Json): string[] {
   return c.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text)
 }
 
+export interface PiCheckpoint {
+  session: boolean
+  ended: boolean
+}
+
 export class PiReader implements Reader {
   cli = 'pi'
   private sessions = new Set<string>()
@@ -35,6 +40,16 @@ export class PiReader implements Reader {
   reset(file: string) {
     this.sessions.delete(file)
     this.ended.delete(file)
+  }
+
+  checkpoint(file: string): PiCheckpoint {
+    return { session: this.sessions.has(file), ended: this.ended.has(file) }
+  }
+
+  restore(file: string, state: PiCheckpoint) {
+    this.reset(file)
+    if (state.session) this.sessions.add(file)
+    if (state.ended) this.ended.add(file)
   }
 
   parse(lines: { text: string; offset: number }[], file: string): LogEvent[] {

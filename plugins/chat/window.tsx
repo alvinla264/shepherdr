@@ -22,7 +22,7 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
   const top = useRef<HTMLDivElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
   /** the rows read from the scroll position: null while the chat is at its newest message, which it follows */
-  const [free, setFree] = useState<{ start: number; end: number; toEnd: boolean } | null>(null)
+  const [free, setFree] = useState<{ start: number; end: number; toEnd: boolean; key?: string } | null>(null)
   const scroller = useRef<HTMLElement | null>(null)
   /** what shows at the top of the viewport (or the message jumped to), and where it was, so a change above it keeps it */
   const anchor = useRef<{ el: HTMLElement; top: number } | null>(null)
@@ -38,12 +38,16 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
   /** the rows this draw has already told the chat's search about, so the words it marks follow what is drawn */
   const told = useRef('')
   // the newest message and what is just above it, or the rows around where the chat was scrolled to
-  const atTail = !free || free.end > rows.length || free.start >= rows.length
+  // A page prepends rows: keep the first drawn key, not its former numeric index.
+  const movedStart = free?.key ? rows.findIndex((r) => r.key === free.key) : -1
+  const placedFree = free && movedStart >= 0 ? { ...free, start: movedStart, end: movedStart + free.end - free.start } : free
+  const atTail = !placedFree || placedFree.start >= rows.length
   // a window that reached the end of the chat when it was read follows it as replies come in (the New line is one of
   // them): nothing scrolls to draw them otherwise. It keeps its size doing so, so a chat that runs on for hours while you
   // read an earlier reply still draws no more rows than one that just opened
-  const drawn = atTail ? { start: Math.max(0, rows.length - AT_TAIL), end: rows.length } : { start: free.start, end: follow(free, rows.length) }
+  const drawn = atTail ? { start: Math.max(0, rows.length - AT_TAIL), end: rows.length } : { start: placedFree!.start, end: follow(placedFree!, rows.length) }
   const keys = rows.map((r) => r.key)
+  const previousKeys = useRef(keys)
   // what the listeners read: this render's rows, and where they are drawn
   const now = useRef({ rows, keys, drawn, atTail })
   now.current = { rows, keys, drawn, atTail }
@@ -59,6 +63,15 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
     // where the first row drawn now starts: the rows it crossed since, and only those, at the height they were drawn
     const { keys, drawn } = now.current
     const at = start.current
+    if (previousKeys.current !== keys) {
+      const old = previousKeys.current[at.index]
+      const index = old === undefined ? -1 : keys.indexOf(old)
+      if (index >= 0 && index !== at.index) {
+        at.index = index
+        at.offset = offset(sizes, keys, index)
+      }
+      previousKeys.current = keys
+    }
     if (!placed.current) {
       placed.current = true
       at.index = drawn.start
@@ -90,6 +103,9 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
     }
     // what shows stays where it showed: a reply above it folded, a picture loaded, a row drawn again was measured
     // taller or shorter, as scroll anchoring would keep it (an edit above what shows, as in any chat, moves it)
+    if ((!anchor.current || !anchor.current.el.isConnected) && box && !now.current.atTail) {
+      anchor.current = spot(el, keys, sizes, box.scrollTop, start.current)
+    }
     const a = anchor.current
     if (a?.el.isConnected && box && !now.current.atTail) {
       const now = a.el.offsetTop
@@ -130,7 +146,7 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
       if (atTail || next.start !== drawn.start || next.end !== drawn.end) {
         anchor.current = spot(el, keys, sizes, top, start.current)
         moved.current++
-        setFree({ ...next, toEnd: next.end >= keys.length })
+        setFree({ ...next, toEnd: next.end >= keys.length, key: keys[next.start] })
       }
     }
     box.addEventListener('scroll', read, { passive: true })
@@ -156,7 +172,7 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
         // where it is, as the rows are known now (the window draws it there, then the jump puts it where it shows)
         const from = down(sizes, keys, start.current, i)
         const { start: s, end } = windowAt(sizes, keys, from, scroller.current?.clientHeight ?? 600, { index: i, offset: from })
-        setFree({ start: s, end, toEnd: end >= keys.length })
+        setFree({ start: s, end, toEnd: end >= keys.length, key: keys[s] })
       }),
     [chat, sizes],
   )

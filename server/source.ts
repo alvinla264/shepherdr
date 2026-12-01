@@ -1,6 +1,6 @@
 // A source fills the view model and carries out actions. The live source reads herdr and the CLIs' logs; the demo
 // source holds the prototype's fictional world, for side-by-side review and tests.
-import type { Action, ActivityAnswer, ActivityAsk, AddSpace, Alert, Chat, Folders, PortServer, Snapshot, SpaceFilesAsk, TermScreen, WorktreeAsk } from '../shared/types.ts'
+import type { Action, ActivityAnswer, ActivityAsk, AddSpace, Alert, Chat, ChatHistoryPage, Folders, PortServer, Snapshot, SpaceFilesAsk, TermScreen, WorktreeAsk } from '../shared/types.ts'
 import type { WebConfig } from './web.ts'
 
 export type SourceEvents = {
@@ -39,6 +39,8 @@ export interface Source extends Emitter<SourceEvents> {
   /** Owning agent status, for chat readers such as voice. */
   chatStatus?(key: string): string
   chat(key: string): Chat | undefined
+  /** Optional on-demand older transcript history; the cursor is bound to the chat's current source generation. */
+  history?(key: string, before: string): Promise<ChatHistoryPage>
   act(a: Action): Promise<unknown>
   /** an artifact's page, data and what it sent, at a version (its latest when none) */
   artifact(id: string, v?: number): Promise<{ html: string; data?: unknown; sent?: string } | undefined>

@@ -17,6 +17,7 @@ import { dayLabel } from './days.ts'
 import { FindBar, openFind } from './find.tsx'
 import { Fold } from './fold.tsx'
 import { Window, type RowInfo } from './window.tsx'
+import { useHistory } from './history.tsx'
 import { Markdown } from './markdown.tsx'
 import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } from './reply.ts'
 import { typing, working } from './typing.ts'
@@ -2609,6 +2610,7 @@ function StickToBottom({ chatKey, children }: { chatKey: string; children: React
 function ChatView({ chatKey, placeholder, unreachable }: { chatKey: string; placeholder: string; unreachable?: string }) {
   const from = useStore((s) => chatName(s.snap!, chatKey))
   const chat = useChat(chatKey)
+  const history = useHistory(chat ?? { key: chatKey, cli: 'Claude Code', messages: [] })
   const override = useUI((u) => registry.chatBody.find((b) => b.when(u, chatKey)))
   if (override) return <override.View chatKey={chatKey} />
   return (
@@ -2622,7 +2624,8 @@ function ChatView({ chatKey, placeholder, unreachable }: { chatKey: string; plac
             </div>
           </div>
         ) : null}
-        <Messages chat={chat ?? { key: chatKey, cli: 'Claude Code', messages: [] }} from={from} />
+        {history.controls}
+        <Messages chat={history.chat} from={from} />
       </StickToBottom>
       <Composer chatKey={chatKey} placeholder={placeholder} cli={chat?.cli ?? 'Claude Code'} />
     </DropFiles>

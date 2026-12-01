@@ -28,6 +28,43 @@ const scroll = (page: import('playwright-core').Page) =>
 const drawn = (page: import('playwright-core').Page) => page.locator('[data-messages] [data-msg]').count()
 
 describe.skipIf(!browser)('a chat with hundreds of messages', () => {
+  test('loads older Pi messages on upward scroll, shows progress, keeps the anchor, and drops invalidated pages', async () => {
+    const key = 'p:vm-str:~'
+    const base = Date.UTC(2026, 4, 1, 12, 23)
+    const message = (i: number): Message => ({ id: `paged-${i}`, who: 'agent', text: `History message ${i}`, at: base + i * 60_000 })
+    world.chats[key].messages = Array.from({ length: 150 }, (_, i) => message(i + 150))
+    world.chats[key].history = { generation: 'one', before: 'older', rebuilding: true }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    await page.route('**/api/chat-history?**', async (route) => {
+      await gate
+      await route.fulfill({ json: { generation: 'one', messages: Array.from({ length: 150 }, (_, i) => message(i)) } })
+    })
+    await page.goto(url())
+    await page.locator('[data-msg="paged-299"]').waitFor({ timeout: 30_000 })
+    expect(await page.getByRole('status').filter({ hasText: 'Rebuilding history' }).count()).toBe(1)
+    await page.evaluate(() => { (document.querySelector('[data-messages]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop = 0 })
+    await page.getByText('Loading older history…', { exact: true }).waitFor()
+    await page.locator('[data-msg="paged-150"]').waitFor()
+    const before = await page.locator('[data-msg="paged-150"]').boundingBox()
+    release()
+    await page.getByText('Loading older history…', { exact: true }).waitFor({ state: 'hidden' })
+    const after = await page.locator('[data-msg="paged-150"]').boundingBox()
+    expect(Math.abs(after!.y - before!.y)).toBeLessThan(3)
+    expect(await page.locator('[data-msg="paged-150"]').count()).toBe(1)
+    await page.evaluate(() => { (document.querySelector('[data-messages]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop = 0 })
+    await page.locator('[data-msg="paged-0"]').waitFor()
+    world.chats[key].messages = [message(999)]
+    world.chats[key].history = { generation: 'two', rebuilding: true }
+    ;(world as unknown as { emit(e: string, k: string): void }).emit('chat', key)
+    await page.locator('[data-msg="paged-999"]').waitFor()
+    expect(await page.locator('[data-msg="paged-0"]').count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Load older history', exact: true }).count()).toBe(0)
+    delete world.chats[key].history
+    await page.close()
+  }, 30_000)
+
   test('draws only what is near what shows, follows the scroll to either end, and jumps to a message far down it (phone)', async () => {
     const key = 'p:vm-str:~'
     // the same minute twice, then another: what a time must say, without depending on this machine's clock settings

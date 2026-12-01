@@ -458,6 +458,19 @@ const jl = (o: object) => JSON.stringify(o) + '\n'
 const piSession = (id: string) => jl({ type: 'session', version: 3, id, timestamp: '2026-10-13T20:52:53.359Z', cwd: '/w' })
 const piUser = (id: string, text: string) => jl(pimsg(id, null, { role: 'user', content: [{ type: 'text', text }], timestamp: 1 }))
 
+describe('Pi parser checkpoints', () => {
+  test('resuming after an ended turn preserves retry turn markers and session deduplication', () => {
+    const file = '/checkpoint.jsonl'
+    const first = readerFor('pi')! as import('../server/live/readers/pi.ts').PiReader
+    first.parse([{ text: piSession('s').trim(), offset: 0 }, { text: jl(pimsg('a', null, { role: 'assistant', content: 'Done', stopReason: 'stop' })).trim(), offset: 100 }], file)
+    const resumed = readerFor('pi')! as import('../server/live/readers/pi.ts').PiReader
+    resumed.restore(file, first.checkpoint(file))
+    const lines = [{ text: piSession('s').trim(), offset: 200 }, { text: jl(pimsg('b', null, { role: 'assistant', content: 'Retry', stopReason: 'stop' })).trim(), offset: 300 }]
+    expect(resumed.parse(lines, file)).toEqual(first.parse(lines, file))
+    expect(resumed.checkpoint(file)).toEqual({ session: true, ended: true })
+  })
+})
+
 describe('LogTail', () => {
   test('reads only new lines, holding a partial last line until it is complete', () => {
     const f = join(dir, 'tail.jsonl')

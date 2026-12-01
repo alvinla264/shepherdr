@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { apart, cardMessage, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
+import { apart, cardMessage, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
@@ -13,6 +13,7 @@ import { capturedTranscript, privateRuntimePath } from './autopilot-sandbox.ts'
 import { homedir } from 'node:os'
 import { logKind } from './readers/find.ts'
 import { LogTail, readerFor } from './readers/index.ts'
+import { PiHistory, PI_RECENT, type PiPosition } from './readers/pi-history.ts'
 import type { LogEvent } from './readers/types.ts'
 import type { Cut } from './retry.ts'
 import { findModel, modelsOf, nearest } from './models.ts'
@@ -307,6 +308,8 @@ const PIECE = 2 << 20
 export class Chats {
   private tails = new Map<string, LogTail>()
   private events = new Map<string, LogEvent[]>()
+  private fileEvents = new Map<string, LogEvent[]>()
+  private pi = new Map<string, PiHistory>()
   /** where each reply and usage is in its chat's events, by kind and id: a reply read in two pieces replaces the first */
   private where = new Map<string, Map<string, number>>()
   /** chats whose logs are still being read in the background */
@@ -325,6 +328,7 @@ export class Chats {
     private agents: Agents,
     private nameOf: (key: string) => string,
     private user: () => string,
+    private piCache = join(HOME, 'cache', 'pi-history-v1'),
   ) {}
 
   /* ---------- Shepherdr's own log per chat ---------- */
@@ -344,7 +348,10 @@ export class Chats {
 
   /** a deleted task's chat: its log goes, and all that was read of it */
   forget(key: string) {
-    for (const m of [this.tails, this.events, this.where, this.reading, this.logs, this.menus, this.menuAt, this.shown]) m.delete(key)
+    for (const f of this.agents.record(key)?.logs ?? []) {
+      this.tails.delete(f); this.pi.delete(f); this.fileEvents.delete(f); this.where.delete(f)
+    }
+    for (const m of [this.events, this.reading, this.logs, this.menus, this.menuAt, this.shown]) m.delete(key)
     rmSync(join(HOME, 'chatlog', `${safe(key)}.json`), { force: true })
   }
 
@@ -412,26 +419,54 @@ export class Chats {
     return changed
   }
 
-  private read(key: string): { changed: boolean; behind: boolean } {
+  private files(key: string): string[] {
+    return (this.agents.record(key)?.logs ?? []).filter((f) => {
+      const home = f.match(/^(.*\/autopilot-runtime\/[^/]+\/[^/]+\/captures)\//)?.[1]
+      return !home || !!privateRuntimePath(home, f)
+    })
+  }
+
+  private read(key: string, background = false): { changed: boolean; behind: boolean } {
     const r = this.agents.record(key)
     if (!r) return { changed: false, behind: false }
     let changed = false
     let behind = false
     let left = PIECE
-    const all = this.events.get(key) ?? []
-    const where = this.where.get(key) ?? new Map<string, number>()
-    for (const f of r.logs) {
+    const files = this.files(key)
+    // Reserve the recent window newest-first. A cold newest file is pending, not an invitation to show old history.
+    let keep = PI_RECENT
+    for (const f of files.slice().reverse()) {
+      if ((logKind(f) ?? r.kind) !== 'pi') continue
+      let h = this.pi.get(f)
+      if (!h) { h = new PiHistory(f, this.piCache); this.pi.set(f, h); changed = true }
+      changed = h.refresh() || changed
+      h.retain(keep)
+      keep = h.rebuilding ? 0 : Math.max(0, keep - h.recent.length)
+    }
+    for (const f of files.slice().reverse()) {
+      const h = this.pi.get(f)
+      if (!h) continue
+      if (background && left > 0 && h.behind) {
+        const result = h.step(left)
+        left -= result.bytes
+        changed = result.changed || changed
+      }
+      behind ||= h.behind
+    }
+    for (const f of files) {
+      if (this.pi.has(f)) continue
       if (!existsSync(f)) continue
+      if (left <= 0) { behind = true; continue }
       const privateHome = f.match(/^(.*\/autopilot-runtime\/[^/]+\/[^/]+\/captures)\//)?.[1]
-      if (privateHome && !privateRuntimePath(privateHome, f)) continue
       let t = this.tails.get(f)
       if (!t) {
-        // each by its own CLI's reader: a backup agent's logs follow the first one's
         const reader = readerFor(logKind(f) ?? r.kind)
         if (!reader) continue
         t = new LogTail(f, reader)
         this.tails.set(f, t)
       }
+      const all = this.fileEvents.get(f) ?? []
+      const where = this.where.get(f) ?? new Map<string, number>()
       const was = t.done
       const ev = t.read(left)
       left -= Math.max(0, t.done - was)
@@ -440,7 +475,6 @@ export class Chats {
           const mapped = (path?: string) => path ? privateRuntimePath(privateHome, capturedTranscript(privateHome, r.kind, relative(homedir(), path))) : undefined
           e.log = mapped(e.log); e.output = mapped(e.output)
         }
-        // a reply read in two pieces comes again with the same id and the full text: it replaces the first
         const id = e.kind === 'agent' || e.kind === 'usage' ? `${e.kind}:${e.id}` : undefined
         const i = id === undefined ? undefined : where.get(id)
         if (i !== undefined) all[i] = e
@@ -450,11 +484,60 @@ export class Chats {
         }
         changed = true
       }
-      // the next log once this one is read to its end: the chat keeps its order
-      if ((behind = t.behind || left <= 0)) break
+      this.fileEvents.set(f, all)
+      this.where.set(f, where)
+      behind ||= t.behind || left <= 0
     }
-    if (changed) (this.events.set(key, all), this.where.set(key, where))
+    // Enforce the chat-wide cap even while another file's quota is being reallocated.
+    const piEvents = files.flatMap((f) => this.pi.get(f)?.recent.map((x) => x.event) ?? []).slice(-PI_RECENT)
+    const retained = new Set(piEvents)
+    const all = files.flatMap((f) => this.pi.has(f) ? this.pi.get(f)!.recent.map((x) => x.event).filter((e) => retained.has(e)) : this.fileEvents.get(f) ?? [])
+    this.events.set(key, all)
     return { changed, behind }
+  }
+
+  private history(key: string): ChatHistory | undefined {
+    const files = this.files(key)
+    const histories = files.map((f) => this.pi.get(f))
+    if (!histories.some(Boolean)) return
+    const generation = createHash('sha256').update(JSON.stringify(files.map((f, i) => [f, histories[i]?.generation]))).digest('hex')
+    const encode = (file: number, at?: PiPosition) => Buffer.from(JSON.stringify({ v: 1, generation, file, at })).toString('base64url')
+    const first = histories.findIndex((h) => !!h?.recent.length)
+    let before: string | undefined
+    if (first >= 0) {
+      const at = histories[first]!.before
+      if (at) before = encode(first, at)
+      else for (let i = first - 1; i >= 0; i--) if (histories[i]) { before = encode(i); break }
+    } else if (!histories.some((h) => h?.rebuilding)) {
+      const last = histories.findLastIndex(Boolean)
+      if (last >= 0) before = encode(last)
+    }
+    return { generation, before, rebuilding: histories.some((h) => h?.rebuilding) || undefined, error: histories.find((h) => h?.error)?.error }
+  }
+
+  async older(key: string, cursor: string): Promise<ChatHistoryPage> {
+    this.pull(key)
+    const current = this.history(key)
+    const reset = (): ChatHistoryPage => ({ generation: this.history(key)?.generation ?? '', messages: [], reset: true })
+    if (!current || cursor.length > 4096) return reset()
+    let c: { v: number; generation: string; file: number; at?: PiPosition }
+    try { c = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) } catch { return reset() }
+    const files = this.files(key)
+    if (c.v !== 1 || c.generation !== current.generation || !Number.isInteger(c.file) || c.file < 0 || c.file >= files.length) return reset()
+    const h = this.pi.get(files[c.file]!)
+    if (!h) return reset()
+    const page = await h.older(c.at, h.generation)
+    this.pull(key)
+    if (page.reset || this.history(key)?.generation !== current.generation) return reset()
+    let before: string | undefined
+    let file = c.file
+    let at = page.before
+    if (!at) {
+      file--
+      while (file >= 0 && !this.pi.has(files[file]!)) file--
+    }
+    if (file >= 0) before = Buffer.from(JSON.stringify({ v: 1, generation: current.generation, file, at })).toString('base64url')
+    return { generation: current.generation, messages: this.chat(key, page.events.map((x) => x.event)).messages, before }
   }
 
   /** reads the rest of a chat's logs a piece at a time, letting the server answer between pieces; told once at the end */
@@ -463,7 +546,10 @@ export class Chats {
     this.reading.add(key)
     const step = () => {
       if (!this.reading.has(key)) return
-      if (this.read(key).behind) return void setTimeout(step, 0)
+      const result = this.read(key, true)
+      // Recent verified messages and progress are useful before a large file's summary rebuild finishes.
+      if (result.changed) this.onRead?.(key)
+      if (result.behind) return void setTimeout(step, 0)
       this.reading.delete(key)
       this.onRead?.(key)
     }
@@ -473,7 +559,7 @@ export class Chats {
   /** tokens this chat's agent has used, across all its sessions */
   tokens(key: string): number {
     this.pull(key)
-    return (this.events.get(key) ?? []).reduce((n, e) => n + (e.kind === 'usage' ? e.tokens : 0), 0)
+    return this.files(key).reduce((n, f) => n + (this.pi.get(f)?.tokens ?? (this.fileEvents.get(f) ?? []).reduce((sum, e) => sum + (e.kind === 'usage' ? e.tokens : 0), 0)), 0)
   }
 
   /** what the agent last said, plain */
@@ -705,14 +791,15 @@ export class Chats {
 
   /* ---------- the chat as the screen draws it ---------- */
 
-  chat(key: string): Chat {
-    this.pull(key)
+  chat(key: string, historyEvents?: LogEvent[]): Chat {
+    if (!historyEvents) this.pull(key)
     const r = this.agents.record(key)
     const kind = r?.kind ?? 'claude'
     const user = this.user()
     const from = this.nameOf(key)
-    const ev = this.events.get(key) ?? []
-    const l = this.log(key)
+    const ev = historyEvents ?? this.events.get(key) ?? []
+    const stored = this.log(key)
+    const l = historyEvents ? { ...stored, posted: [] } : stored
     const msgs: Message[] = []
     const answered = new Set(ev.filter((e) => e.kind === 'answered').map((e) => e.id))
     // a file is named by its path (two may share a name); one quoted by its name alone is the latest of that name
@@ -912,7 +999,7 @@ export class Chats {
     }
     msgs.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
     // what waits to go in, and why: the first in line holds the rest
-    const queue = this.agents.waiting(key)
+    const queue = historyEvents ? [] : this.agents.waiting(key)
     const waitsFor = queue.length ? this.agents.holdOf(key, queue[0]) : undefined
     for (const o of queue) {
       if (o.reaction) {
@@ -956,7 +1043,7 @@ export class Chats {
         if (m) Object.assign(m, { answered: m.answered ?? 'Answered', elsewhere: this.answeredIn(s.space) })
       }
     // a menu in the terminal shows as a question card, posted by Shepherdr
-    const menu = this.menus.get(key)
+    const menu = historyEvents ? undefined : this.menus.get(key)
     if (menu && !this.openQuestion(key)) {
       const waitingAt = msgs.findIndex((m) => m.waiting)
       const card: Message = {
@@ -973,7 +1060,8 @@ export class Chats {
     const active = this.agents.info(key)?.agent_session
     const file = active?.kind === 'path' ? r?.logs.find((f) => f.endsWith('/' + active.value.split('/').at(-1)))
       : r?.sessionId ? r.logs.find((f) => f.endsWith(`${r.sessionId}.jsonl`)) : r?.logs.at(-1)
-    let runtime = sessionRuntime(ev, file, r?.started ?? 0)
+    const runtimeEvents = this.files(key).flatMap((f) => this.pi.get(f)?.runtime ?? [])
+    let runtime = sessionRuntime([...runtimeEvents, ...ev], file, r?.started ?? 0)
     if (st !== 'working' || !runtime) runtime = this.agents.runtime(key) ?? runtime
     const hook = this.agents.runtimeHook(key)
     if (hook) runtime = !runtime || hook.at >= runtime.at ? { ...(hook.model && runtime?.model && hook.model !== runtime.model ? {} : runtime), ...hook, source: 'hook' } : { ...(hook.model && runtime.model && hook.model !== runtime.model ? {} : hook), ...runtime }
@@ -988,6 +1076,7 @@ export class Chats {
       cli: CLI_NAME[kind] ?? kind,
       agent: launched ? { runtime, ...launched, ...(launchedAs ? { modelLabel: launchedAs.label } : {}) } : undefined,
       messages: msgs,
+      history: historyEvents ? undefined : this.history(key),
       failed: failed.length ? failed : undefined,
       working: st === 'working' || undefined,
       // its turn is over, or ended while work it started still runs: a subagent, a shell
