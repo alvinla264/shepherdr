@@ -11,7 +11,7 @@ import { nameProblem, slugify, type Mode } from '../../shared/types.ts'
 import { readJson, writeJson } from '../store.ts'
 import { Agents } from './agents.ts'
 import { boxHome } from './box.ts'
-import { validateBase, defaultBranch, github, githubRemote, isRepo, topLevel, type GitHub } from './engine/git.ts'
+import { branchExists, validateBase, defaultBranch, github, githubRemote, isRepo, topLevel, type GitHub } from './engine/git.ts'
 import { migrateToSpaces } from './migrate.ts'
 
 export interface Space {
@@ -235,6 +235,33 @@ export class Places {
     if (key !== nm) this.rename(placeId.space(key), nm)
     this.save()
     return p
+  }
+
+  /**
+   * What a space's folder would become, checked and not yet written: a repository, in your home, not the home space,
+   * and neither its own folder nor another space's. The move itself is written only once its coordinator is there, so a
+   * start that fails leaves the space where it was.
+   */
+  async folderFor(name: string, path: string): Promise<{ space: Space; top: string }> {
+    const p = this.byName(name)
+    if (!p) throw new Error(`No space called ${name}`)
+    const abs = resolve(path.replace(/^~(?=$|\/)/, boxHome()))
+    if (abs === resolve(boxHome())) throw new Error('Your home folder is the home space already: pick the repository in it.')
+    if (!(await isRepo(abs))) throw new Error(`${abs} is not a git repository`)
+    const top = (await topLevel(abs)) ?? abs
+    if (top === resolve(boxHome())) throw new Error('Your home folder is the home space already: pick the repository in it.')
+    if (top === p.path) throw new Error(`${this.nameOf(placeId.space(p.name))} is in ${top} already.`)
+    const other = this.spaces.find((x) => x.path === top)
+    if (other) throw new Error(`${top} is ${this.nameOf(placeId.space(other.name))}'s folder already.`)
+    return { space: p, top }
+  }
+
+  /** a space's new folder's GitHub repo and base branch, read before anything is written: what a folder move keeps */
+  async fieldsFor(p: Space, top: string): Promise<Pick<Space, 'github' | 'base'>> {
+    const github = await githubRemote(top)
+    // its base stays when the new repository has it too; else the one new tasks would start from there
+    const base = (await branchExists(top, p.base)) ? p.base : await defaultBranch(top)
+    return { github, base }
   }
 
   async setBase(name: string, base: string) {

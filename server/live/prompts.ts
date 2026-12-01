@@ -6,7 +6,7 @@ import { type Mode } from '../../shared/types.ts'
 import { ROOT } from '../root.ts'
 import { has } from '../plugins.ts'
 import { BOX, helperDir } from './box.ts'
-import { handoffText, type Handoff } from './handoff.ts'
+import { cap, handoffText, redact, type Handoff } from './handoff.ts'
 
 /** where an agent finds Shepherdr's files: its checkout here; on another machine the helper's copy (install.ts) */
 const OWN = BOX ? helperDir(BOX.home) : ROOT
@@ -175,6 +175,23 @@ export function restartLine(o: { from: string; to: string; chat?: string; handof
 /** asked of an agent that is still there, before another CLI takes its task over: a note for whoever comes next */
 export function finalNoteAsk(to: string) {
   return `The human is switching this task to ${to}, so you are about to be replaced. Write your handoff note for whoever takes over now: what is done, what is next, the traps and the files you touched, in a few lines (shepherdr handoff "…"). Then end your turn.`
+}
+
+/** asked of a space's coordinator before its folder moves: a note for the one that starts there */
+export function moveNoteAsk(to: string) {
+  return `The human is moving this space to ${to}, so this coordinator is about to be replaced. Write your handoff note for whoever takes over now: what is done, what is next, the traps and the files you touched, in a few lines. Reply with the note alone, then end your turn.`
+}
+
+/** what a space's coordinator started in its new folder is told: where it is now, and the note the one before left */
+export function movedLine(o: { from: string; to: string; note?: string; chat?: string }) {
+  return [
+    `Moved: the human moved this space from ${o.from} to ${o.to}. You are its coordinator, in the new folder from now on; its tasks and their worktrees are as they were.`,
+    o.note?.trim() ? `The coordinator that ran it before you wrote:\n\n${cap(redact(o.note.trim()).text, 700)}` : '',
+    o.chat ? `The chat so far, latest last:\n\n${o.chat}` : '',
+    `If you were in the middle of something, carry on; else reply in one short line that you are here and end your turn.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /** what a task's agent is told when it starts: keep the note a new agent could take over from */

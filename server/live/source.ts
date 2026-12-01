@@ -41,9 +41,9 @@ import { claudeProjectDir, piSessionDir } from './readers/find.ts'
 import { boxDir } from './mfs.ts'
 import * as task from './mfs.ts'
 import { asMode, HOME_SPACE, HOST, NAME, placeId, Places } from './places.ts'
-import { privatePrompt, coordinatorPrompt, relaunchedLine, restartLine, resumedLine, settingsBlock } from './prompts.ts'
+import { privatePrompt, coordinatorPrompt, movedLine, moveNoteAsk, relaunchedLine, restartLine, resumedLine, settingsBlock } from './prompts.ts'
 import { fitHarness, harnessProblem, harnessWords, recentChat, restartHint, restartInfo, type Harness } from './restart.ts'
-import { HANDOFF_CAPS } from './handoff.ts'
+import { cap, HANDOFF_CAPS, redact } from './handoff.ts'
 import { Revivals, type Wrong } from './revive.ts'
 import { missingWords, type PaneState } from './pane.ts'
 import { carryOn, Retries, type Retry } from './retry.ts'
@@ -72,6 +72,8 @@ function userName(): string {
   return u[0].toUpperCase() + u.slice(1)
 }
 
+/** a path as the chat shows it: under this machine's home, ~/… */
+const tilde = (p: string) => (p.startsWith(boxHome()) ? `~${p.slice(boxHome().length)}` : p)
 
 export class LiveSource extends Emitter<SourceEvents> implements Source {
   readonly kind = 'live' as const
@@ -133,6 +135,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private lastAgentMsg = new Map<string, string>()
   /** coordinators being started again in their own folder (reseat) */
   private reseating = new Set<string>()
+  /** coordinators whose space is moving folders: nothing else may start or stop them meanwhile */
+  private moving = new Set<string>()
+  /** how long a leaving coordinator is given for its note at a folder move: then the move goes on, note or not */
+  moveWait = 90_000
   /** agents that stopped or run on outdated files, started again by Shepherdr (revive.ts) */
   revivals = new Revivals()
   private reviving = new Set<string>()
@@ -971,6 +977,119 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     return pr
   }
 
+  /**
+   * A space's folder moved, as `shepherdr space move` does: the same space, name, tasks and chat, its coordinator in
+   * the repository at `path` from now on. Treated as a switch to another CLI (a folder change is one for the agent):
+   * refused while a task is open or a worktree of its own still holds work, the leaving coordinator asked for a handoff
+   * note, the new one started fresh with it rather than a second coordinator beside the old, and a card in the chat
+   * says "Moved to …". Nothing is written until that coordinator is up: a start that fails puts the old coordinator
+   * back, in the folder it was in.
+   *
+   * `requester` is the chat that ran the command: the space's own coordinator can't be asked for a note while it runs
+   * it (the command would wait on its own turn), so that case is refused and another chat, or the human, does it.
+   */
+  private async changeFolder(name: string, path: string, requester?: string) {
+    const shown = this.places.find(name)?.name ?? name
+    const { space: p, top } = await this.places.folderFor(name, path)
+    const id = placeId.space(p.name)
+    if (this.places.mode(id) === 'autopilot') throw new Error(`${shown} is on Autopilot: turn it off before moving its folder.`)
+    if (requester === id)
+      throw new Error(
+        `${shown}'s own coordinator can't move its folder: it has to write a handoff note before it is replaced, and can't while it runs this command. Ask for it in another chat (the home space's, say), or run it yourself in a terminal.`,
+      )
+    // a folder decides where every task works: nothing of theirs may be in flight, or kept in the old folder, while it changes
+    const busy = () => {
+      const why = this.moveBusy(id, shown)
+      if (why) throw new Error(why)
+    }
+    busy()
+    const others = await this.spaceOthers(shown, p.name)
+    if (others) throw new Error(others)
+    const note = await this.coordinatorNote(id, tilde(top))
+    // a task may have started while its coordinator wrote the note: look again before anything moves
+    busy()
+    const othersNow = await this.spaceOthers(shown, p.name)
+    if (othersNow) throw new Error(othersNow)
+    const next = await this.places.fieldsFor(p, top)
+    const rec = this.agents.record(id)
+    const as: Harness | undefined = rec ? { kind: rec.kind, model: rec.model, effort: rec.effort } : undefined
+    // the record as it was, to put back if the new coordinator doesn't come up: its session goes with it
+    const was = rec ? { ...rec, logs: [...rec.logs] } : undefined
+    // from here to its new coordinator, no other launch may slip in: one would run it in the old folder
+    this.moving.add(id)
+    try {
+      try {
+        // the old coordinator goes first: a folder change never leaves two of them (the second one is what went wrong)
+        await this.agents.finish(id)
+        if (this.agents.info(id)) throw new Error('its coordinator is still running in the old folder')
+        await this.closeCoordinatorSpace(p.name)
+        const live = await this.coordinator(id, {
+          as,
+          fresh: true,
+          path: top,
+          move: true,
+          first: hidden(
+            movedLine({ from: tilde(p.path), to: tilde(top), note, chat: recentChat(this.chats.chat(id).messages, rec?.kind ? (CLI_NAME[rec.kind] ?? rec.kind) : 'Its coordinator', note) }),
+            'move',
+          ),
+        })
+        // a launch that never became a coordinator is no move: it is put back like one that threw
+        if (!live || !this.agents.info(id)) throw new Error('its coordinator did not start')
+      } catch (e) {
+        // the replacement, if it half-started, goes; the old record (its session too) comes back, and its coordinator with it
+        await this.agents.finish(id).catch(() => undefined)
+        const now = this.agents.record(id)
+        if (now && was) Object.assign(now, was)
+        const back = await this.coordinator(id, { move: true }).then(
+          (live) => (live && this.agents.info(id) ? '' : ' Its old coordinator did not start again either.'),
+          (again: Error) => ` Its old coordinator did not start again either: ${again.message}`,
+        )
+        throw new Error(`Couldn't start ${shown}'s coordinator in ${tilde(top)}: ${(e as Error).message}.${back || ` It is still in ${tilde(p.path)}.`}`)
+      }
+      Object.assign(p, { path: top, ...next })
+      this.places.save()
+    } finally {
+      this.moving.delete(id)
+    }
+    const card = `moved:${id}:${Date.now()}`
+    this.chats.post(id, { id: card, card: { id: card, text: `Moved to ${tilde(top)}` } })
+    if (this.watched.includes(id)) this.emit('chat', id)
+    this.emit('snapshot')
+    const told = note ? 'with the note the one before it left' : 'without a note: the one before it was gone'
+    return `Moved ${shown} to ${tilde(top)}: its coordinator started there ${told}. Its tasks are ${p.key}-1, ${p.key}-2, …${p.github ? ` GitHub: ${p.github}.` : ''}`
+  }
+
+  /** why a space's tasks keep its folder where it is, or nothing: any open, or any with a worktree that still holds work */
+  private moveBusy(id: string, shown: string) {
+    const mine = this.engine.tasks.filter((t) => t.project === id)
+    const open = mine.filter((t) => !t.archived && !ended(t)).map((t) => t.id)
+    if (open.length)
+      return `${open.length > 1 ? `${open.slice(0, -1).join(', ')} and ${open.at(-1)} are` : `${open[0]} is`} still open in ${shown}: merge or close ${open.length > 1 ? 'them' : 'it'} first.`
+    // a finished task's kept worktree belongs to the old repository: it would be orphaned by the new one
+    const kept = mine.filter((t) => t.worktree && existsSync(t.worktree)).map((t) => t.id)
+    if (kept.length)
+      return `${kept.length > 1 ? `${kept.slice(0, -1).join(', ')} and ${kept.at(-1)} still hold` : `${kept[0]} still holds`} work in a worktree in the old folder: remove that work first (shepherdr status lists it).`
+    return undefined
+  }
+
+  /** why a space's herdr space keeps it where it is, or nothing: the coordinator's own tab and pane, and no other */
+  private async spaceOthers(shown: string, name: string) {
+    const ws = (await herdr.workspaces().catch(() => [])).find((w) => w.label === name)
+    if (!ws) return undefined
+    const tabs = Math.max(0, (ws.tab_count ?? 1) - 1)
+    const panes = Math.max(0, (ws.pane_count ?? 1) - 1)
+    if (!tabs && !panes) return undefined
+    const more = [tabs && `${tabs === 1 ? 'another' : `${tabs} other`} ${tabs === 1 ? 'tab' : 'tabs'}`, panes && `${panes === 1 ? 'another' : `${panes} other`} ${panes === 1 ? 'pane' : 'panes'}`].filter(Boolean).join(' and ')
+    return `${shown}'s herdr space holds ${more}: close ${tabs + panes === 1 ? 'it' : 'them'} first, so nothing of yours goes with the move.`
+  }
+
+  /** a repo space's herdr space, once its coordinator has closed: the next one opens it in the new folder */
+  private async closeCoordinatorSpace(name: string) {
+    const ws = (await herdr.workspaces().catch(() => [])).find((w) => w.label === name)
+    // one it shares with anything else of yours (another tab, a split pane) is left alone: spaceOthers refused it already
+    if (ws && (ws.tab_count ?? 1) <= 1 && (ws.pane_count ?? 1) <= 1) await herdr.closeWorkspace(ws.workspace_id).catch(() => undefined)
+  }
+
   /** the other machine a request is for; none for this one */
   private peerFor(machine: string) {
     if (!machine || machine === HOST) return null
@@ -1036,9 +1155,11 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   /**
    * Start (or resume) a place's coordinator: on Settings' CLI, model and effort the first time, then on what it runs on
    * (its chat's pickers change those) until it is restarted on others (`as`; `restart` stops its turn and says what
-   * it is told first).
+   * it is told first). `path` starts it in another folder before the space's own is changed (a folder move).
    */
-  private coordinator(id: string, o: { as?: Harness; restart?: () => Promise<string | undefined> } = {}) {
+  private coordinator(id: string, o: { as?: Harness; restart?: () => Promise<string | undefined>; fresh?: boolean; first?: string; path?: string; move?: boolean } = {}) {
+    // a folder move stops and starts its coordinator itself: another launch in between would run it in the old folder
+    if (this.moving.has(id) && !o.move) throw new Error(`${this.places.nameOf(id) ?? id} is moving to another folder: its messages wait until its new coordinator starts.`)
     const c = this.places.coordinator(id)
     if (!c) throw new Error(`No place ${id}`)
     const pilot = this.pilots.current(id)
@@ -1052,14 +1173,15 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       kind: h?.kind ?? rec!.kind,
       // '' is the CLI's own default
       ...(h ? { model: h.model ?? '', effort: h.effort ?? '', set } : {}),
-      cwd: c.cwd,
+      cwd: o.path ?? c.cwd,
       workspace: c.workspace,
       was: (c as { was?: string }).was,
       tab: c.tab,
-      system: coordinatorPrompt({ role: this.roleOf(id), name: c.label, path: c.path, machine: NAME, chat: id }, this.places.mode(id)) + (pilot && this.places.mode(id) === 'autopilot' ? `\n\nHeartbeat instructions:\n${this.heartbeats.read(id, this.roleOf(id), true)}\n\nRuntime settings:\n${this.pilotWords(pilot)}\n\nSaved progress:\n${readJson<Record<string,string>>('autopilot-progress.json', {})[id] ?? '(none yet)'}` : '') + '\n\n' + privatePrompt(this.settings.instructions('coordinator', this.spaceKey(id))),
+      system: coordinatorPrompt({ role: this.roleOf(id), name: c.label, path: o.path ?? c.path, machine: NAME, chat: id }, this.places.mode(id)) + (pilot && this.places.mode(id) === 'autopilot' ? `\n\nHeartbeat instructions:\n${this.heartbeats.read(id, this.roleOf(id), true)}\n\nRuntime settings:\n${this.pilotWords(pilot)}\n\nSaved progress:\n${readJson<Record<string,string>>('autopilot-progress.json', {})[id] ?? '(none yet)'}` : '') + '\n\n' + privatePrompt(this.settings.instructions('coordinator', this.spaceKey(id))),
       env: agentEnv(id, ROOT),
+      ...(o.first ? { first: o.first } : {}),
     }
-    return o.restart ? this.agents.restart({ ...spec, fresh: this.pilots.busy(id) }, o.restart) : this.agents.ensure(spec)
+    return o.restart ? this.agents.restart({ ...spec, fresh: o.fresh || this.pilots.busy(id) }, o.restart) : this.agents.ensure({ ...spec, fresh: o.fresh || this.pilots.busy(id) })
   }
 
   private pilotSection(section: import('../../shared/types.ts').SettingSection) {
@@ -1319,6 +1441,34 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.chats.post(id, { id: card, card: { id: card, restart: true, text: `Restarted on ${words}` } })
     if (this.watched.includes(id)) this.emit('chat', id)
     return words
+  }
+
+  /**
+   * The note a space's coordinator leaves for the one that takes over in the new folder: asked once, while its pane
+   * still holds it (never a shell), and given `moveWait` for its reply. Nothing at all when it is gone; a credential in
+   * it is stripped, since the same words go into the next coordinator's first message.
+   */
+  private async coordinatorNote(id: string, to: string): Promise<string | undefined> {
+    const pane = await this.agents.paneOf?.(id).catch(() => undefined)
+    if (pane?.state !== 'agent') return undefined
+    const before = this.chats.lastReply(id)
+    const asked = Date.now()
+    const told = await this.agents.send(id, hidden(moveNoteAsk(to), 'move')).catch(() => undefined)
+    const keep = (text: string) => cap(redact(text).text, HANDOFF_CAPS.final)
+    try {
+      let wrote: string | undefined
+      for (const end = asked + this.moveWait; Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, end - Date.now()))))
+        const now = this.chats.lastReply(id)?.trim()
+        // its reply, then its turn over: a mid-turn agent gets the rest of the bound to finish it, never cut short
+        if (now && now !== before?.trim()) wrote = now
+        if (wrote && this.agents.status(id) !== 'working') return keep(wrote)
+      }
+      return wrote ? keep(wrote) : undefined
+    } finally {
+      // never typed into a pane that isn't the agent: it is taken back out, not handed to the next coordinator
+      if (told?.waiting) this.agents.drop(id, told.item.id)
+    }
   }
 
   /** a coordinator (its place id) or a task's agent (ID/Agent) restarted: its role and space, what it runs on, what
@@ -2572,7 +2722,11 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
           const pr = await this.removeSpace(rest[0])
           return `Removed ${shown} from Shepherdr; ${pr.path} and its code stay on disk. shepherdr space add ${pr.path} --name ${shown} brings it back with its open tasks and chat.`
         }
-        throw new Error('shepherdr space add|list|rename|remove')
+        if (a1 === 'move') {
+          if (!rest[0] || !rest[1]) throw new Error('shepherdr space move <name> <path>')
+          return this.changeFolder(rest[0], rest[1], ctx.chat)
+        }
+        throw new Error('shepherdr space add|list|rename|remove|move')
       }
       case 'mode': {
         const place = this.placeList().find((x) => x.name === a1 || x.id === a1)

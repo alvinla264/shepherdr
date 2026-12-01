@@ -54,6 +54,15 @@ also has a side panel: its live herdr terminal, its files, its diff against main
   everywhere it shows (the sidebar, the header, search, task rows, alerts, links) and on every device: the main machine
   keeps it (`names.json`). A space's new name follows the same rules as a new one's (`shepherdr space rename <name>
   <new-name>`). Its folder, repo, herdr space, task ids and the machine's SSH and herdr name stay as they were.
+- Move a space to another repository folder with `shepherdr space move <name> <path>` (another chat's coordinator can do it
+  when you ask, or you in a terminal; the space's own coordinator can't, because it can't write the handoff note while
+  it runs the command): the same space, name, tasks and chat, its coordinator in the new folder. It is a handoff, as a
+  switch to another CLI is: refused while one of its tasks is still open or a finished task's worktree still holds work
+  in the old folder, and while you keep other tabs or panes in its herdr space; the coordinator that leaves is asked for
+  a handoff note while it still runs in the old folder, and the new one starts there fresh with that note and the chat so
+  far, so it never leaves two coordinators. A card in the space's chat says `Moved to …`. Nothing is written until the
+  new coordinator is up and live: if it doesn't start, its old record (its session too) comes back in the old folder and
+  the old coordinator is started again. Kept work in a worktree is never moved; remove it first.
 - Remove a space from its row's menu (a held finger on a phone or tablet; its ⋯ or a right click on a
   desktop, where it opens beside the row): Remove asks first. Its folder and code stay on disk; Shepherdr forgets it and closes its
   coordinator. Its open tasks hide with it (their worktrees and branches stay) and come back, with its chat, when it is
