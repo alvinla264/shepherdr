@@ -101,14 +101,20 @@ jobs:
           (while sleep 10; do date -Is; ps -eo pid,ppid,stat,wchan:24,args --forest; done) > /tmp/shep8-processes.log &
           monitor=$!
           trap 'kill "$monitor"' EXIT
-          for attempt in 1 2 3 4 5; do
-            echo "Merge reproduction $attempt"
-            bun run test engine-merge > /tmp/shep8-merge.log 2>&1 || {
+          for attempt in 1 2 3; do
+            echo "Original shard reproduction $attempt"
+            GIT_TRACE2_EVENT=/tmp/shep8-git.json bun run test activity.test agent-secret-access.test alerts.test app.test artifacts.test attention.test autopilot.test background.test layout-reactions.test layout-places.test layout-restart.test bases.test browser.test chat-agents.test chat-window.test chat.test cli.test commands.test demo.test design.test emoji.test engine-merge.test layout-rename.test engine-queue.test layout-search.test engine.test engine-room.test folders.test gate.test groups.test guard.test handoff.test health.test home.test hooks.test instructions.test launch.test layout-activity.test layout-artifact-panel.test layout-artifacts.test layout-attention.test layout-badges.test layout-chat-load.test layout-filter.test layout-headers.test layout-idle.test layout-iphone.test layout-message-box.test layout-news.test layout-panel.test layout-pin.test layout-pins.test > /tmp/shep8-merge.log 2>&1 || {
               tail -300 /tmp/shep8-merge.log
               tail -300 /tmp/shep8-processes.log
+              tail -100 /tmp/shep8-git.json
               exit 1
             }
           done
+      - if: always() && matrix.shard == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: shep8-diagnosis
+          path: /tmp/shep8-*
       - if: always()
         uses: actions/upload-artifact@v4
         with:
