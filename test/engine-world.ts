@@ -15,7 +15,12 @@ export const { fakeHerdr } = await import('./fake-herdr.ts')
 export const G = await import('../server/live/engine/git.ts')
 export type Said = import('../server/live/readers/hooks.ts').Said
 
-export const sh = (cmd: string, cwd: string) => execSync(cmd, { cwd, shell: '/bin/sh', encoding: 'utf8' }).trim()
+export const sh = (cmd: string, cwd: string) => {
+  console.error('[DEBUG-SHEP8] sync start', Date.now(), cwd, cmd)
+  const out = execSync(cmd, { cwd, shell: '/bin/sh', encoding: 'utf8' }).trim()
+  console.error('[DEBUG-SHEP8] sync end', Date.now(), cwd, cmd)
+  return out
+}
 
 export function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'shep-repo-'))

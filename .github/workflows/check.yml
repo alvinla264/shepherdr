@@ -95,6 +95,20 @@ jobs:
       # change to the screen there runs only the browser tests that reach it (test/screen-map.ts puts the shards' maps
       # of main's newest green run together)
       - run: bun run test --shard=${{ matrix.shard }}/3 --map=screen-map.json
+      - if: always() && matrix.shard == 1
+        name: Diagnose merge subprocess stalls
+        run: |
+          (while sleep 10; do date -Is; ps -eo pid,ppid,stat,wchan:24,args --forest; done) > /tmp/shep8-processes.log &
+          monitor=$!
+          trap 'kill "$monitor"' EXIT
+          for attempt in 1 2 3 4 5; do
+            echo "Merge reproduction $attempt"
+            bun run test engine-merge > /tmp/shep8-merge.log 2>&1 || {
+              tail -300 /tmp/shep8-merge.log
+              tail -300 /tmp/shep8-processes.log
+              exit 1
+            }
+          done
       - if: always()
         uses: actions/upload-artifact@v4
         with:

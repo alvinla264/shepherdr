@@ -33,10 +33,12 @@ export async function sh(cmd: string[], cwd: string, opts: { timeoutMs?: number;
     return { ok: r.code === 0, code: r.code, out: r.out.trimEnd(), err: r.err.trimEnd() }
   }
   const p = Bun.spawn(cmd, { cwd, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...opts.env } })
+  const debug = process.env.NODE_ENV === 'test' ? setTimeout(() => console.error('[DEBUG-SHEP8] slow child', Date.now(), p.pid, cwd, cmd), 3000) : null
   let timedOut = false
   const t = opts.timeoutMs ? setTimeout(() => ((timedOut = true), p.kill()), opts.timeoutMs) : null
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
   if (t) clearTimeout(t)
+  if (debug) clearTimeout(debug)
   return { ok: code === 0 && !timedOut, code: timedOut ? 124 : code, out: out.trimEnd(), err: timedOut ? `${err}\ntimed out` : err.trimEnd() }
 }
 
