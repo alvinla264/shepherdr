@@ -460,13 +460,6 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
           cid,
           reply: !i && !a.text ? reply : undefined,
         }))
-        // your words answer the choice cards still open there, as in the real one (not a plan, nor the CLI's own question)
-        for (const m of this.chats[a.chat]?.messages ?? []) {
-          const q = m.question
-          if (!q || q.asks || q.kind === 'Plan' || q.sent !== undefined) continue
-          Object.assign(q, { sent: -1, said: a.text.trim() || undefined, via: 'chat' })
-          for (const [pl, qid] of Object.entries(this.asks)) if (qid === q.id) delete this.asks[pl]
-        }
         this.push(a.chat, ...(a.text ? [{ who: 'you' as const, text: a.text, waiting, waitsFor, cid, reply }] : []), ...files)
         // a To do task's agent decides from your words: a go sets it to work, a change to its brief leaves it waiting
         const todo = this.task(a.chat.split('/')[0])

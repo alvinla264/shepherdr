@@ -2000,8 +2000,6 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (isCommand(a.text) && !a.reply) return this.slashCommand(a.chat, a.text.trim(), a.attachments ?? [], a.cid)
         const space = this.spaceOf(a.chat, a.space)
         if (space) return this.replyHere(space, a)
-        // your words answer the choice cards still open there: they quote them
-        if (this.chats.closeAsks(a.chat, a.text)) this.emit('snapshot')
         return this.send(a.chat, this.replying(a.chat, a.text, a.reply), a.attachments ?? [], false, a.cid)
       case 'react':
         return this.react(a.chat, a.message, a.emoji)
@@ -2289,8 +2287,6 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const lines = files.map((p) => line.attach(this.user, p.split('/').pop()!.replace(/^[a-z0-9]+-/, ''), p))
     const full = [text, ...lines].filter(Boolean).join('\n')
     if (!full) return {}
-    // whatever you send answers the choice cards still open there: the place's dot no longer waits on them
-    if (this.chats.closeAsks(key)) this.emit('snapshot')
     // a task held before it ever started has no agent: what you write starts it now, on its brief and your words
     if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) {
       await this.engine.tell(key.split('/')[0], full)

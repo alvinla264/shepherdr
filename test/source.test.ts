@@ -9,6 +9,7 @@ process.env.SHEPHERDR_HOME = mkdtempSync(join(tmpdir(), 'shep-source-'))
 process.env.HERDR_SOCKET_PATH = join(process.env.SHEPHERDR_HOME, 'no-herdr.sock')
 delete process.env.SHEPHERDR_MAIN
 const { LiveSource } = await import('../server/live/source.ts')
+const { Chats } = await import('../server/live/chats.ts')
 const { HOME_KEY, HOST, NAME, placeId, Places } = await import('../server/live/places.ts')
 const { herdr } = await import('../server/live/herdr.ts')
 const { hidden, Agents } = await import('../server/live/agents.ts')
@@ -475,19 +476,27 @@ describe('choice cards', () => {
     expect(help.out).toContain('never permissions, startup approvals or plans')
   })
 
-  test('a typed reply closes the open card: the dot stops waiting and the card shows answered', async () => {
+  test('unrelated chat leaves a question open and goes to the agent only as chat; the card can still answer once', async () => {
     const chat = placeId.home()
-    const r = await src.cli(['ask', 'Rerun CI on main?', '--choice', 'Rerun it', '--choice', 'Leave it'], { chat })
-    expect(r.out).toContain('Asked')
-    const qid = src.asks()[chat]
-    expect(qid).toStartWith('ask:')
-    // herdr isn't running here, so the message itself may not go in; the card closes all the same
-    await src.act({ type: 'send', chat, text: 'Leave it, I will look later' }).catch(() => undefined)
-    expect(src.asks()[chat]).toBeUndefined()
-    expect(src.chats.log(chat).answers[qid]).toBe(-1)
-    const card = src.chats.chat(chat).messages.find((m) => m.question?.id === qid)
-    // answered in chat, quoting your words: not as if an option was picked
-    expect(card?.question).toMatchObject({ sent: -1, said: 'Leave it, I will look later', via: 'chat' })
+    const said: string[] = []
+    const send = src.agents.send
+    src.agents.send = (async (_k: string, text: string) => (said.push(text), { waiting: false })) as typeof send
+    try {
+      expect((await src.cli(['ask', 'Rerun CI on main?', '--choice', 'Rerun it', '--choice', 'Leave it'], { chat })).code).toBe(0)
+      const qid = src.asks()[chat]
+      expect(qid).toStartWith('ask:')
+      await src.act({ type: 'send', chat, text: 'Also look at the toolbar' })
+      expect(said).toEqual(['Also look at the toolbar'])
+      expect(src.asks()[chat]).toBe(qid)
+      expect(src.chats.chat(chat).messages.find((m) => m.question?.id === qid)?.question?.sent).toBeUndefined()
+      expect(await src.act({ type: 'answer', chat, question: qid, choice: 1 })).toMatchObject({ ok: true })
+      expect(said).toEqual(['Also look at the toolbar', `<answer from="${src.user}" question="Rerun CI on main?">Leave it</answer>`])
+      expect(src.asks()[chat]).toBeUndefined()
+      expect(await src.act({ type: 'answer', chat, question: qid, choice: 0 })).toMatchObject({ ok: false })
+      expect(said).toHaveLength(2)
+    } finally {
+      src.agents.send = send
+    }
   })
 
   test('a card of several questions sends one answer line per question, each with its question; one question is the line it always was', async () => {
@@ -510,6 +519,14 @@ describe('choice cards', () => {
       expect(q.parts?.map((p) => p.title)).toEqual(['Which branch?', 'Where to?'])
       expect(q.parts?.[0].choices).toEqual([{ label: 'main' }, { label: 'next', description: 'the release branch' }])
       expect(q.parts?.[1]).toMatchObject({ other: true })
+      await src.cli(['ask', 'Check the toolbar?', '--choice', 'Check it', '--choice', 'Later'], { chat })
+      const companion = src.chats.log(chat).posted.findLast((p) => p.question)!.question!.id
+      await src.act({ type: 'send', chat, text: 'An unrelated update' })
+      await src.act({ type: 'send', chat, text: 'Another unrelated update' })
+      expect(said).toEqual(['An unrelated update', 'Another unrelated update'])
+      const reload = () => new Chats(src.agents, (k) => k, () => src.user).chat(chat)
+      expect(reload().messages.find((m) => m.question?.id === q.id)?.question?.sent).toBeUndefined()
+      said.length = 0
       // a required question left blank: refused, and nothing goes to the agent
       expect(await src.act({ type: 'answer', chat, question: q.id, choice: -1, parts: [{ choice: 1 }] })).toMatchObject({ ok: false })
       expect(said).toEqual([])
@@ -520,8 +537,14 @@ describe('choice cards', () => {
       )
       // the card is answered as a whole: no question of it waits, and a second answer is refused
       expect(src.chats.log(chat).answers[q.id]).toBe(-1)
-      expect(src.asks()[chat]).toBeUndefined()
+      expect(src.asks()[chat]).toBe(companion)
+      expect(reload().messages.find((m) => m.question?.id === q.id)?.question).toMatchObject({ sent: -1, parts: [{ sent: 1 }, { sent: -1, said: 'A canary box' }] })
+      expect(reload().messages.find((m) => m.question?.id === companion)?.question?.sent).toBeUndefined()
       expect(await src.act({ type: 'answer', chat, question: q.id, choice: -1, parts: [{ choice: 0 }, { choice: 0 }] })).toMatchObject({ ok: false })
+      expect(said).toHaveLength(1)
+      expect(await src.act({ type: 'answer', chat, question: companion, choice: 1 })).toMatchObject({ ok: true })
+      expect(said[1]).toBe(`<answer from="${src.user}" question="Check the toolbar?">Later</answer>`)
+      expect(src.asks()[chat]).toBeUndefined()
     } finally {
       src.agents.send = send
     }
@@ -587,15 +610,14 @@ describe("a coordinator's question", () => {
 })
 
 describe("an alert's button", () => {
-  test('answers only the card the chat still ends on; the app may still answer it', async () => {
+  test('an unanswered posted question still accepts its alert button after unrelated chat, only once', async () => {
     const chat = placeId.home()
     await src.cli(['ask', 'Ship it?', '--choice', 'Ship', '--choice', 'Wait'], { chat })
     const qid = src.asks()[chat]
-    // something came after the card (an answer in words that leaves it open)
     src.chats.post(chat, { id: 'later', who: 'you', text: 'Hold on, one more thing' })
+    await src.act({ type: 'answer', chat, question: qid, choice: 1, fromAlert: true }).catch(() => undefined)
+    expect(src.chats.log(chat).answers[qid]).toBe(1)
     expect(await src.act({ type: 'answer', chat, question: qid, choice: 0, fromAlert: true })).toMatchObject({ ok: false })
-    expect(src.chats.log(chat).answers[qid]).toBeUndefined()
-    await src.act({ type: 'answer', chat, question: qid, choice: 1 }).catch(() => undefined)
     expect(src.chats.log(chat).answers[qid]).toBe(1)
   })
 })

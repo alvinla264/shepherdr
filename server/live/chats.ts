@@ -113,8 +113,8 @@ interface ChatLog {
   said?: Record<string, { text?: string; chat?: true; space?: string }>
 }
 
-/** a card Shepherdr posted, with its answer: a choice card answered without a pick and no words typed on it was
- *  answered by a message in the chat (closeAsks; older logs kept no words) */
+/** a card Shepherdr posted, with its answer: older logs closed choice cards on chat messages, sometimes without
+ *  keeping those words. Preserve that history rather than reopening them. */
 function withAnswer(q: Question, l: ChatLog, place: (key: string) => Question['elsewhere']): Question {
   const sent = q.sent ?? l.answers[q.id]
   const s = l.said?.[q.id]
@@ -403,20 +403,6 @@ export class Chats {
 
   /** where a question answered on its copy in a space's chat says it was answered, with a link there */
   answeredIn = (space: string): Question['elsewhere'] => ({ label: 'Answered in', chat: space, name: `${this.nameOf(space)} chat` })
-
-  /** a message you send answers the choice cards still open in that chat: they close as answered in words (-1), and
-   *  keep those words to quote */
-  closeAsks(key: string, text?: string) {
-    const l = this.log(key)
-    const open = l.posted.filter((p) => p.question?.id.startsWith('ask:') && p.question.sent === undefined && l.answers[p.question.id] === undefined)
-    if (!open.length) return false
-    for (const p of open) {
-      l.answers[p.question!.id] = -1
-      ;(l.said ??= {})[p.question!.id] = { text: text?.trim() || undefined, chat: true }
-    }
-    this.saveLog(key)
-    return true
-  }
 
   /* ---------- reading the CLI's logs ---------- */
 
@@ -707,7 +693,7 @@ export class Chats {
     return undefined
   }
 
-  /** a plan or choice card the agent posted since you last wrote to it, still unanswered */
+  /** an unanswered posted question, or a plan posted since you last wrote to the agent */
   openCard(key: string): 'plan' | 'ask' | undefined {
     const id = this.openPosted(key)?.id
     return id?.startsWith('plan:') ? 'plan' : id?.startsWith('ask:') ? 'ask' : undefined
@@ -724,9 +710,8 @@ export class Chats {
     const since = Math.max(0, ...(this.events.get(key) ?? []).filter((e) => e.kind === 'user').map((e) => e.at), ...l.posted.filter((p) => p.who === 'you').map((p) => p.at))
     for (let i = l.posted.length - 1; i >= 0; i--) {
       const q = l.posted[i].question
-      if (l.posted[i].at <= since) continue
       if (!q || q.sent !== undefined || l.answers[q.id] !== undefined) continue
-      if (q.id.startsWith('plan:') || q.id.startsWith('ask:')) return q
+      if (q.id.startsWith('ask:') || (q.id.startsWith('plan:') && l.posted[i].at > since)) return q
     }
     return undefined
   }
