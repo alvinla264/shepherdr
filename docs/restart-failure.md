@@ -48,12 +48,33 @@ Green CI on those PRs establishes their tested behavior, not deployment on the s
 on that laptop. The old handoff's suggestion that launch-pending itself causes the quoted group refusal is not
 supported by the close handler.
 
+## Change
+
+A restart prepares the requested launch, reserves a replacement tab in the **existing agent's workspace**, then
+closes only the old agent pane and uses the reserved pane. It never confirms a group close, closes a workspace,
+removes a worktree, or terminates another agent. Session/log resumption and outbox identities remain on their existing
+paths. A restart with no existing agent still uses its normal pane provider.
+
+A strict close now marks the record finished and revokes routing only **after the close succeeds**. A refused close
+leaves the surviving run's state intact, so its queued words can go back in without relying on #24's later refresh.
+The replacement shell tab is deliberately left when a close fails or its outcome is uncertain: deleting it in
+cleanup might itself close the workspace/group if the old pane actually disappeared. The error is still reported;
+no replacement agent is started after that failed close.
+
 ## Safe proof boundary
 
 `test/restart-lifecycle.test.ts` exercises the real `Agents` lifecycle and socket client against a temporary Unix
 socket, temporary state and an external-API stand-in. The stand-in models herdr's source-backed close guard;
 it never starts a real CLI, binds a real process, or touches a user's worktree. The tests run **only in PR CI**.
 This is a regression at the restart/close seam, not a live-herdr or screenshot-laptop reproduction.
+
+- [Red arm, 4680c692](https://github.com/alvinla264/shepherdr/actions/runs/46615676772): the original regression failed
+  with `HerdrError: closing this pane would close a worktree group`, code `confirmation_required`.
+- [Second arm, 0a98ba48](https://github.com/alvinla264/shepherdr/actions/runs/46617057892): the first regression no longer
+  failed; the failed-close readiness regression failed because `finished` was `true` after a refused close.
+- Coverage also checks messages queued before/during restart and sent afterwards, session/log retention, another
+  agent in a linked workspace, an unrelated pane, a failed tab allocation, and #24's finished-record refresh repair.
+  The final green PR Check is recorded in the PR, not inferred from typecheck.
 
 Not proven: the laptop's version, its exact pane/worktree topology, the cause of its alternative post-restart hold,
 terminal/session resumption on that laptop, or a deployed live fix. No stored-format change or live remediation is

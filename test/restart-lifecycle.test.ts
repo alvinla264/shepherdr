@@ -27,14 +27,14 @@ const server = createServer((socket) => {
   sockets.add(socket)
   socket.on('close', () => sockets.delete(socket))
   let buffer = ''
-  socket.on('data', (data) => {
+  socket.on('data', async (data) => {
     buffer += data
     const end = buffer.indexOf('\n')
     if (end < 0) return
     const { id, method, params } = JSON.parse(buffer.slice(0, end))
     buffer = buffer.slice(end + 1)
     try {
-      const result = answer(method, params)
+      const result = await answer(method, params)
       // A subscription stays open until Agents.stop; no events are needed for these explicit refreshes.
       if (method === 'events.subscribe') socket.write(`${JSON.stringify({ id, result })}\n`)
       else socket.end(`${JSON.stringify({ id, result })}\n`)
@@ -47,8 +47,8 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean } = {}) {
-  const panes = new Set([old.pane_id, sibling.pane_id])
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean } = {}) {
+  const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
   const started: { pane: string; args: string[] }[] = []
@@ -59,13 +59,19 @@ function world(o: { refuseClose?: boolean } = {}) {
   answer = (method, p) => {
     switch (method) {
       case 'agent.list': return { agents: [...agents.values()] }
-      case 'agent.get':
-      case 'agent.wait': return { agent: agents.get(p.target) }
+      case 'agent.get': return { agent: agents.get(p.target) }
+      case 'agent.wait': return (o.wait?.() ?? Promise.resolve()).then(() => {
+        const agent = agents.get(p.target)!
+        agent.interactive_ready = true
+        agent.launch_pending = false
+        return { agent }
+      })
       case 'workspace.list': return { workspaces: [
         { workspace_id: 'parent', label: 'repo', worktree: { checkout_path: cwd, repo_root: cwd, is_linked_worktree: false } },
         { workspace_id: 'child', label: 'task', worktree: { checkout_path: join(home, 'worktree'), repo_root: cwd, is_linked_worktree: true } },
       ] }
       case 'tab.create': {
+        if (o.refuseTab) fail('unavailable', 'could not create a replacement tab')
         if (p.workspace_id !== 'parent') fail('wrong_workspace', 'must preserve the agent workspace')
         const pane = `parent:new-${++next}`
         panes.add(pane)
@@ -85,7 +91,7 @@ function world(o: { refuseClose?: boolean } = {}) {
       case 'agent.start': {
         if (agents.has(p.name)) fail('duplicate_agent_name', 'old agent still owns the name')
         started.push({ pane: p.pane_id, args: p.args })
-        const agent = { ...old, agent: p.kind, pane_id: p.pane_id, launch_pending: false }
+        const agent = { ...old, agent: p.kind, pane_id: p.pane_id, interactive_ready: !o.wait, launch_pending: !!o.wait }
         agents.set(p.name, agent)
         return { agent }
       }
@@ -107,7 +113,7 @@ function world(o: { refuseClose?: boolean } = {}) {
       default: fail('unexpected_request', method)
     }
   }
-  writeJson('agents.json', { [key]: { ...spec, sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1 } })
+  writeJson('agents.json', { [key]: { ...spec, sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, ...(o.finished ? { finished: true } : {}) } })
   writeJson('outbox.json', [])
   return { a: new Agents(), panes, agents, closed, started, messages, refused }
 }
@@ -146,5 +152,74 @@ test('a refused close does not mark the surviving agent finished or strand its w
     await delivered
     expect(w.messages).toEqual([{ pane: old.pane_id, text: 'Keep my queued words' }])
     expect(w.a.holdOf(key)).toBeUndefined()
+  } finally { w.a.stop() }
+})
+
+test('queued, mid-restart and subsequent messages go to the replacement once it is ready, once each', async () => {
+  let waiting!: () => void, ready!: () => void
+  const entered = new Promise<void>((resolve) => (waiting = resolve))
+  const release = new Promise<void>((resolve) => (ready = resolve))
+  const w = world({ wait: async () => { waiting(); await release } })
+  try {
+    await w.a.refresh()
+    w.a.pauseDelivery(key, true)
+    const before = await w.a.send(key, 'Before restart', { cid: 'before' })
+    const restarting = w.a.restart(spec)
+    await entered
+    w.a.pauseDelivery(key, false)
+    const during = await w.a.send(key, 'During restart', { cid: 'during' })
+    expect(during).toMatchObject({ waiting: true, waitsFor: 'start' })
+    expect(w.messages).toEqual([])
+    expect(w.a.waiting(key).map((item) => item.id)).toEqual([before.item.id, during.item.id])
+    const cids: string[] = []
+    const delivered = new Promise<void>((resolve) => w.a.on('sent', (item) => {
+      if (item.cid) cids.push(item.cid)
+      if (cids.length === 3) resolve()
+    }))
+    ready()
+    const replacement = await restarting
+    await w.a.send(key, 'After restart', { cid: 'after' })
+    await delivered
+    expect(cids).toEqual(['before', 'during', 'after'])
+    expect(w.messages).toEqual(['Before restart', 'During restart', 'After restart'].map((text) => ({ pane: replacement!.pane_id, text })))
+    expect(w.a.waiting(key)).toEqual([])
+    expect(w.a.holdOf(key)).toBeUndefined()
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+  } finally { ready(); w.a.stop() }
+}, 10_000)
+
+test('a replacement-tab failure leaves the old run and its messages usable', async () => {
+  const w = world({ refuseTab: true })
+  try {
+    await w.a.refresh()
+    await expect(w.a.restart(spec)).rejects.toThrow('could not create a replacement tab')
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+    expect(w.a.record(key)?.finished).not.toBe(true)
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+    expect((await w.a.send(key, 'Still here', { cid: 'tab-failed' })).waiting).toBe(false)
+    expect(w.messages).toEqual([{ pane: old.pane_id, text: 'Still here' }])
+  } finally { w.a.stop() }
+})
+
+test('a restart does not close an unrelated pane in the same workspace', async () => {
+  const w = world({ extraPane: true })
+  try {
+    await w.a.refresh()
+    await w.a.restart(spec)
+    expect(w.closed).toEqual([old.pane_id])
+    expect(w.panes.has('parent:human')).toBe(true)
+    expect(w.panes.has(sibling.pane_id)).toBe(true)
+  } finally { w.a.stop() }
+})
+
+test('refresh takes back a finished record whose agent is still present, so sends need not wait for another start', async () => {
+  const w = world({ finished: true })
+  try {
+    await w.a.refresh()
+    expect(w.a.record(key)?.finished).toBe(false)
+    expect((await w.a.send(key, 'Recovered', { cid: 'recovered' })).waiting).toBe(false)
+    expect(w.messages).toEqual([{ pane: old.pane_id, text: 'Recovered' }])
+    expect(w.started).toEqual([])
   } finally { w.a.stop() }
 })

@@ -1632,15 +1632,17 @@ export class Agents extends Emitter<Events> {
 
   /** end a task agent's run: its pane closes; its chat stays and writing to it resumes it */
   async finish(key: string, strict = false) {
-    this.secretAccess.revoke(key)
-    this.routes.delete(key)
     const r = this.records[key]
     const a = this.info(key)
+    // A restart's refused close did not finish the run. Keep its record and routing as they were, rather than
+    // stranding messages behind finished:true until some later refresh happens to repair it.
+    if (strict && a) await herdr.closePane(a.pane_id)
+    this.secretAccess.revoke(key)
+    this.routes.delete(key)
     if (r) r.finished = true
     this.save()
     if (!a) return
-    if (strict) await herdr.closePane(a.pane_id)
-    else await herdr.closePane(a.pane_id).catch(() => undefined)
+    if (!strict) await herdr.closePane(a.pane_id).catch(() => undefined)
     // gone from what herdr runs at once: starting it again (a backup agent taking over) starts a new one
     await this.refresh()
   }
