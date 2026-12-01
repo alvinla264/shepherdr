@@ -41,6 +41,65 @@ export async function isolatedReady(kind: string, inspect: () => Promise<Pick<Ag
   throw new Error(`${kind} did not become ready inside its isolation. Autopilot was not started.`)
 }
 
+/**
+ * herdr starts an agent only in a pane already at its shell prompt, and over its socket API `agent.start` only queues
+ * the launch: it answers before the agent is interactive and leaves the launch pending until something waits on the
+ * agent. herdr's TUI reads a pending launch as "not started yet" (what you type waits) and refuses to close its pane.
+ * So: wait for the prompt before asking, and wait on the agent afterwards. `agent_not_ready` is not a failure — herdr
+ * took the launch and keeps the name — so it is finished by waiting, never by swallowing it or starting it again.
+ */
+export async function startAgent(o: {
+  name: string
+  kind: string
+  pane: string
+  args?: string[]
+  start?: (name: string, kind: string, pane: string, args: string[]) => Promise<unknown>
+  atPrompt?: (pane: string) => Promise<boolean>
+  /** waits for herdr to settle the launch: herdr's own `agent.wait` unless a test says otherwise */
+  ready?: (name: string) => Promise<unknown>
+  pause?: () => Promise<void>
+  tries?: number
+}) {
+  const start = o.start ?? herdr.start
+  const atPrompt = o.atPrompt ?? herdr.paneIdle
+  const ready = o.ready ?? herdr.waitReady
+  const pause = o.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 750)))
+  const tries = o.tries ?? 8
+  for (let i = 0; ; i++) {
+    // a new pane takes a moment to spawn its shell, and herdr answers `agent_not_ready` to a start that is too early
+    if (!(await atPrompt(o.pane).catch(() => false))) {
+      if (i >= tries) throw new Error('The pane never reached its shell prompt. No agent was started.')
+      await pause()
+      continue
+    }
+    try {
+      await start(o.name, o.kind, o.pane, o.args ?? [])
+    } catch (e) {
+      if ((e as { code?: string }).code === 'agent_not_ready') {
+        // it is starting: the name is kept, and starting it again would only race that launch
+      } else if (i >= tries) {
+        throw e
+      } else {
+        await pause()
+        continue
+      }
+    }
+    // the launch is over only once herdr has settled it. One that never reached herdr is asked again; a wait that
+    // still can't be made, or an agent herdr still calls pending, is said aloud rather than passed off as finished.
+    for (let j = 0; j <= 2; j++) {
+      try {
+        const settled = (await ready(o.name)) as { launch_pending?: boolean } | undefined
+        if (settled?.launch_pending) console.error(`shepherdr: herdr still reports the launch of ${o.name} pending`)
+        break
+      } catch (e) {
+        if (j >= 2) console.error(`shepherdr: herdr did not settle the launch of ${o.name}: ${(e as Error).message}`)
+        else await pause()
+      }
+    }
+    return
+  }
+}
+
 /** Herdr starts a canonical command in the pane's shell. A login profile may have
  * replaced its PATH or aliased that command: use a clean non-login sh and verify
  * its actual process environment BEFORE asking Herdr to start any agent. */
@@ -1016,23 +1075,16 @@ export class Agents extends Emitter<Events> {
       try { await isolatedShell(pane, r.isolation.path) }
       catch (e) { r.finished = true; this.save(); await herdr.closePane(pane).catch(() => undefined); throw e }
     }
-    // a new pane needs a moment before its shell is at the prompt
-    for (let i = 0; ; i++) {
-      try {
-        await herdr.start(r.name, r.kind, pane, args)
-        break
-      } catch (e) {
-        const code = (e as { code?: string }).code
-        if (code === 'agent_not_ready' && !r.isolation) break
-        if (i >= 8) {
-          console.error(`shepherdr: could not start ${r.name}: ${(e as Error).message}`)
-          r.finished = true
-          this.save()
-          await herdr.closePane(pane).catch(() => undefined)
-          throw e
-        }
-        await new Promise((res) => setTimeout(res, 750))
-      }
+    // a new pane needs a moment before its shell is at the prompt, and herdr only queues the launch over its socket:
+    // startAgent waits for the prompt and for herdr to settle it (an isolation launch waits for its own shell below)
+    try {
+      await startAgent({ name: r.name, kind: r.kind, pane, args })
+    } catch (e) {
+      console.error(`shepherdr: could not start ${r.name}: ${(e as Error).message}`)
+      r.finished = true
+      this.save()
+      await herdr.closePane(pane).catch(() => undefined)
+      throw e
     }
     await this.refresh()
     if (r.isolation) {
