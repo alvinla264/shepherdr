@@ -258,6 +258,14 @@ export const CATALOG: Section[] = [
     rows: [{ label: 'Close idle browser after', key: 'browser.idleClose', value: '10 min', num: { min: 1, max: 1440, unit: 'min', off: true } }],
   },
   {
+    // whether a home space hears news forwarded from other spaces (source.ts news and overview): off, it keeps its
+    // own news, answers to tasks it asked for, and its machine's health. One value for every home space, every machine.
+    name: 'Home',
+    levels: ['all'],
+    about: "Whether a Home space's coordinator hears news forwarded from other spaces, on its machine and on every other. Off by default: it still hears its own space's news and its machine's health.",
+    rows: [{ label: 'Forwarded news', key: 'home.forwardedNews', value: 'off', options: ['on', 'off'] }],
+  },
+  {
     // what buzzes from each place's coordinator chat (shared/alerts.ts notifies); a machine's or space's own is set from its row's menu
     name: 'Notify',
     about: "Which alerts a place's coordinator chat sends you. All: every new message too. Needs me: its questions and alerts. Off: none, and its row stays quiet. Tasks alert you either way. A place can set its own from its menu in the sidebar.",
@@ -491,6 +499,11 @@ export class Settings {
     const p = this.pick(`${role}.instructions`, space ? { space } : 'machine')
     const scope = { all: 'Everywhere', machine: 'this machine', space: `space ${space}`, default: 'default' }[p.from]
     return `Private instructions for ${role} (from ${scope}):\n${p.value.trim() || '(none)'}`
+  }
+
+  /** whether a home space hears news forwarded from other spaces; its own news and its machine's health always reach it */
+  forwardedNews(): boolean {
+    return this.get('home.forwardedNews') !== 'off'
   }
 
   /** Autopilot's heartbeat at a level */

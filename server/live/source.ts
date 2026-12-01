@@ -40,7 +40,7 @@ import { Mirror } from './mirror.ts'
 import { claudeProjectDir, piSessionDir } from './readers/find.ts'
 import { boxDir } from './mfs.ts'
 import * as task from './mfs.ts'
-import { asMode, HOME_SPACE, HOST, NAME, placeId, Places } from './places.ts'
+import { asMode, HOME_KEY, HOME_SPACE, HOST, NAME, placeId, Places } from './places.ts'
 import { privatePrompt, coordinatorPrompt, movedLine, moveNoteAsk, relaunchedLine, restartLine, resumedLine, settingsBlock } from './prompts.ts'
 import { fitHarness, harnessProblem, harnessWords, recentChat, restartHint, restartInfo, type Harness } from './restart.ts'
 import { cap, HANDOFF_CAPS, redact } from './handoff.ts'
@@ -1654,7 +1654,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    *  space's own coordinator hears it, and its machine's home space's while that one is on Autopilot. The main
    *  machine's home space keeps every machine's overview and picks what buzzes: it hears each space's news in one line
    *  (overview()), another machine's over its worker's link */
-  private news(project: string, text: string, kind: 'added' | 'ready' | 'need' | 'done' | 'red' | 'stalled', about?: { task: string; event: string }, card?: Omit<UpdateCard, 'id'>) {
+  private news(project: string, text: string, kind: 'added' | 'ready' | 'need' | 'done' | 'red' | 'stalled', about?: { task: string; event: string; requester?: string }, card?: Omit<UpdateCard, 'id'>) {
     const projName = this.places.nameOf(project) ?? project
     if (card) {
       const id = `card:${about?.event ?? kind}:${Date.now()}`
@@ -1666,7 +1666,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.carded = undefined
     const home = placeId.home()
     const main = this.roleOf(home) === 'main'
-    for (const id of project === home ? [home] : [project, home]) {
+    // the coordinator that asked for this task (another machine's arrives in about): a home space's news for it is a
+    // direct answer to its own request, so it goes through requested news once and never through the ambient route
+    const requester = about?.task ? this.engine.task(about.task)?.requester ?? about?.requester : about?.requester
+    const askedByHome = !!requester && requester.endsWith(`:${HOME_KEY}`) && requester !== project
+    // a home space hears a space's own news; another space's only when the setting lets it be forwarded there
+    const heard = project === home || this.settings.forwardedNews() ? [project, home] : [project]
+    for (const id of project === home ? [home] : heard) {
+      if (askedByHome && id === requester) continue
       const mode = this.places.mode(id)
       if (mode === 'regular' && kind === 'added') continue
       if (id === home && id !== project) {
@@ -1691,16 +1698,17 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
               : ' Act on it by your Autopilot rules. Nothing worth saying: reply with only <no-reply>reason</no-reply>.'
       this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id }).catch(() => undefined)
     }
-    const requester = about?.task ? this.engine.task(about.task)?.requester : undefined
-    // Owner and home already heard above. The main home already receives the overview over the worker link.
+    // Owner and home already heard above. The main home already receives the overview over the worker link, except for
+    // a task it asked for, which the mailbox carries once instead.
     const mainHome = requester && !BOX ? placeId.home() : undefined
-    if (requester && requester !== project && requester !== mainHome && !(requester === home && this.places.mode(home) === 'autopilot')) {
+    if (requester && requester !== project && (askedByHome || requester !== mainHome)) {
       this.requestedNews.post({ to: requester, from: project, text, task: about!.task, event: about!.event })
       void this.drainRequestedNews()
     }
     // for the main machine's home space, when this is another machine's worker: its link carries it there (app.ts; the
-    // main machine has no link, and hears its own above)
-    this.emit('news', { place: project, line: text, kind, about })
+    // main machine has no link, and hears its own above). A home requester rides in about so the main can keep it to
+    // the mailbox rather than the overview.
+    this.emit('news', { place: project, line: text, kind, about: requester && about ? { ...about, requester } : about })
     // one event each: a task that went wrong is failed, not needs-you too
     this.fireTaskAutomations(this.happened(kind, project, text, about?.task), project, about?.task)
   }
@@ -1714,8 +1722,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         async (n) => {
           // Removed spaces and invented identities must not start a coordinator or receive task details.
           if (!this.places.find(n.to) || !this.agents.record(n.to) || this.agents.record(n.to)?.finished) return
-          // Main home receives this event through the existing overview route.
-          if (n.to === placeId.home() && !BOX) return
+          // A home space that asked hears it here, on any machine: the overview skips these, so this is its one copy.
           const kind = ({ added: 'added', ready: 'ready', 'needs-you': 'need', merged: 'done', closed: 'done', stalled: 'stalled' } as const)[n.event as 'ready'] ?? 'need'
           if (!this.wakes(n.to, this.happened(kind, n.from, n.text, n.task), `${n.from}: ${n.text}`)) return
           const words = `${n.from}: ${n.text}. You requested this task. Its owning coordinator still handles it. Act only within the human's request; otherwise reply with only <no-reply>reason</no-reply>.`
@@ -1730,6 +1737,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    *  space's own coordinator has the whole of it and acts on it; this one keeps the overview and picks what buzzes */
   private overview(from: string, n: Overview) {
     const home = placeId.home()
+    // this home's own requested task arrives through requested news, once; another home's still feeds the overview
+    if (n.about?.requester === home && n.about.requester !== n.place) return
+    // machine health always reaches the main home space; another space's news only while forwarding is on
+    if (n.kind !== 'health' && !this.settings.forwardedNews()) return
     if (n.kind === 'added' && this.places.mode(home) === 'regular') return
     const line = clip(n.line.split('\n')[0].replace(/\.$/, ''), OVERVIEW_MAX)
     if (!this.wakes(home, n.kind === 'health' ? { event: 'health' } : this.happened(n.kind, n.place, n.line, (n.about as { task?: string } | undefined)?.task), `${from}: ${line}`)) return
