@@ -306,6 +306,31 @@ describe('a launch’s brief reaches the agent even when herdr will not prompt i
     expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
   })
 
+  test('an agent herdr calls working while its log shows no turn open takes the words', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.live.set('shep-she-20', { agent: 'claude', agent_status: 'working', cwd: '/x', name: 'shep-she-20', pane_id: 'p1', tab_id: 't', workspace_id: 'w' })
+    // herdr calls a CLI working for as long as it runs where it reports no state: its own log says the turn is over
+    a.turnOver = () => true
+    a.panes.prompt = async () => notReady()
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([`run p1: ${brief}`])
+    expect(a.waiting(key)).toEqual([])
+  })
+
+  test('a working agent whose log still shows its turn open is left alone', async () => {
+    const { a, key, typed } = oneAgent(async () => claude)
+    a.live.set('shep-she-20', { agent: 'claude', agent_status: 'working', cwd: '/x', name: 'shep-she-20', pane_id: 'p1', tab_id: 't', workspace_id: 'w' })
+    a.turnOver = () => false
+    a.panes.prompt = async () => notReady()
+    a.paneFallbackFor = 0
+    a.outbox = [{ id: 'brief', key, text: brief, at: Date.now() }]
+    await a.deliver(key)
+    expect(typed).toEqual([])
+    expect(a.waiting(key).map((o) => o.text)).toEqual([brief])
+  })
+
   test('the pane it types into is the one it just checked, even when the agent moves meanwhile', async () => {
     const { a, key, typed } = oneAgent(async () => claude)
     a.panes.prompt = async () => {

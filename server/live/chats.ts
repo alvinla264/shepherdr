@@ -613,6 +613,13 @@ export class Chats {
     return { id: e.id, at: e.at, text: e.text, code: e.code, status: e.status }
   }
 
+  /** its log says the turn it was in is over: what herdr still calls working is its background work, or a CLI whose
+   *  integration reports no state at all */
+  turnOver(key: string): boolean {
+    this.pull(key)
+    return turnOf(this.events.get(key) ?? [], this.agents.sentLately(key)).kind === 'over'
+  }
+
   /** its log shows a turn that ended after this time */
   endedSince(key: string, at: number): boolean {
     this.pull(key)

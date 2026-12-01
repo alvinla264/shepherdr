@@ -384,6 +384,9 @@ export class Agents extends Emitter<Events> {
   endedSince?: (key: string, at: number) => boolean
 
   private deliveryPaused = new Set<string>()
+  /** does the CLI's own log say the turn it was in is over: herdr calls an agent working while only its background work
+   *  runs, and for as long as it runs where the CLI reports no state at all */
+  turnOver?: (key: string) => boolean
   private relaunching = new Set<string>()
   pauseDelivery(key: string, on: boolean) { if (on) this.deliveryPaused.add(key); else { this.deliveryPaused.delete(key); void this.deliver(key) } }
   acceptInput?: (item: OutItem) => boolean
@@ -1275,8 +1278,8 @@ export class Agents extends Emitter<Events> {
 
   /**
    * The pane to type these words into, when herdr is only refusing them because it hasn't counted the agent ready yet and
-   * the pane it names holds that agent, idle: the same look decides the pane and its agent, and the agent must still be
-   * in that pane afterwards. Nothing into another program, nothing into an agent that isn't idle.
+   * the pane it names holds that agent: the same look decides the pane and its agent, and the agent must still be in
+   * that pane afterwards. Nothing into another program, and nothing into an agent whose own log shows a turn open.
    */
   private async readyPane(key: string, item: OutItem, e: unknown): Promise<string | undefined> {
     // a pane that no longer holds the agent is a different case: it waits for the agent that starts next
@@ -1284,12 +1287,15 @@ export class Agents extends Emitter<Events> {
     const since = this.refused.get(item) ?? Date.now()
     this.refused.set(item, since)
     if (Date.now() - since < this.paneFallbackFor) return undefined
+    // herdr calls an agent working while only its background work runs, and for as long as it runs where the CLI reports
+    // no state at all: its log settles which it is, and one whose turn is still open is left to it
+    const takesTyping = (s?: AgentStatus) => ['idle', 'done'].includes(s ?? '') || (s === 'working' && this.turnOver?.(key) === true)
     const a = this.info(key)
-    if (!a || !['idle', 'done'].includes(a.agent_status)) return undefined
+    if (!a || !takesTyping(a.agent_status)) return undefined
     const info = await this.panes.info(a.pane_id).catch(() => null)
-    // looked at across an await: it must still be that idle agent in that pane, and this one must hold it
+    // looked at across an await: it must still be that agent in that pane, and this one must hold it
     const now = this.info(key)
-    if (!info || now?.pane_id !== a.pane_id || !['idle', 'done'].includes(now.agent_status)) return undefined
+    if (!info || now?.pane_id !== a.pane_id || !takesTyping(now.agent_status)) return undefined
     return paneState(this.records[key]?.kind ?? now.agent ?? '', info) === 'agent' ? a.pane_id : undefined
   }
 
