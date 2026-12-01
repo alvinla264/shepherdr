@@ -86,6 +86,26 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     await page.close()
   })
 
+  test('rebuilding can expand across loaded pages without misordering overlaps or clock jumps', async () => {
+    const key = 'p:vm-str:~'
+    const message = (i: number): Message => ({ id: `overlap-${i}`, who: 'agent', text: `Overlap ${i}`, at: Date.UTC(2026, 4, 1) - i * 60_000 })
+    world.chats[key].messages = [message(4), message(5)]
+    world.chats[key].history = { generation: 'overlap', before: 'overlap-page', rebuilding: true }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'overlap', messages: [message(2), message(3)] } }))
+    await page.goto(url())
+    await page.locator('[data-msg="overlap-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="overlap-2"]').waitFor()
+    world.chats[key].messages = Array.from({ length: 6 }, (_, i) => message(i))
+    world.chats[key].history = { generation: 'overlap' }
+    ;(world as unknown as { emit(e: string, k: string): void }).emit('chat', key)
+    await page.locator('[data-msg="overlap-0"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(Array.from({ length: 6 }, (_, i) => `overlap-${i}`))
+    delete world.chats[key].history
+    await page.close()
+  })
+
   test('draws only what is near what shows, follows the scroll to either end, and jumps to a message far down it (phone)', async () => {
     const key = 'p:vm-str:~'
     // the same minute twice, then another: what a time must say, without depending on this machine's clock settings

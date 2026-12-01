@@ -309,6 +309,7 @@ export class Chats {
   private tails = new Map<string, LogTail>()
   private events = new Map<string, LogEvent[]>()
   private fileEvents = new Map<string, LogEvent[]>()
+  private fileLists = new Map<string, string>()
   private pi = new Map<string, PiHistory>()
   /** where each reply and usage is in its chat's events, by kind and id: a reply read in two pieces replaces the first */
   private where = new Map<string, Map<string, number>>()
@@ -351,7 +352,7 @@ export class Chats {
     for (const f of this.agents.record(key)?.logs ?? []) {
       this.tails.delete(f); this.pi.delete(f); this.fileEvents.delete(f); this.where.delete(f)
     }
-    for (const m of [this.events, this.reading, this.logs, this.menus, this.menuAt, this.shown]) m.delete(key)
+    for (const m of [this.events, this.fileLists, this.reading, this.logs, this.menus, this.menuAt, this.shown]) m.delete(key)
     rmSync(join(HOME, 'chatlog', `${safe(key)}.json`), { force: true })
   }
 
@@ -433,6 +434,9 @@ export class Chats {
     let behind = false
     let left = PIECE
     const files = this.files(key)
+    const signature = JSON.stringify(files)
+    changed = this.fileLists.get(key) !== signature
+    this.fileLists.set(key, signature)
     // Reserve the recent window newest-first. A cold newest file is pending, not an invitation to show old history.
     let keep = PI_RECENT
     for (const f of files.slice().reverse()) {
@@ -440,7 +444,7 @@ export class Chats {
       let h = this.pi.get(f)
       if (!h) { h = new PiHistory(f, this.piCache); this.pi.set(f, h); changed = true }
       changed = h.refresh() || changed
-      h.retain(keep)
+      changed = h.retain(keep) || changed
       keep = h.error ? keep : h.rebuilding ? 0 : Math.max(0, keep - h.recent.length)
     }
     for (const f of files.slice().reverse()) {
@@ -492,7 +496,7 @@ export class Chats {
     const piEvents = files.flatMap((f) => this.pi.get(f)?.recent.map((x) => x.event) ?? []).slice(-PI_RECENT)
     const retained = new Set(piEvents)
     const all = files.flatMap((f) => this.pi.has(f) ? this.pi.get(f)!.recent.map((x) => x.event).filter((e) => retained.has(e)) : this.fileEvents.get(f) ?? [])
-    this.events.set(key, all)
+    if (changed || !this.events.has(key)) this.events.set(key, all)
     return { changed, behind }
   }
 
@@ -549,7 +553,7 @@ export class Chats {
       if (!this.reading.has(key)) return
       const result = this.read(key, true)
       // Recent verified messages and progress are useful before a large file's summary rebuild finishes.
-      if (result.changed) this.onRead?.(key)
+      if (result.changed && this.files(key).some((f) => this.pi.has(f))) this.onRead?.(key)
       if (result.behind) return void setTimeout(step, 0)
       this.reading.delete(key)
       this.onRead?.(key)
@@ -946,7 +950,16 @@ export class Chats {
       }
     }
     msgs.push(...cards)
-    msgs.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    // Pi's JSONL order is authoritative even after a clock adjustment. Keep posted cards in time slots without
+    // allowing timestamp sorts to reverse transcript messages (also used to convert older event pages).
+    const transcript = historyEvents || this.files(key).some((f) => this.pi.has(f)) ? msgs.filter((m) => !m.card) : []
+    const transcriptSet = new Set(transcript)
+    const sortMessages = () => {
+      msgs.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+      let next = 0
+      for (let i = 0; i < msgs.length; i++) if (transcriptSet.has(msgs[i]!)) msgs[i] = transcript[next++]!
+    }
+    sortMessages()
     // what else Shepherdr posted: a question or artifact joins the agent's reply of that turn
     const echoed = new Set<Message>()
     /** the replies an artifact came with: one each */
@@ -998,7 +1011,7 @@ export class Chats {
       if (!reply && !(t.asked && msgs.some((m) => m.id === t.asked))) continue
       msgs.push({ id: `act:${t.id}`, who: 'agent', at: reply ? (reply.at ?? 0) - 0.5 : t.end, activity: lineOf(t) })
     }
-    msgs.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    sortMessages()
     // what waits to go in, and why: the first in line holds the rest
     const queue = historyEvents ? [] : this.agents.waiting(key)
     const waitsFor = queue.length ? this.agents.holdOf(key, queue[0]) : undefined

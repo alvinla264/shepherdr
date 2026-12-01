@@ -74,11 +74,12 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
   }, [chat.key, !!history])
 
   if (!history) return { chat, controls: null }
-  const messages = new Map((current?.messages ?? []).map((m) => [m.id, m]))
-  for (const m of chat.messages) messages.set(m.id, m)
+  // The recent window can expand while a page is in flight. Its authoritative order wins for every overlap.
+  const recentIds = new Set(chat.messages.map((m) => m.id))
+  const messages = [...(current?.messages ?? []).filter((m) => !recentIds.has(m.id)), ...chat.messages]
   const changed = stale === generation
   return {
-    chat: { ...chat, messages: changed ? [] : [...messages.values()] },
+    chat: { ...chat, messages: changed ? [] : messages },
     controls: <div ref={head} data-history className="mx-auto flex w-full max-w-read flex-col items-center gap-2 px-5 pt-3 text-[0.8125rem] text-fg2">
       {history.rebuilding || changed ? <p role="status">Rebuilding history… Showing verified messages as they load.</p> : null}
       {history.error || error ? <p role="status">{history.error || error}</p> : null}

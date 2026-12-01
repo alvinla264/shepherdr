@@ -253,7 +253,7 @@ export class PiHistory {
   /** Allocate one chat's window across its files, newest first. Older files keep summaries, not event arrays. */
   retain(limit: number) {
     limit = Math.max(0, Math.min(PI_RECENT, limit))
-    if (limit === this.limit) return
+    if (limit === this.limit) return false
     const grow = limit > this.limit
     this.limit = limit
     this.recent = limit ? this.recent.slice(-limit) : []
@@ -264,6 +264,7 @@ export class PiHistory {
       if (grow) this.recentReady = false
       if (!limit) this.recentReady = true
     }
+    return true
   }
   get before(): PiPosition | undefined { const first = this.recent[0]; return first && (first.offset > 0 || first.index > 0) ? position(first) : undefined }
   get pastInitialBudget() { return (this.reverse?.bytes ?? 0) >= PI_RECENT_BUDGET && !this.recentReady }

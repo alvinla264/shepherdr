@@ -1227,7 +1227,7 @@ const Messages = memo(function Messages({ chat, from }: { chat: Chat; from: stri
   const outbox = useStore((s) => s.outbox)
   type Item = { at: number; msg: Message; out?: Outgoing; last?: boolean } | { at: number; album: Message[]; out?: Outgoing; last?: boolean }
   const items: Item[] = chat.messages.map((msg) => ({ at: msg.at ?? 0, msg }))
-  items.sort((a, b) => a.at - b.at)
+  if (!chat.history) items.sort((a, b) => a.at - b.at)
   // what you just sent comes last, in one list with the rest: when it comes back it keeps its place in the list, so
   // nothing is drawn again (a picture doesn't load twice)
   for (const out of outbox) {

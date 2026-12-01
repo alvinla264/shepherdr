@@ -77,6 +77,16 @@ describe('Pi startup and browsing', () => {
     expect((await settled(chats, 'partial')).messages.map((m) => m.text)).toEqual(['Still readable', 'Available again'])
   })
 
+  test('recent and paginated messages preserve transcript order across backwards clock jumps', async () => {
+    const file = join(home, 'clock-jump.jsonl')
+    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`clock${i}`, `Clock ${i}`, 1200 - i)).join(''))
+    const chats = chatsFor({ clock: [file] })
+    const c = await settled(chats, 'clock')
+    expect(c.messages.map((m) => m.text)).toEqual(Array.from({ length: 1000 }, (_, i) => `Clock ${i + 200}`))
+    const page = await chats.older('clock', c.history!.before!)
+    expect(page.messages.map((m) => m.text)).toEqual(Array.from({ length: 200 }, (_, i) => `Clock ${i}`))
+  })
+
   test('the recent window is chat-wide across sessions, with ordered on-demand older pages and stale-cursor rejection', async () => {
     const a = join(home, 'session-one.jsonl'), b = join(home, 'session-two.jsonl')
     writeFileSync(a, Array.from({ length: 1300 }, (_, i) => line(`a${i}`, `Older ${i}`, i)).join(''))
