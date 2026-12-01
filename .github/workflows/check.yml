@@ -38,9 +38,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # 1.4.3 fixes spawnSync losing child exits after GC during a synchronous call (oven-sh/bun#44581).
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.3
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -61,9 +62,10 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
+      # Keep tests on the same fixed runtime as types/build; test/runtime.test.ts guards the bug.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.3
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
