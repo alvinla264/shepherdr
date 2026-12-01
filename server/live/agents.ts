@@ -1016,8 +1016,7 @@ export class Agents extends Emitter<Events> {
       this.stopping.add(spec.key)
       try {
         const first = await before?.()
-        await this.finish(spec.key, true)
-        return await this.launch({ ...spec, ...(first ? { first } : {}) })
+        return await this.launch({ ...spec, ...(first ? { first } : {}) }, true)
       } finally {
         this.stopping.delete(spec.key)
         this.deliver(spec.key)
@@ -1042,8 +1041,19 @@ export class Agents extends Emitter<Events> {
     return p
   }
 
-  private async launch(input: Spec) {
+  private async launch(input: Spec, restarting = false) {
     this.launchAllowed?.(input)
+    let replacement: string | undefined
+    if (restarting) {
+      const previous = this.info(input.key)
+      // Closing the last pane also closes its workspace, or herdr refuses when it is a parent worktree group.
+      // Reserve the next pane first, in that same workspace: the group and every other pane stay put. Keep this
+      // shell on any failure; closing it in cleanup could itself close the group after the old pane went away.
+      if (previous) replacement = (await herdr.createTab(previous.workspace_id, input.tab ?? input.name, input.cwd, input.env ?? {})).root_pane.pane_id
+      await this.finish(input.key, true)
+    }
+    // Isolation preparation replaces the old sandbox: do not tear it down until the old pane is closed. Its clean
+    // shell setup below installs the prepared wrapper PATH even when the reserved tab predates that preparation.
     const prepared = await (this.prepare?.(input) ?? input)
     // preparation crosses awaits: whatever owned this launch may have stopped meanwhile
     this.launchAllowed?.(prepared)
@@ -1079,12 +1089,12 @@ export class Agents extends Emitter<Events> {
       const log = carryClaudeSession(id, r.cwd)
       if (log) r.logs = [...r.logs.filter((f) => !f.endsWith(`/${id}.jsonl`)), log]
     }
-    const pane = place && !r.isolation ? await place() : await this.paneFor(r, was)
+    const pane = replacement ?? (place && !r.isolation ? await place() : await this.paneFor(r, was))
     const args = this.args(r, !!resume)
     this.save()
     if (r.isolation) {
       try { await isolatedShell(pane, r.isolation.path) }
-      catch (e) { r.finished = true; this.save(); await herdr.closePane(pane).catch(() => undefined); throw e }
+      catch (e) { r.finished = true; this.save(); if (!replacement) await herdr.closePane(pane).catch(() => undefined); throw e }
     }
     // a new pane needs a moment before its shell is at the prompt, and herdr only queues the launch over its socket:
     // startAgent waits for the prompt and for herdr to settle it (an isolation launch waits for its own shell below)
@@ -1094,7 +1104,7 @@ export class Agents extends Emitter<Events> {
       console.error(`shepherdr: could not start ${r.name}: ${(e as Error).message}`)
       r.finished = true
       this.save()
-      await herdr.closePane(pane).catch(() => undefined)
+      if (!replacement) await herdr.closePane(pane).catch(() => undefined)
       throw e
     }
     await this.refresh()
@@ -1106,7 +1116,7 @@ export class Agents extends Emitter<Events> {
       } catch (e) {
         r.finished = true
         this.save()
-        await herdr.closePane(pane).catch(() => undefined)
+        if (!replacement) await herdr.closePane(pane).catch(() => undefined)
         throw e
       }
     }
@@ -1623,15 +1633,17 @@ export class Agents extends Emitter<Events> {
 
   /** end a task agent's run: its pane closes; its chat stays and writing to it resumes it */
   async finish(key: string, strict = false) {
-    this.secretAccess.revoke(key)
-    this.routes.delete(key)
     const r = this.records[key]
     const a = this.info(key)
+    // A restart's refused close did not finish the run. Keep its record and routing as they were, rather than
+    // stranding messages behind finished:true until some later refresh happens to repair it.
+    if (strict && a) await herdr.closePane(a.pane_id)
+    this.secretAccess.revoke(key)
+    this.routes.delete(key)
     if (r) r.finished = true
     this.save()
     if (!a) return
-    if (strict) await herdr.closePane(a.pane_id)
-    else await herdr.closePane(a.pane_id).catch(() => undefined)
+    if (!strict) await herdr.closePane(a.pane_id).catch(() => undefined)
     // gone from what herdr runs at once: starting it again (a backup agent taking over) starts a new one
     await this.refresh()
   }
