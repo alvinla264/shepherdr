@@ -85,6 +85,8 @@ class Backward {
   private rows: Row[] = [] // newest first
   private pending?: Row
   private count = 0
+  /** Resolved events newer than the unresolved assistant; older runtime records cannot justify dropping it. */
+  private pendingNewer = 0
 
   constructor(private file: string, private source: Stamp, private limit: number, private before?: PiPosition) {
     this.pos = this.end = before?.end ?? source.size
@@ -113,7 +115,7 @@ class Backward {
     const events = reader.parse([{ text, offset }], this.file)
     const row: Row = { offset, end, events, resolved: role !== 'assistant', id: String(value.id ?? `m${offset}`), at: Date.parse(value.timestamp ?? '') || (typeof value.message?.timestamp === 'number' ? value.message.timestamp : 0) }
     if (events.length || role === 'assistant') this.rows.push(row)
-    if (role === 'assistant') this.pending = row
+    if (role === 'assistant') { this.pending = row; this.pendingNewer = this.count }
     else this.count += this.selected(row).length
   }
 
@@ -140,7 +142,7 @@ class Backward {
       this.fragments = []
       this.end = from + nl + 1
       right = nl
-      if (this.count >= this.limit) { this.done = true; break }
+      if (this.count >= this.limit && (!this.pending || this.pendingNewer >= this.limit)) { this.done = true; break }
     }
     if (!this.done) {
       if (right) this.fragments.push(Buffer.from(data.subarray(0, right)))

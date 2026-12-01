@@ -164,6 +164,31 @@ describe('disposable Pi history', () => {
     expect(h.recent).toHaveLength(PI_RECENT)
   })
 
+  test('runtime records do not let a reverse page skip an unresolved newer assistant', async () => {
+    const { file, cache } = fixture()
+    const runtime = Array.from({ length: 550 }, (_, i) => JSON.stringify({ type: 'model_change', modelId: `model-${i}` }) + '\n').join('')
+    writeFileSync(file, line('user', 'Context') + runtime + line('assistant', 'Must not disappear', 'assistant'))
+    const h = new PiHistory(file, cache)
+    finish(h)
+    const page = await h.older(undefined, h.generation)
+    expect(page.events.some((x) => x.event.kind === 'agent' && x.event.text === 'Must not disappear')).toBe(true)
+    let events = page.events.map((x) => x.event)
+    let before = page.before
+    while (before) {
+      const older = await h.older(before, h.generation)
+      events = [...older.events.map((x) => x.event), ...events]
+      before = older.before
+    }
+    expect(events.filter((e) => e.kind === 'runtime')).toHaveLength(550)
+    expect(events.filter((e) => e.kind === 'agent')).toHaveLength(1)
+    // Exercise the same cutoff in the 2,000-event recent reverse scanner before its forward rebuild.
+    writeFileSync(file, line('user', 'Context') + runtime.repeat(4) + line('assistant', 'Still recent', 'assistant'))
+    h.refresh(); h.step()
+    expect(h.recent).toHaveLength(PI_RECENT)
+    expect(h.recent.some((x) => x.event.kind === 'agent' && x.event.text === 'Still recent')).toBe(true)
+    finish(h)
+  })
+
   test('reverse publication matches forward parsing even for retries with empty replies and tool records', () => {
     const { file, cache } = fixture()
     const text = line('u', 'User') + line('a', '', 'assistant') + line('tool', 'ignored', 'toolResult') + line('b', 'Retry', 'assistant') + line('c', 'Retry again', 'assistant')
