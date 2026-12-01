@@ -460,6 +460,28 @@ describe('heartbeat', () => {
     s.set('browser.idleClose', null)
   })
 
+  test('Settings: a home space hears forwarded news only when turned on, off for installations without the setting', () => {
+    const s = new Settings()
+    // an installation whose settings.json predates the key has it off
+    expect(s.get('home.forwardedNews')).toBe('off')
+    expect(s.forwardedNews()).toBe(false)
+    // one value for every home space, on every machine: Everywhere only
+    expect(s.set('home.forwardedNews', 'on', { space: 'news' }).error).toBe('home.forwardedNews is set Everywhere only.')
+    expect(s.set('home.forwardedNews', 'on', 'machine').error).toBe('home.forwardedNews is set Everywhere only.')
+    expect(s.set('home.forwardedNews', 'sometimes').error).toBe('Pick one of: on · off.')
+    expect(s.set('home.forwardedNews', 'on').ok).toBe(true)
+    // kept, and read back after a restart
+    expect(s.forwardedNews()).toBe(true)
+    expect(new Settings().get('home.forwardedNews')).toBe('on')
+    // another machine adopts the main machine's Everywhere value, so its Home follows it too
+    const worker = new Settings({ everywhere: {}, machine: {}, spaces: {} })
+    expect(worker.forwardedNews()).toBe(false)
+    expect(worker.adopt(s.everywhere())).toBe(true)
+    expect(worker.forwardedNews()).toBe(true)
+    s.set('home.forwardedNews', null)
+    expect(new Settings().forwardedNews()).toBe(false)
+  })
+
   test('news its event rules let wait comes with the next heartbeat, once', () => {
     const h = new Heartbeats()
     h.hold('p:x:held', 'SHE-1 is ready to merge')
