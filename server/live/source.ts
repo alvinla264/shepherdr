@@ -243,6 +243,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.agents.endedSince = (key, at) => this.chats.endedSince(key, at)
     this.agents.beforeInput = async (key) => { if (!['working', 'gone'].includes(this.agents.status(key)) && await this.chats.readMenu(key, true)) this.emit('chat', key) }
     this.agents.menuUp = (key) => this.menuAnswers.has(key) || !!this.chats.menu(key)
+    this.agents.turnOver = (key) => this.chats.turnOver(key)
     // a message met a pane that no longer holds its agent: nothing was typed (agents.ts); the chat says so once, and
     // the agent it was for is started again, a few tries at most
     this.agents.missing = (key, state, program) => this.missingAgent(key, state, program)
