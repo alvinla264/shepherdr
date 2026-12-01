@@ -441,7 +441,7 @@ export class Chats {
       if (!h) { h = new PiHistory(f, this.piCache); this.pi.set(f, h); changed = true }
       changed = h.refresh() || changed
       h.retain(keep)
-      keep = h.rebuilding ? 0 : Math.max(0, keep - h.recent.length)
+      keep = h.error ? keep : h.rebuilding ? 0 : Math.max(0, keep - h.recent.length)
     }
     for (const f of files.slice().reverse()) {
       const h = this.pi.get(f)
@@ -526,6 +526,7 @@ export class Chats {
     if (c.v !== 1 || c.generation !== current.generation || !Number.isInteger(c.file) || c.file < 0 || c.file >= files.length) return reset()
     const h = this.pi.get(files[c.file]!)
     if (!h) return reset()
+    if (h.error) return { generation: current.generation, messages: [], error: h.error }
     const page = await h.older(c.at, h.generation)
     this.pull(key)
     if (page.reset || this.history(key)?.generation !== current.generation) return reset()

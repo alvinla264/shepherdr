@@ -164,6 +164,21 @@ describe('disposable Pi history', () => {
     expect(h.recent).toHaveLength(PI_RECENT)
   })
 
+  test('reverse publication matches forward parsing even for retries with empty replies and tool records', () => {
+    const { file, cache } = fixture()
+    const text = line('u', 'User') + line('a', '', 'assistant') + line('tool', 'ignored', 'toolResult') + line('b', 'Retry', 'assistant') + line('c', 'Retry again', 'assistant')
+    writeFileSync(file, text)
+    let offset = 0
+    const lines = text.trimEnd().split('\n').map((text) => { const row = { text, offset }; offset += Buffer.byteLength(text) + 1; return row })
+    const expected = new PiReader().parse(lines, file)
+    const h = new PiHistory(file, cache)
+    h.step()
+    expect(h.rebuilding).toBe(true)
+    expect(h.recent.map((x) => x.event)).toEqual(expected)
+    finish(h)
+    expect(h.recent.map((x) => x.event)).toEqual(expected)
+  })
+
   test('a change while an older page yields rejects the cursor instead of mixing snapshots', async () => {
     const { file, cache } = fixture()
     writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`m${i}`, `Message ${i}`)).join(''))

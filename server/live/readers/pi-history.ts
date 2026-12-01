@@ -240,10 +240,11 @@ export class PiHistory {
   private limit = PI_RECENT
   private retryAt = 0
   private tailOnly = false
+  private revision = 0
 
   constructor(readonly file: string, private dir: string) { this.refresh() }
 
-  get generation(): string { return this.source ? sha(JSON.stringify(this.source)) : 'missing' }
+  get generation(): string { return sha(JSON.stringify([this.source ?? 'missing', this.revision])) }
   get rebuilding() { return !this.ready || !this.recentReady }
   get behind() { return !!this.source && !this.error && this.rebuilding }
 
@@ -387,17 +388,22 @@ export class PiHistory {
       }
       return { bytes, changed: this.tailOnly || this.ready }
     } catch {
-      // Failed validation is never a cache hit. Retry through the next pull, not a busy background error loop.
-      this.recent = []
-      this.runtime = []
-      this.tokens = 0
-      this.ready = false
-      this.error = 'Transcript changed or could not be read; rebuilding.'
-      this.retryAt = Date.now() + 1000
-      this.loaded = false
-      this.reverse = this.forward = this.verify = undefined
+      this.failed()
       return { bytes: 0, changed: true }
     }
+  }
+
+  private failed() {
+    // Failed validation is never a cache hit. Retry through the next pull, not a busy background error loop.
+    this.recent = []
+    this.runtime = []
+    this.tokens = 0
+    this.ready = this.recentReady = false
+    this.error = 'Transcript changed or could not be read; rebuilding.'
+    this.retryAt = Date.now() + 1000
+    this.revision++
+    this.loaded = false
+    this.reverse = this.forward = this.verify = undefined
   }
 
   /** A cursor belongs only to this file snapshot. Older pages are request-local, never retained recent history. */
@@ -415,6 +421,10 @@ export class PiHistory {
       const events = scan.result()
       const first = events[0]
       return { events, before: first && (first.offset > 0 || first.index > 0) ? position(first) : undefined }
-    } catch { this.refresh(); return { events: [], reset: true } }
+    } catch {
+      this.failed()
+      this.refresh()
+      return { events: [], reset: true }
+    }
   }
 }

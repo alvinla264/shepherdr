@@ -61,6 +61,22 @@ describe('Pi startup and browsing', () => {
     await settled(chats, 'a')
   }, 30_000)
 
+  test('an unavailable newest session does not hide verified older sessions', async () => {
+    const older = join(home, 'readable.jsonl'), missing = join(home, 'missing.jsonl')
+    writeFileSync(older, line('readable', 'Still readable'))
+    const chats = chatsFor({ partial: [older, missing] })
+    for (let i = 0; i < 100; i++) {
+      if (chats.chat('partial').messages.length) break
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    const c = chats.chat('partial')
+    expect(c.messages.map((m) => m.text)).toEqual(['Still readable'])
+    expect(c.history?.error).toContain('unavailable')
+    expect(c.history?.rebuilding).toBe(true)
+    writeFileSync(missing, line('back', 'Available again', 1))
+    expect((await settled(chats, 'partial')).messages.map((m) => m.text)).toEqual(['Still readable', 'Available again'])
+  })
+
   test('the recent window is chat-wide across sessions, with ordered on-demand older pages and stale-cursor rejection', async () => {
     const a = join(home, 'session-one.jsonl'), b = join(home, 'session-two.jsonl')
     writeFileSync(a, Array.from({ length: 1300 }, (_, i) => line(`a${i}`, `Older ${i}`, i)).join(''))

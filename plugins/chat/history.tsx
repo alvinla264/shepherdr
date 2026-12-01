@@ -47,8 +47,9 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
         return
       }
       setPages((old) => {
-        const messages = new Map((old.generation === generation ? old.messages : []).map((m) => [m.id, m]))
-        for (const m of page.messages) messages.set(m.id, m)
+        // Pages arrive newest-to-oldest. Preserve transcript order even when timestamps are equal or missing.
+        const messages = new Map(page.messages.map((m) => [m.id, m]))
+        for (const m of old.generation === generation ? old.messages : []) messages.set(m.id, m)
         return { generation, messages: [...messages.values()], before: page.before, loaded: true }
       })
     } catch (e) {

@@ -65,6 +65,27 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     await page.close()
   }, 30_000)
 
+  test('successive older pages keep transcript order when timestamps are missing', async () => {
+    const key = 'p:vm-str:~'
+    const message = (i: number): Message => ({ id: `undated-${i}`, who: 'agent', text: `Undated ${i}` })
+    world.chats[key].messages = [message(4), message(5)]
+    world.chats[key].history = { generation: 'undated', before: 'page-two' }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => {
+      const second = new URL(route.request().url()).searchParams.get('before') === 'page-two'
+      return route.fulfill({ json: { generation: 'undated', messages: second ? [message(2), message(3)] : [message(0), message(1)], before: second ? 'page-one' : undefined } })
+    })
+    await page.goto(url())
+    await page.locator('[data-msg="undated-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="undated-2"]').waitFor()
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="undated-0"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(Array.from({ length: 6 }, (_, i) => `undated-${i}`))
+    delete world.chats[key].history
+    await page.close()
+  })
+
   test('draws only what is near what shows, follows the scroll to either end, and jumps to a message far down it (phone)', async () => {
     const key = 'p:vm-str:~'
     // the same minute twice, then another: what a time must say, without depending on this machine's clock settings
