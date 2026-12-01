@@ -154,6 +154,8 @@ export interface AgentInfo {
   terminal_title_stripped?: string | null
   /** herdr's own ready signal: sent only when true (false is left out), so a starting or launch-pending agent has none */
   interactive_ready?: boolean
+  /** herdr is still finishing this launch: it only clears once herdr has watched the agent settle */
+  launch_pending?: boolean
 }
 
 /** what runs in a pane (pane.process_info) */
@@ -197,6 +199,42 @@ export interface WorktreeSpace {
   already_open?: boolean
 }
 
+/**
+ * herdr's socket `agent.start` only queues the launch: it answers before the agent is interactive and leaves
+ * `launch_pending` set until something waits on the agent. Waiting is what settles it — otherwise herdr's TUI shows a
+ * launch that never finished, what you type waits behind it, and the pane can't be closed.
+ *
+ * A settled state is not quite it either: herdr keeps a launch pending through its own settling delay, so the launch is
+ * over only once herdr stops saying it is pending. One that stays pending (an approval or onboarding screen) is left
+ * as it is: the agent is started and named, and what the pane shows is the chat's business.
+ */
+export async function settleLaunch(target: string, o: {
+  timeoutMs?: number
+  polls?: number
+  wait?: (target: string, timeoutMs: number) => Promise<AgentInfo>
+  get?: (target: string) => Promise<AgentInfo>
+  pause?: (ms: number) => Promise<void>
+} = {}): Promise<AgentInfo> {
+  const timeoutMs = o.timeoutMs ?? 60_000
+  const wait = o.wait ?? ((t: string, ms: number) => rpc<{ agent: AgentInfo }>('agent.wait', { target: t, timeout_ms: ms }, ms + 5_000).then((r) => r.agent))
+  const get = o.get ?? ((t: string) => rpc<{ agent: AgentInfo }>('agent.get', { target: t }).then((r) => r.agent))
+  const pause = o.pause ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)))
+  let agent: AgentInfo
+  try {
+    agent = await wait(target, timeoutMs)
+  } catch (e) {
+    // herdr waited and gave up: something is up in the pane (a menu). The agent is started and named all the same, so
+    // what herdr reports now is the answer. Anything else (the socket, the protocol) is not something to paper over.
+    if ((e as HerdrError).code !== 'timeout') throw e
+    agent = await get(target)
+  }
+  for (let i = 0; i < (o.polls ?? 20) && agent.launch_pending; i++) {
+    await pause(250)
+    agent = await get(target)
+  }
+  return agent
+}
+
 export const herdr = {
   ping: () => rpc<{ version?: string; protocol?: number }>('ping', {}, 3000),
   agents: () => rpc<{ agents: AgentInfo[] }>('agent.list').then((r) => r.agents),
@@ -209,6 +247,8 @@ export const herdr = {
     rpc<{ tab: { tab_id: string }; root_pane: { pane_id: string } }>('tab.create', { workspace_id, label, cwd, env, focus: false }),
   start: (name: string, kind: string, pane_id: string, args: string[] = []) => rpc<{ agent: AgentInfo }>('agent.start', { name, kind, pane_id, args, timeout_ms: 60_000 }, 70_000),
   prompt: (target: string, text: string) => rpc('agent.prompt', { target, text }, 20_000),
+  /** see settleLaunch: the wait that finishes herdr's own launch bookkeeping */
+  waitReady: (target: string, timeoutMs = 60_000) => settleLaunch(target, { timeoutMs }),
   /** give an agent the name a record expects: herdr started it before it was named, or lost the name */
   rename: (target: string, name: string) => rpc('agent.rename', { target, name }),
   sendKeys: (target: string, keys: string[]) => rpc('agent.send_keys', { target, keys }),
