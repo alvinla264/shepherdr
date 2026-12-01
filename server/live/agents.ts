@@ -585,6 +585,17 @@ export class Agents extends Emitter<Events> {
       this.lastReach = Date.now()
       this.agents = list
       this.live = new Map(list.filter((a) => a.name).map((a) => [a.name!, a]))
+      // a record marked finished whose agent herdr still has: it was stopped, and herdr brought it back when it restored
+      // its panes, or the stop was never seen through. Left finished, everything meant for that chat waits for an agent
+      // that is right there, and nothing says so.
+      let revived = false
+      for (const r of Object.values(this.records)) {
+        if (r.finished && this.live.has(r.name) && !this.stopping.has(r.key)) {
+          r.finished = false
+          revived = true
+        }
+      }
+      if (revived) this.save()
       for (const key of this.byName.values()) {
         const now = this.status(key)
         const was = this.told.get(key) ?? 'gone'
