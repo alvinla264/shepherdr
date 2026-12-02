@@ -1428,7 +1428,7 @@ describe('news for coordinators', () => {
       const post = mailbox.post
       const posted: { to: string }[] = []
       mailbox.post = ((n: { to: string }) => void posted.push(n)) as never
-      const asked = { id: 'QN-3', project, title: 'Asked elsewhere', by: 'test', requester: `p:faraway:${HOME_KEY}` } as never
+      const asked = { id: 'QN-3', project, title: 'Asked elsewhere', by: 'test', requester: home } as never
       src.engine.tasks.push(asked)
       try {
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
@@ -1438,12 +1438,18 @@ describe('news for coordinators', () => {
         ;(asked as { requester?: string }).requester = 'p:faraway:shop'
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
         expect(posted.map((n) => n.to)).toEqual(['p:faraway:shop'])
-        // turned on, a home space's answer is posted, and the same forwarded news is delivered exactly as before
-        src.settings.set('home.forwardedNews', 'on')
+        // another machine's home decides for itself: its own copy of the setting is what its drain reads, so the line
+        // is posted for it rather than lost to a copy that may lag a few seconds
         posted.length = 0
         ;(asked as { requester?: string }).requester = `p:faraway:${HOME_KEY}`
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
         expect(posted.map((n) => n.to)).toEqual([`p:faraway:${HOME_KEY}`])
+        // turned on, this home's answer is posted, and the same forwarded news is delivered exactly as before
+        src.settings.set('home.forwardedNews', 'on')
+        posted.length = 0
+        ;(asked as { requester?: string }).requester = home
+        src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
+        expect(posted.map((n) => n.to)).toEqual([home])
         said.length = 0
         src.engine.emit('news', project, 'QN-1 is ready to merge', 'ready', { task: 'QN-1', event: 'ready' })
         expect([...said].sort()).toEqual([home, project].sort())
@@ -1543,8 +1549,10 @@ describe('news for coordinators', () => {
             .map((n) => JSON.parse(readFileSync(join(mailDir, n), 'utf8')) as { to: string })
         : []
     const atHome = () => said.filter((n) => n.chat === home)
-    // a home space's line already waiting to be typed is the same forwarded news
+    // a home space's lines already waiting to be typed are the same forwarded news: an answer to its request, and a
+    // line forwarded from another space
     const waiting = { id: 'queued-waiting', cid: 'requested-news:queued-waiting', key: home, text: 'queuednews: QN-6 is ready to merge. You requested this task.', at: Date.now() }
+    const ambient = { id: 'queued-ambient', cid: 'forwarded-news:queued-ambient', key: home, text: '<shepherdr><news>queuednews: QN-5 is ready to merge.</news></shepherdr>', at: Date.now() }
     try {
       rmSync(mailDir, { recursive: true, force: true })
       for (const id of [project, home, shop]) delete src.places.modes[id]
@@ -1553,18 +1561,24 @@ describe('news for coordinators', () => {
       mailbox.post({ to: home, from: project, text: 'QN-6 is ready to merge', task: 'QN-6', event: 'ready' })
       // and a normal space that asked has one of its own
       mailbox.post({ to: shop, from: project, text: 'QN-7 is ready to merge', task: 'QN-7', event: 'ready' })
-      src.agents.outbox.push(waiting)
+      src.agents.outbox.push(waiting, ambient)
       src.agents.save()
+      // a line still waiting when delivery starts is refused while forwarding is off (deliver drops it), and taken when on
+      expect(src.agents.acceptInput!(ambient)).toBe(false)
+      expect(src.agents.acceptInput!(waiting)).toBe(false)
+      // a normal space's own requested line is never held back by the setting
+      expect(src.agents.acceptInput!({ ...waiting, key: shop })).toBe(true)
       // whichever drain gets there first (a timer's or this one), each item is taken one way or the other
       await drain()
       await until(() => !queued().some((n) => n.to === home || n.to === shop))
       // nothing of the home space's is said or kept; the normal space's answer still goes in
       expect(atHome()).toEqual([])
       expect(queued().filter((n) => n.to === home)).toEqual([])
-      expect(src.agents.waiting(home).some((o) => o.cid === waiting.cid)).toBe(false)
+      expect(src.agents.waiting(home).some((o) => o.cid === waiting.cid || o.cid === ambient.cid)).toBe(false)
       expect(said.filter((n) => n.chat === shop).map((n) => n.text.includes('QN-7 is ready to merge'))).toEqual([true])
-      // turned on, the dropped line is not said after all
+      // turned on, the dropped lines are not said after all, and a line still waiting would now be taken
       src.settings.set('home.forwardedNews', 'on')
+      expect(src.agents.acceptInput!(ambient)).toBe(true)
       await drain()
       await Bun.sleep(150)
       expect(atHome()).toEqual([])
@@ -1579,7 +1593,7 @@ describe('news for coordinators', () => {
       else delete src.agents.records[home]
       if (shopRecord) src.agents.records[shop] = shopRecord
       else delete src.agents.records[shop]
-      src.agents.outbox = src.agents.outbox.filter((o) => o.cid !== waiting.cid)
+      src.agents.outbox = src.agents.outbox.filter((o) => o.cid !== waiting.cid && o.cid !== ambient.cid)
       src.agents.save()
       src.places.modes = modes
       src.places.remove(place.name)

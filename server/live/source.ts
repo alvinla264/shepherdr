@@ -17,7 +17,7 @@ import { wrapPage } from '../frame.ts'
 import { PilotRuns, pilotCommand, type PilotRun } from './autopilot.ts'
 import { PilotUsage } from './autopilot-usage.ts'
 import { killSandbox, prepareSandbox, sandboxAvailable, type SandboxLaunch } from './autopilot-sandbox.ts'
-import { Agents, hidden, type Spec } from './agents.ts'
+import { Agents, hidden, queuedNews, type Spec } from './agents.ts'
 import { herdr } from './herdr.ts'
 import { followCommand, isCommand } from './commands.ts'
 import { effortsOf, findModel, knowsModels, modelsOf, nearest } from './models.ts'
@@ -1217,7 +1217,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   }
 
   private configureAutopilot() {
-    this.agents.acceptInput = (item) => !item.generation || this.pilotOf(item.key)?.id === item.generation && this.pilotOf(item.key)?.state === 'on'
+    // and a home space's queued news line is not typed once forwarding is off: deliver() drops what it may not say
+    this.agents.acceptInput = (item) =>
+      (!item.generation || this.pilotOf(item.key)?.id === item.generation && this.pilotOf(item.key)?.state === 'on') &&
+      !(queuedNews(item.cid) && this.suppressed(item.key, ''))
     this.engine.pilotOwner = (key) => {
       const r = this.pilotOf(key)
       if (!r) return undefined
@@ -1699,12 +1702,17 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
             : mode === 'regular'
               ? ' Act on it if the human asked you to handle such things; otherwise tell the human what matters in a line or two. Nothing matters: reply with only <no-reply>reason</no-reply>.'
               : ' Act on it by your Autopilot rules. Nothing worth saying: reply with only <no-reply>reason</no-reply>.'
-      this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id }).catch(() => undefined)
+      // another space's news for a home space is a forwarded line: its id lets it be taken back while forwarding is off
+      const forwarded = id !== project && this.isHome(id) ? { cid: `forwarded-news:${randomUUID()}` } : {}
+      this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id, ...forwarded }).catch(() => undefined)
     }
     // Owner and home already heard above. The main home already receives the overview over the worker link, except for
-    // a task it asked for, which the mailbox carries once instead.
+    // a task it asked for, which the mailbox carries once instead. A home space on this machine is kept here while news
+    // is not forwarded to it; another machine's own copy of the setting is what counts for it (a worker's follows the
+    // main machine's within seconds), and its drain decides when the line arrives.
     const mainHome = requester && !BOX ? placeId.home() : undefined
-    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !this.suppressed(requester, project)) {
+    const muted = !!requester && this.suppressed(requester, project) && placeId.machineOf(requester) === HOST
+    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !muted) {
       this.requestedNews.post({ to: requester, from: project, text, task: about!.task, event: about!.event })
       void this.drainRequestedNews()
     }
@@ -1752,11 +1760,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     return id !== from && this.isHome(id) && !this.settings.forwardedNews()
   }
 
-  /** a home space's requested-news line already waiting to be typed is the same forwarded news: while forwarding is off
-   *  it is taken out of the outbox, not said the moment the human turns it on (the mailbox's copy goes in drain) */
+  /** a home space's news line already waiting to be typed is forwarded news too: while forwarding is off it is taken
+   *  out of the outbox, not said the moment the human turns it on (a mailbox item goes in drain, and acceptInput checks
+   *  again before one is typed) */
   private dropSuppressedNews() {
     if (this.settings.forwardedNews()) return
-    this.agents.dropWhere((o) => !!o.cid?.startsWith('requested-news:') && this.isHome(o.key))
+    this.agents.dropWhere((o) => queuedNews(o.cid) && this.isHome(o.key))
   }
 
   /** news for the main machine's home space from another space, on any machine: its first line only, since that
@@ -1771,7 +1780,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const line = clip(n.line.split('\n')[0].replace(/\.$/, ''), OVERVIEW_MAX)
     if (!this.wakes(home, n.kind === 'health' ? { event: 'health' } : this.happened(n.kind, n.place, n.line, (n.about as { task?: string } | undefined)?.task), `${from}: ${line}`)) return
     const tail = ' Its own coordinator has the whole of it. If it can’t wait, alert the human with shepherdr alert (--task <id> when it is about a task) and say why; otherwise reply with only <no-reply>reason</no-reply>.'
-    this.agents.send(home, hidden(`${from}: ${line}.${tail}`, n.kind === 'health' ? 'health' : 'news', n.about), { ensure: () => this.coordinator(home) }).catch(() => undefined)
+    const forwarded = n.kind === 'health' ? {} : { cid: `forwarded-news:${randomUUID()}` }
+    this.agents.send(home, hidden(`${from}: ${line}.${tail}`, n.kind === 'health' ? 'health' : 'news', n.about), { ensure: () => this.coordinator(home), ...forwarded }).catch(() => undefined)
   }
 
   /** another machine's news, from its worker: its space by the name the human sees, or the machine for its health */

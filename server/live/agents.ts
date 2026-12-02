@@ -332,6 +332,9 @@ const SAID_MS = 250
 /** wraps text Shepherdr sends that is not for the chat (instructions, news), in a tag of what it is when it is one
  *  of its lines: <shepherdr><news task="SHE-9" event="merged">…</news></shepherdr>; readers' text is stripped of it */
 export const hidden = (s: string, kind?: string, attrs: Record<string, string> = {}) => tag('shepherdr', {}, kind ? tag(kind, attrs, s) : s)
+/** a line Shepherdr queued for a coordinator itself (news), not one a screen sent: it has no screen to be given back
+ *  to, so it is never failed or given back, and its own news ids say which it is (see source.ts) */
+export const queuedNews = (cid?: string) => !!cid && (cid.startsWith('requested-news:') || cid.startsWith('forwarded-news:'))
 export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
 
 /**
@@ -803,7 +806,7 @@ export class Agents extends Emitter<Events> {
    *  while fails */
   checkStranded(now = Date.now()) {
     this.releaseStale(now)
-    const keys = new Set(this.outbox.filter((o) => o.cid && !o.cid.startsWith('requested-news:') && !o.awaitsAgent).map((o) => o.key))
+    const keys = new Set(this.outbox.filter((o) => o.cid && !queuedNews(o.cid) && !o.awaitsAgent).map((o) => o.key))
     for (const key of this.stranded.keys()) if (!keys.has(key)) this.stranded.delete(key)
     for (const key of keys) {
       if (this.reachable && this.status(key) !== 'gone') {
@@ -824,7 +827,7 @@ export class Agents extends Emitter<Events> {
   /** what a screen sent that waits for this agent fails: the screen says why and offers Retry. `all`: nothing can go
    *  into its pane (another program holds it), so nothing it holds waits any longer */
   private fail(key: string, error: string, all = false) {
-    const mine = this.outbox.filter((o) => o.key === key && (o.awaitsAgent ? all : all || (o.cid && !o.cid.startsWith('requested-news:'))))
+    const mine = this.outbox.filter((o) => o.key === key && (o.awaitsAgent ? all : all || (o.cid && !queuedNews(o.cid))))
     if (!mine.length) return
     const now = Date.now()
     this.outbox = this.outbox.filter((o) => !mine.includes(o))
@@ -855,7 +858,7 @@ export class Agents extends Emitter<Events> {
    *  on a card) has no screen to be given back to and is never dropped: it keeps its place and goes in when it can,
    *  without standing in the way (stuck, firstInLine). */
   private releaseStale(now = Date.now()) {
-    this.giveBack(this.outbox.filter((o) => !!o.cid && !o.cid.startsWith('requested-news:') && now - o.at >= this.holdFor && !this.putting.has(o.id) && !!this.holdOf(o.key, o)), now)
+    this.giveBack(this.outbox.filter((o) => !!o.cid && !queuedNews(o.cid) && now - o.at >= this.holdFor && !this.putting.has(o.id) && !!this.holdOf(o.key, o)), now)
   }
 
   /** what waited past holdFor for a pane that lost its agent: if it holds one again, it goes in; if it doesn't, what a
@@ -878,7 +881,7 @@ export class Agents extends Emitter<Events> {
           void this.deliver(key)
           continue
         }
-        this.giveBack(mine.filter((o) => now - o.at >= this.holdFor && !!o.cid && !o.cid.startsWith('requested-news:')), now)
+        this.giveBack(mine.filter((o) => now - o.at >= this.holdFor && !!o.cid && !queuedNews(o.cid)), now)
       } finally {
         this.lostReading.delete(key)
       }
