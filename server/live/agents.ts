@@ -338,6 +338,10 @@ export const queuedNews = (cid?: string) => !!cid && (cid.startsWith('requested-
 /** news forwarded from another space: it waits for its coordinator quietly, as the news it is, though it keeps an id
  *  so that it can be taken back while no news is forwarded (see source.ts) */
 export const forwardedNews = (cid?: string) => !!cid && cid.startsWith('forwarded-news:')
+
+/** a news line Shepherdr carries that may no longer be said: the source said so after its pane was looked at, before
+ *  anything was typed (see put), so the line is dropped rather than typed or kept */
+class NotWanted extends Error {}
 export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
 
 /**
@@ -1328,6 +1332,7 @@ export class Agents extends Emitter<Events> {
         this.emit('sent', item)
         return { waiting: false, item }
       } catch (e) {
+        if (e instanceof NotWanted) return { waiting: false, item }
         // a menu came up just now, or the agent just started and herdr doesn't take input for it yet: it waits
         hold = holdFrom(e)
         // another program in the pane is the human's own: what was meant for the agent is refused, never queued for it
@@ -1399,6 +1404,9 @@ export class Agents extends Emitter<Events> {
    *  the input and fails, so the chat says so instead of waiting on it. Nothing goes into a pane that isn't the agent. */
   private async put(key: string, item: OutItem) {
     await this.requireAgent(key)
+    // a news line may not be said any more by the time the pane answered (news forwarding turned off meanwhile): the
+    // check before this looked at an older setting, and nothing has been typed yet
+    if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
     try {
       await this.panes.prompt(this.records[key].name, item.text)
     } catch (e) {
@@ -1458,6 +1466,13 @@ export class Agents extends Emitter<Events> {
         this.putting.add(next.id)
         try {
           await this.put(key, next)
+        } catch (e) {
+          if (e instanceof NotWanted) {
+            this.outbox = this.outbox.filter((o) => o !== next)
+            this.save()
+            continue
+          }
+          throw e
         } finally {
           this.putting.delete(next.id)
         }

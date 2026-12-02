@@ -1707,12 +1707,11 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id, ...forwarded }).catch(() => undefined)
     }
     // Owner and home already heard above. The main home already receives the overview over the worker link, except for
-    // a task it asked for, which the mailbox carries once instead. A home space on this machine is kept here while news
-    // is not forwarded to it; another machine's own copy of the setting is what counts for it (a worker's follows the
-    // main machine's within seconds), and its drain decides when the line arrives.
+    // a task it asked for, which the mailbox carries once instead. A home space's line is posted only while news is
+    // forwarded to it, so nothing waits in a mailbox to be said the moment it is turned on; the setting is Everywhere's
+    // one value, and a machine's copy of it follows the main machine's within seconds.
     const mainHome = requester && !BOX ? placeId.home() : undefined
-    const muted = !!requester && this.suppressed(requester, project) && placeId.machineOf(requester) === HOST
-    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !muted) {
+    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !this.suppressed(requester, project)) {
       this.requestedNews.post({ to: requester, from: project, text, task: about!.task, event: about!.event })
       void this.drainRequestedNews()
     }

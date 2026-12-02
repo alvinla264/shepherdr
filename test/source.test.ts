@@ -1109,6 +1109,37 @@ describe('what you send shows at once', () => {
       src.settings.set('home.forwardedNews', null)
     }
   })
+  test('a news line is not typed when forwarding is turned off while its pane is being looked at', async () => {
+    const agents = src.agents
+    const record = agents.records[chat]
+    const prompt = herdr.prompt
+    agents.records[chat] = { ...(record ?? {}), key: chat, name: 'newsflip', kind: 'codex' } as (typeof agents.records)[string]
+    const done = inPane('newsflip')
+    const typed: string[] = []
+    src.settings.set('home.forwardedNews', 'on')
+    try {
+      herdr.prompt = (async (_name: string, text: string) => void typed.push(text)) as typeof prompt
+      // the setting is turned off while the pane is looked at, after the check that let the line in and before anything
+      // was typed
+      agents.panes.info = (async () => {
+        src.settings.set('home.forwardedNews', 'off')
+        return { shell_pid: 1, foreground_process_group_id: 2, foreground_processes: [{ pid: 2, name: 'codex', argv: ['codex'] }] }
+      }) as never
+      const cid = `forwarded-news:${Date.now()}`
+      const sent = await as('idle', () => agents.send(chat, hidden('shop: SHE-2 is ready to merge', 'news', { task: 'SHE-2', event: 'ready' }), { cid }))
+      expect(sent).toMatchObject({ waiting: false })
+      expect(typed).toEqual([])
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(false)
+    } finally {
+      herdr.prompt = prompt
+      done()
+      if (record) agents.records[chat] = record
+      else delete agents.records[chat]
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      agents.save()
+      src.settings.set('home.forwardedNews', null)
+    }
+  })
   test('sent again while the first is still on its way, it goes in once', async () => {
     const agents = src.agents
     agents.outbox = agents.outbox.filter((o) => o.key !== chat)
@@ -1461,18 +1492,21 @@ describe('news for coordinators', () => {
         ;(asked as { requester?: string }).requester = 'p:faraway:shop'
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
         expect(posted.map((n) => n.to)).toEqual(['p:faraway:shop'])
-        // another machine's home decides for itself: its own copy of the setting is what its drain reads, so the line
-        // is posted for it rather than lost to a copy that may lag a few seconds
+        // another machine's home is no different: nothing is left in a mailbox for the moment it is turned on
         posted.length = 0
         ;(asked as { requester?: string }).requester = `p:faraway:${HOME_KEY}`
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
-        expect(posted.map((n) => n.to)).toEqual([`p:faraway:${HOME_KEY}`])
-        // turned on, this home's answer is posted, and the same forwarded news is delivered exactly as before
+        expect(posted).toEqual([])
+        // turned on, a home space's answer is posted, and the same forwarded news is delivered exactly as before
         src.settings.set('home.forwardedNews', 'on')
         posted.length = 0
         ;(asked as { requester?: string }).requester = home
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
         expect(posted.map((n) => n.to)).toEqual([home])
+        posted.length = 0
+        ;(asked as { requester?: string }).requester = `p:faraway:${HOME_KEY}`
+        src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
+        expect(posted.map((n) => n.to)).toEqual([`p:faraway:${HOME_KEY}`])
         said.length = 0
         src.engine.emit('news', project, 'QN-1 is ready to merge', 'ready', { task: 'QN-1', event: 'ready' })
         expect([...said].sort()).toEqual([home, project].sort())
