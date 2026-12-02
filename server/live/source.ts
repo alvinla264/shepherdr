@@ -7,9 +7,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import { BODY_MAX, clip, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
+import { BODY_MAX, clip, dismissedLabel, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, sortPlaces } from '../../shared/order.ts'
-import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
+import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, QUESTION_DISMISSED, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Overview, type Source, type SourceEvents } from '../source.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { ROOT } from '../root.ts'
@@ -631,9 +631,17 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const questions = qs.map((q): Question => {
       if (q.sent === undefined && !open.has(q.id)) return { ...q, sent: -1, elsewhere: link('No longer waits ·') }
       // the words it was answered with show on the card; the message that said them is in the task's chat
-      return q.sent === undefined ? q : { ...q, via: undefined, elsewhere: link(label) }
+      return q.sent === undefined ? q : { ...q, via: undefined, elsewhere: link(q.sent === QUESTION_DISMISSED ? dismissedLabel(where) : label) }
     })
     return { ...ask, questions, answered: settled ? { where, text: ask.answered?.text } : undefined, open: !settled && questions.some((q) => q.sent === undefined) }
+  }
+
+  /** dismissed on a needs-you card in its space's chat: that copy says the dismissal happened here */
+  private dismissedHere(space: string, key: string) {
+    const p = this.chats.log(space).posted.findLast((x) => x.card?.ask?.chat === key)
+    if (!p?.card?.ask) return
+    p.card.ask.answered = { where: 'space' }
+    this.chats.saveLog(space)
   }
 
   /** answered on a needs-you card in its space's chat: the card says so, and the space's coordinator hears the human
@@ -2000,13 +2008,13 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (isCommand(a.text) && !a.reply) return this.slashCommand(a.chat, a.text.trim(), a.attachments ?? [], a.cid)
         const space = this.spaceOf(a.chat, a.space)
         if (space) return this.replyHere(space, a)
-        // your words answer the choice cards still open there: they quote them
-        if (this.chats.closeAsks(a.chat, a.text)) this.emit('snapshot')
         return this.send(a.chat, this.replying(a.chat, a.text, a.reply), a.attachments ?? [], false, a.cid)
       case 'react':
         return this.react(a.chat, a.message, a.emoji)
       case 'answer':
         return this.answer(a)
+      case 'dismiss':
+        return this.dismiss(a)
       case 'secret': {
         // kept on the main machine, whichever machine it is for: a worker never gets one from the screen
         if (BOX) return { ok: false, error: 'Secrets are kept on the main machine.' }
@@ -2289,8 +2297,6 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const lines = files.map((p) => line.attach(this.user, p.split('/').pop()!.replace(/^[a-z0-9]+-/, ''), p))
     const full = [text, ...lines].filter(Boolean).join('\n')
     if (!full) return {}
-    // whatever you send answers the choice cards still open there: the place's dot no longer waits on them
-    if (this.chats.closeAsks(key)) this.emit('snapshot')
     // a task held before it ever started has no agent: what you write starts it now, on its brief and your words
     if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) {
       await this.engine.tell(key.split('/')[0], full)
@@ -2357,6 +2363,41 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     await this.agents.send(key, text, { reaction: { message: messageId, emoji }, ensure: key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key) })
     this.emit('chat', key)
     return {}
+  }
+
+  /** One dismissal delivery per card, shared by concurrent requests from its copies. */
+  private dismissals = new Map<string, Promise<{ ok: boolean }>>()
+
+  private async dismiss(a: Extract<Action, { type: 'dismiss' }>): Promise<{ ok: boolean; error?: string }> {
+    const key = a.chat
+    const qid = a.question
+    const token = `${key}:${qid}`
+    const pending = this.dismissals.get(token)
+    if (pending) return pending
+    const q = this.chats.log(key).posted.find((p) => p.question?.id === qid)?.question
+    if (!qid.startsWith('ask:') || !q) return { ok: false, error: 'Only a Shepherdr question card can be dismissed.' }
+    const sent = q.sent ?? this.chats.log(key).answers[qid]
+    // A retry after a lost reply or reload acknowledges the same dismissal, without a second event.
+    if (sent === QUESTION_DISMISSED) return { ok: true }
+    if (sent !== undefined) return { ok: false, error: 'This card is answered already.' }
+    const delivery = (async () => {
+      // Close only once the event is accepted (delivered or durably queued). This is an agent event,
+      // not an expiring screen message: no screen cid, so a held event stays queued until it can go in.
+      await this.send(key, line.dismiss(this.user, qid, q.title), [], true)
+      q.sent = QUESTION_DISMISSED
+      const space = this.spaceOf(key, a.space)
+      this.chats.answer(key, qid, QUESTION_DISMISSED, undefined, space)
+      if (space) this.dismissedHere(space, key)
+      this.emit('chat', key)
+      this.emit('snapshot')
+      return { ok: true }
+    })()
+    this.dismissals.set(token, delivery)
+    try {
+      return await delivery
+    } finally {
+      this.dismissals.delete(token)
+    }
   }
 
   private menuAnswers = new Set<string>()
@@ -2439,8 +2480,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const posted = this.chats.log(key).posted.find((p) => p.question?.id === qid)
     if (posted?.question) {
       const q = posted.question
+      if (this.dismissals.has(`${key}:${qid}`)) return { ok: false, error: 'This card is being dismissed.' }
       // answered already (in the app, by typing, or an old alert's button): never a second answer
-      if (q.sent !== undefined || this.chats.log(key).answers[qid] !== undefined) return { ok: false, error: 'This card is answered already.' }
+      const prior = q.sent ?? this.chats.log(key).answers[qid]
+      if (prior !== undefined) return { ok: false, error: prior === QUESTION_DISMISSED ? 'This card is dismissed already.' : 'This card is answered already.' }
       // a card asking several questions: each answered on it, all sent at once, each on its own answer line
       if (q.parts) {
         const answered = this.answerParts(q, a)

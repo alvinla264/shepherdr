@@ -21,7 +21,9 @@ Every agent, coordinator or task agent, gets the same chat.
   description under them and its own typed answer; you answer them all and tap Send once. Every question is required
   unless its title says Optional. What reaches the agent is one line per question, each with its question. Permission,
   approval and plan cards always take a pick and then Send; a card marked ordinary sends on the choice's tap, one
-  question at a time.
+  question at a time. A Shepherdr question card (`shepherdr ask`) stays open across unrelated messages until you
+  answer it or tap Dismiss: Dismiss closes that card only, sends its agent a distinct dismissal event rather than an
+  answer, and stays dismissed after a reload.
 - A slash command you type (`/clear`, `/new`, `/compact`, `/model sonnet`, a custom one) goes into the agent's CLI as
   you typed it, once its turn is over, and the CLI runs it. The chat shows it as you typed it, and what the CLI printed
   as its answer. After `/clear` or `/new` a quiet New session line starts the new session, whose log the chat reads

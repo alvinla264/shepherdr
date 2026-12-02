@@ -63,6 +63,12 @@ describe('chat lines', () => {
     expect(parseUserLine('Just a message')).toBeNull()
     expect(parseUserLine('<b>bold</b>')).toBeNull()
   })
+  test('a dismissal names its card and reads back as a dismissal, never an answer', () => {
+    const event = line.dismiss('Elias', 'ask:one', 'Release "prep"\nquestions')
+    expect(event).toBe('<question-dismissed from="Elias" id="ask:one" title="Release “prep” questions"/>')
+    expect(parseUserLine(event)).toEqual({ kind: 'dismiss', id: 'ask:one', title: 'Release “prep” questions' })
+    expect(userLines(event)).toEqual([event])
+  })
   test('the older [square bracket] lines still read back', () => {
     expect(parseUserLine('[Elias reacted 👍 to "PR #52 is ready to merge"]')).toEqual({ kind: 'react', emoji: '👍', to: 'PR #52 is ready to merge' })
     expect(parseUserLine('[Elias removed 👍 from a.png: /x/a.png]')).toEqual({ kind: 'unreact', emoji: '👍', to: 'a.png', path: '/x/a.png' })

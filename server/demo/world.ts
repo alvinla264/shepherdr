@@ -2,7 +2,7 @@
 // the real thing would, so every screen and case can be walked through without touching real agents.
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apart, asEmoji, artifactQuote, cardMessage, modeCard, nameProblem, slugify, type Action, type ActivityAsk, type AddSpace, type Artifact, type Chat, type FolderEntry, type Folders, type Machine, type Message, type Place, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type TermScreen, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
+import { apart, asEmoji, artifactQuote, cardMessage, modeCard, nameProblem, QUESTION_DISMISSED, slugify, type Action, type ActivityAsk, type AddSpace, type Artifact, type Chat, type FolderEntry, type Folders, type Machine, type Message, type Place, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type TermScreen, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Source, type SourceEvents } from '../source.ts'
 import * as D from './data.ts'
 import { ARTIFACT_DATA, ARTIFACT_HTML, thumb } from './artifacts.ts'
@@ -460,13 +460,6 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
           cid,
           reply: !i && !a.text ? reply : undefined,
         }))
-        // your words answer the choice cards still open there, as in the real one (not a plan, nor the CLI's own question)
-        for (const m of this.chats[a.chat]?.messages ?? []) {
-          const q = m.question
-          if (!q || q.asks || q.kind === 'Plan' || q.sent !== undefined) continue
-          Object.assign(q, { sent: -1, said: a.text.trim() || undefined, via: 'chat' })
-          for (const [pl, qid] of Object.entries(this.asks)) if (qid === q.id) delete this.asks[pl]
-        }
         this.push(a.chat, ...(a.text ? [{ who: 'you' as const, text: a.text, waiting, waitsFor, cid, reply }] : []), ...files)
         // a To do task's agent decides from your words: a go sets it to work, a change to its brief leaves it waiting
         const todo = this.task(a.chat.split('/')[0])
@@ -500,6 +493,17 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       }
       case 'answer':
         return this.answer(a)
+      case 'dismiss': {
+        const q = this.chats[a.chat]?.messages.find((m) => m.question?.id === a.question)?.question
+        if (!q || !q.id.startsWith('ask:')) return { ok: false }
+        if (q.sent === QUESTION_DISMISSED) return { ok: true }
+        if (q.sent !== undefined) return { ok: false }
+        q.sent = QUESTION_DISMISSED
+        this.push(a.chat, { who: 'you', answered: `Dismissed “${q.title}”` })
+        for (const [pl, qid] of Object.entries(this.asks)) if (qid === q.id) delete this.asks[pl]
+        this.emit('snapshot')
+        return { ok: true }
+      }
       case 'secret': {
         const r = this.vault.set(a.level, a.name, a.value === null ? null : a.value.replace(/[\r\n]+$/, ''))
         if (!r.ok) return r
@@ -815,11 +819,11 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       this.push(a.chat, { who: 'you', answered: `Answered “${q.title}”`, text: label + (a.note ? `\n${a.note}` : ''), reactions: [{ emoji: '👍', by: 'them' }] }, { who: 'agent', text: D.REPLIES[q.id] ?? 'Thanks.' })
     }
     for (const [pl, qid] of Object.entries(this.asks)) if (qid === q.id) delete this.asks[pl]
-    if (q.id === 'f2') this.setTask('GTM-15', a.choice === 0 ? 'done' : 'ready', this.task('GTM-15')?.sub ?? '')
+    if (q.id === 'ask:f2') this.setTask('GTM-15', a.choice === 0 ? 'done' : 'ready', this.task('GTM-15')?.sub ?? '')
     if (q.id === 'f4') this.setTask('GTM-14', 'work', 'Carrying on')
-    if (q.id === 'f5') this.setTask('LV-3', 'work', 'Writing the upload route')
+    if (q.id === 'ask:f5') this.setTask('LV-3', 'work', 'Writing the upload route')
     if (q.id === 'f6') this.setTask('GTM-16', 'work', a.choice === 0 ? 'Building it now' : 'Rewriting the plan')
-    if (q.id === 'f7') this.setTask('LV-4', 'work', 'Building the devices list')
+    if (q.id === 'ask:f7') this.setTask('LV-4', 'work', 'Building the devices list')
     this.emit('snapshot')
     return { ok: true }
   }

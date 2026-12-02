@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { apart, cardMessage, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
+import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
@@ -18,6 +18,7 @@ import type { LogEvent } from './readers/types.ts'
 import type { Cut } from './retry.ts'
 import { findModel, modelsOf, nearest } from './models.ts'
 import { sameCommand } from './commands.ts'
+import { dismissedLabel } from '../../shared/alerts.ts'
 import { sessionRuntime } from './runtime.ts'
 import { launchHarness } from './restart.ts'
 import { CLI_NAME } from './settings.ts'
@@ -27,6 +28,7 @@ import { activityOf, codexThreadLog, cutOutput, headlessJob, JobLogs, lastLine, 
 /** a chat line of yours that shows as words: a page's Send and words about an artifact under what they answer, a secret,
  *  a note with what it is on (answers are read on their own, one line each, by answersAs) */
 function shownAs(p: Parsed): { title?: string; text: string } | undefined {
+  if (p.kind === 'dismiss') return { title: `Dismissed “${p.title}”`, text: '' }
   if (p.kind === 'secret') return { title: 'Gave a secret', text: `${p.name}${p.where ? `, for ${p.where}` : ''}` }
   if (p.kind === 'artifact-send') return { title: `Sent from "${p.title}"`, text: p.text }
   if (p.kind === 'artifact-say') return { title: `About "${p.title}"`, text: p.text }
@@ -106,19 +108,22 @@ export interface Posted {
 
 interface ChatLog {
   posted: Posted[]
-  /** the choice you sent for each question, by question id */
+  /** the choice you sent for each question, by question id; -2 is an explicit dismissal, which picks nothing */
   answers: Record<string, number>
   /** the words a question was answered with instead of a pick, by question id; chat: a message in the chat; space: on
-   *  its copy in that space's chat */
+   *  its copy in that space's chat (a dismissal keeps only that place) */
   said?: Record<string, { text?: string; chat?: true; space?: string }>
 }
 
-/** a card Shepherdr posted, with its answer: a choice card answered without a pick and no words typed on it was
- *  answered by a message in the chat (closeAsks; older logs kept no words) */
+/** a card Shepherdr posted, with its answer: older logs closed choice cards on chat messages, sometimes without
+ *  keeping those words. Preserve that history rather than reopening them. */
 function withAnswer(q: Question, l: ChatLog, place: (key: string) => Question['elsewhere']): Question {
   const sent = q.sent ?? l.answers[q.id]
   const s = l.said?.[q.id]
-  const elsewhere = s?.space ? place(s.space) : undefined
+  // a dismissal from the card's other copy says so, never 'Answered in'
+  const at = s?.space
+  const found = at ? place(at) : undefined
+  const elsewhere = found && sent === QUESTION_DISMISSED ? { ...found, label: dismissedLabel('task') } : found
   if (sent !== -1) return { ...q, sent, elsewhere }
   // a card of several questions is answered as a whole, not in words: it is not answered in the chat
   const via = q.parts ? undefined : s?.chat || (!s && q.id.startsWith('ask:')) ? 'chat' : undefined
@@ -387,7 +392,7 @@ export class Chats {
     this.saveLog(key)
   }
 
-  /** other: the words typed on the card in place of a pick; space: answered on its copy in that space's chat */
+  /** other: the words typed on the card in place of a pick; space: settled on its copy in that space's chat */
   answer(key: string, qid: string, choice: number, other?: string, space?: string) {
     const l = this.log(key)
     l.answers[qid] = choice
@@ -403,20 +408,6 @@ export class Chats {
 
   /** where a question answered on its copy in a space's chat says it was answered, with a link there */
   answeredIn = (space: string): Question['elsewhere'] => ({ label: 'Answered in', chat: space, name: `${this.nameOf(space)} chat` })
-
-  /** a message you send answers the choice cards still open in that chat: they close as answered in words (-1), and
-   *  keep those words to quote */
-  closeAsks(key: string, text?: string) {
-    const l = this.log(key)
-    const open = l.posted.filter((p) => p.question?.id.startsWith('ask:') && p.question.sent === undefined && l.answers[p.question.id] === undefined)
-    if (!open.length) return false
-    for (const p of open) {
-      l.answers[p.question!.id] = -1
-      ;(l.said ??= {})[p.question!.id] = { text: text?.trim() || undefined, chat: true }
-    }
-    this.saveLog(key)
-    return true
-  }
 
   /* ---------- reading the CLI's logs ---------- */
 
@@ -707,7 +698,7 @@ export class Chats {
     return undefined
   }
 
-  /** a plan or choice card the agent posted since you last wrote to it, still unanswered */
+  /** an unanswered posted question, or a plan posted since you last wrote to the agent */
   openCard(key: string): 'plan' | 'ask' | undefined {
     const id = this.openPosted(key)?.id
     return id?.startsWith('plan:') ? 'plan' : id?.startsWith('ask:') ? 'ask' : undefined
@@ -724,9 +715,8 @@ export class Chats {
     const since = Math.max(0, ...(this.events.get(key) ?? []).filter((e) => e.kind === 'user').map((e) => e.at), ...l.posted.filter((p) => p.who === 'you').map((p) => p.at))
     for (let i = l.posted.length - 1; i >= 0; i--) {
       const q = l.posted[i].question
-      if (l.posted[i].at <= since) continue
       if (!q || q.sent !== undefined || l.answers[q.id] !== undefined) continue
-      if (q.id.startsWith('plan:') || q.id.startsWith('ask:')) return q
+      if (q.id.startsWith('ask:') || (q.id.startsWith('plan:') && l.posted[i].at > since)) return q
     }
     return undefined
   }

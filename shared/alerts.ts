@@ -66,15 +66,23 @@ export function askText(who: string, q: Question): { title: string; body: string
 
 type Card = Message & { question: Question }
 
-/** the cards the chat ends on, unanswered (a choice card, a plan, the CLI's own question or form, a menu): the agent
- *  waits on them. A card with words or a reply after it no longer counts (a plan answered by typing stays open). */
+/** how a card labels a dismissal: here, in the other copy's chat, or in the CLI's terminal */
+export const dismissedLabel = (where?: 'space' | 'task' | 'terminal') =>
+  where === 'space' ? 'Dismissed here ·' : where === 'terminal' ? 'Dismissed in the terminal ·' : 'Dismissed in'
+
+/** Posted ask cards wait until answered or dismissed, even across chat turns. Plans and the CLI's own prompts
+ *  still count only at the end of the chat: a later message may have resolved or replaced those prompts. */
 export function openCards(chat: Chat | undefined): Card[] {
   const out: Card[] = []
+  let trailing = true
   for (const m of [...(chat?.messages ?? [])].reverse()) {
     // what you sent that waits for the menu to be answered
     if (m.who === 'you' && m.waiting) continue
-    if (!m.question) break
-    if (m.question.sent === undefined) out.unshift(m as Card)
+    if (!m.question) {
+      trailing = false
+      continue
+    }
+    if (m.question.sent === undefined && (trailing || m.question.id.startsWith('ask:'))) out.unshift(m as Card)
   }
   return out
 }

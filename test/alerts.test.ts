@@ -2,7 +2,7 @@
 // the app icon's count.
 import { describe, expect, test } from 'bun:test'
 import { DemoWorld } from '../server/demo/world.ts'
-import { alertUrl, askText, BODY_MAX, keptTags, pushPayload, taskAlert, TITLE_MAX, waiting } from '../shared/alerts.ts'
+import { alertUrl, askText, BODY_MAX, keptTags, openCards, pushPayload, taskAlert, TITLE_MAX, waiting } from '../shared/alerts.ts'
 import type { Chat, Question } from '../shared/types.ts'
 
 const w = new DemoWorld()
@@ -64,6 +64,22 @@ describe('which card an alert is about', () => {
     expect(a).toMatchObject({ title: 'X · Waits for your reply', body: 'Done, have a look.', go: { focus: 'm2' } })
     expect(a.card).toBeUndefined()
   })
+  test('posted questions stay actionable across unrelated chat, agent replies and answers to other cards', () => {
+    const c = chat([
+      { id: 'old', who: 'agent', question: q({ id: 'ask:old', sent: -1, via: 'chat' }) },
+      { id: 'first', who: 'agent', question: q({ id: 'ask:first', title: 'First?' }) },
+      { id: 'native', who: 'agent', question: q({ id: 'native:1' }) },
+      { id: 'you', who: 'you', text: 'Also check the toolbar' },
+      { id: 'reply', who: 'agent', text: 'Looking at it now' },
+      { id: 'second', who: 'agent', question: q({ id: 'ask:second', sent: 0 }) },
+      { id: 'third', who: 'agent', question: q({ id: 'ask:third', title: 'Third?' }) },
+    ])
+    expect(openCards(c).map((m) => m.question.id)).toEqual(['ask:first', 'ask:third'])
+    expect(about(c)).toMatchObject({ title: 'X · First?', go: { focus: 'ask:first' } })
+    expect(about(c).card).toBeUndefined()
+    c.messages[1].question!.sent = 1
+    expect(openCards(c).map((m) => m.question.id)).toEqual(['ask:third'])
+  })
   test("a form of several questions: its first unanswered one, answered in the app (no buttons)", () => {
     const a = about(chat([{ id: 't#0', who: 'agent', question: q({ id: 't:0', title: 'First?', sent: 1 }) }, { id: 't#1', who: 'agent', question: q({ id: 't:1', title: 'Second?' }) }, { id: 't#2', who: 'agent', question: q({ id: 't:2', title: 'Third?' }) }]))
     expect(a).toMatchObject({ title: 'X · Second?', go: { focus: 't:1' } })
@@ -79,6 +95,17 @@ describe('which card an alert is about', () => {
     expect(a.body.length).toBeLessThanOrEqual(BODY_MAX)
     expect(a.body).toEndWith('\nRerun it · Skip the flaky test · Leave it for now')
   })
+})
+
+test('the demo keeps questions open on unrelated messages, just like live chat', async () => {
+  const world = new DemoWorld()
+  const chat = world.chat('HP-201/Agent')
+  const card = chat.messages.find((m) => m.question?.sent === undefined && m.question)!
+  await world.act({ type: 'send', chat: chat.key, text: 'Also look at the toolbar' })
+  expect(card.question?.sent).toBeUndefined()
+  expect(chat.messages.findLast((m) => m.who === 'you')).toMatchObject({ text: 'Also look at the toolbar' })
+  expect(await world.act({ type: 'answer', chat: chat.key, question: card.question!.id, choice: 0 })).toMatchObject({ ok: true })
+  expect(await world.act({ type: 'answer', chat: chat.key, question: card.question!.id, choice: 1 })).toMatchObject({ ok: false })
 })
 
 describe('where a tap opens', () => {

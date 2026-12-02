@@ -349,7 +349,7 @@ export function chats(): Record<string, Chat> {
         m({
           who: 'agent',
           text: 'CI on main failed once on a flaky test. What should I do?',
-          question: { id: 'f1', title: 'Rerun CI on main?', kind: 'Form', choices: [{ label: 'Rerun it' }, { label: 'Skip the flaky test' }, { label: 'Leave it for now' }], to: 'gtm' },
+          question: { id: 'ask:f1', title: 'Rerun CI on main?', kind: 'Form', choices: [{ label: 'Rerun it' }, { label: 'Skip the flaky test' }, { label: 'Leave it for now' }], to: 'gtm' },
         }),
       ]),
       c(HP, 'Claude Code', [
@@ -394,7 +394,7 @@ export function chats(): Record<string, Chat> {
         m({
           who: 'agent',
           text: 'You asked to say yes before merging.',
-          question: { id: 'f2', title: 'Merge GTM-15?', kind: 'Form', choices: [{ label: 'Merge' }, { label: 'Not yet' }], to: 'GTM-15 agent' },
+          question: { id: 'ask:f2', title: 'Merge GTM-15?', kind: 'Form', choices: [{ label: 'Merge' }, { label: 'Not yet' }], to: 'GTM-15 agent' },
         }),
       ]),
       c('GTM-16/Agent', 'Claude Code', [
@@ -442,7 +442,7 @@ export function chats(): Record<string, Chat> {
         m({
           who: 'agent',
           text: 'One choice left.',
-          question: { id: 'f3', ordinary: true, title: 'Where should Pinned live?', kind: 'Form', choices: [{ label: 'A filter on the filter row' }, { label: 'Its own tab' }], to: 'HP-201 agent' },
+          question: { id: 'ask:f3', ordinary: true, title: 'Where should Pinned live?', kind: 'Form', choices: [{ label: 'A filter on the filter row' }, { label: 'Its own tab' }], to: 'HP-201 agent' },
         }),
       ]),
       c('HP-204/Agent', 'Claude Code', [
@@ -499,7 +499,7 @@ export function chats(): Record<string, Chat> {
         m({
           who: 'agent',
           question: {
-            id: 'f5',
+            id: 'ask:f5',
             title: 'Which upload limit?',
             kind: 'Question',
             choices: [
@@ -518,7 +518,7 @@ export function chats(): Record<string, Chat> {
           who: 'agent',
           text: 'The data is wired up. One choice before I build the screen.',
           question: {
-            id: 'f7',
+            id: 'ask:f7',
             ordinary: true,
             title: 'How should the devices show?',
             kind: 'Form',
@@ -536,13 +536,13 @@ export function chats(): Record<string, Chat> {
 
 /** Replies the demo agents give once a question is answered. */
 export const REPLIES: Record<string, string> = {
-  f1: 'On it. Rerunning CI on main now.',
-  f2: 'Merged into main.',
-  f3: 'Going with that. Building it now.',
+  'ask:f1': 'On it. Rerunning CI on main now.',
+  'ask:f2': 'Merged into main.',
+  'ask:f3': 'Going with that. Building it now.',
   f4: 'Thanks, carrying on.',
-  f5: 'Going with that.',
+  'ask:f5': 'Going with that.',
   f6: 'Thanks. Building it now.',
-  f7: 'Going with that. Building it now.',
+  'ask:f7': 'Going with that. Building it now.',
 }
 
 /** each demo machine's defaults: a few set (high effort on vm-str, gtm's tasks on Codex, mac's max 3 tasks); the main
@@ -586,7 +586,7 @@ export function settings(stores = settingStores(), checklists: Record<string, st
     ]) } : section)
 }
 
-export const ASKS: Record<string, string> = { [GTM]: 'f1' }
+export const ASKS: Record<string, string> = { [GTM]: 'ask:f1' }
 
 /** the secrets the demo keeps: names and when, with values no one sees */
 export function secrets() {
