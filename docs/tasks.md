@@ -107,8 +107,8 @@
   and said so (in the coordinator's news and in `shepherdr status`), and its space and agent close all the same.
   Something still running in its space puts it all off until later. You can also just ask its coordinator to merge it.
   Task agents learn the way from brief to merged from [shepherdr-agent](../skill/shepherdr-agent/SKILL.md): the review the
-  brief's Settings block asks for (Settings → How tasks work → Review, Reviewer, Must fix and Review rounds: only words
-  in the brief; the agent runs it however it sees fit, a subagent or a
+  brief's Settings block asks for (Settings → How tasks work → Review, Must fix and Review rounds, and who reviews,
+  Settings → Agents → Reviewer: only words in the brief; the agent runs it however it sees fit, a subagent or a
   headless CLI), what the change broke, left undone or added beyond the brief; only the choices no experiment can
   settle as cards for you, and your yes before anything irreversible; the proof in one small artifact; ready with a facts line; then merge or ask. How to
   build and check the work is the agent's own judgment: Shepherdr only gives it the brief, your defaults and the house

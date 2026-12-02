@@ -412,6 +412,8 @@ describe("a task's CLI, model and effort", () => {
     expect(out).toContain('reviewer.agent         Codex')
     expect(out).toContain('reviewer.model         default')
     expect(out).toContain('reviewer.effort        default')
+    // the Reviewer's picks are still listed where the brief's words are, not with what Shepherdr runs
+    expect(out.slice(out.indexOf('What agents are told'), out.indexOf('How Shepherdr runs:'))).toContain('reviewer.agent         Codex')
     expect(out).toContain('- Reviewer: a headless Codex or a Codex subagent (its default model and effort).')
     expect(out).toContain('What agents are told (')
     expect(out).toContain('How Shepherdr runs:')

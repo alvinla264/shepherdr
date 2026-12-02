@@ -1,8 +1,9 @@
 // Settings: the app's few defaults, set at three levels: Everywhere, each machine, and each space;
 // the most specific one set wins (space > machine > Everywhere > Shepherdr's own). Task agents have none of their
 // own: "How tasks work" is the Settings block Shepherdr adds to the end of every new task's brief (prompts.ts
-// settingsBlock), who reviews its change among them, and "Agents" is which agent, model and effort each kind of agent
-// starts with. A coordinator changes either for one task, in its brief and with task add's flags (--set).
+// settingsBlock), and "Agents" is which agent, model and effort each kind of agent starts with, the reviewer a brief
+// suggests among them (only words there: the task's agent starts the review itself). A coordinator changes either for
+// one task, in its brief and with task add's flags (--set).
 // Settings come in two groups: what agents are told (only words in their prompts) and how Shepherdr runs (the rest).
 // The main machine keeps the Everywhere level; a worker for another machine (machines.ts) reads it from the main
 // machine's file as it changes, and its shepherdr set for Everywhere is run there.
@@ -103,10 +104,15 @@ export interface Num {
   zero?: boolean
 }
 
-type Row = { label: string; key: string; value: string; options?: string[]; text?: boolean; multiline?: boolean; fixed?: boolean; group?: string; num?: Num }
+type Row = { label: string; key: string; value: string; options?: string[]; text?: boolean; multiline?: boolean; fixed?: boolean; group?: string; num?: Num; told?: boolean; hint?: string }
 /** the levels a section's defaults may be set at (all three when none): a machine's capacity has no space level;
  *  alerts and voice are one for all */
 type Section = { name: string; about?: string; rows: Row[]; levels?: LevelKind[]; told?: boolean; prompt?: boolean }
+
+/** whether a row's value is told to agents (their private launch rules, or every new brief's words) rather than how
+ *  Shepherdr runs: its whole page is (How tasks work, Private instructions), or a row on another page is (the
+ *  Reviewer, in Agents, whose picks are only the brief's Reviewer line) */
+const isTold = (s: Section, r: Row) => !!s.told || !!s.prompt || !!r.told
 
 /** when this machine's tasks may start, and when its coordinator hears that the machine struggles (health.ts) */
 export interface MachineLimits {
@@ -127,8 +133,8 @@ export interface MachineLimits {
 const CORES: Num = { min: 0.1, max: 20, step: 0.05, unit: '× cores' }
 const PCT: Num = { min: 1, max: 100, unit: '%' }
 
-const agentRows = (group: string, role: string, cli: string[], model: string, effort: string): Row[] => [
-  { group, label: 'Agent', key: `${role}.agent`, value: cli[0], options: cli },
+const agentRows = (group: string, role: string, cli: string[], model: string, effort: string, hint?: string): Row[] => [
+  { group, label: 'Agent', key: `${role}.agent`, value: cli[0], options: cli, ...(hint ? { hint } : {}) },
   { group, label: 'Model', key: `${role}.model`, value: model, text: true },
   { group, label: 'Effort', key: `${role}.effort`, value: effort, options: [...EFFORTS] },
 ]
@@ -181,17 +187,17 @@ export const CATALOG: Section[] = [
       // on its own: once its own quick checks pass; GitHub's run on (pull request, main), and main's going red is told
       // to its coordinator (engine.watchMain). After GitHub checks: shepherdr merge waits for them
       { label: 'Merge', key: 'brief.merge', value: 'on its own', options: ['on its own', 'after GitHub checks', 'ask me first'] },
-      // only words in the brief's Reviewer line: the task's agent has its change reviewed however it sees fit
-      ...agentRows('Reviewer', 'reviewer', [...REVIEWERS], 'default', 'default'),
     ],
   },
   {
     // which agent (CLI), model and effort each kind of agent starts with
     name: 'Agents',
-    about: "What each kind of agent starts with. Default is the agent's own model or effort. Backup takes a task over when its agent can't go on. Chat choices need a chat log reader; other installed CLIs cannot show replies here. Headless review is separate.",
+    about: "What each kind of agent starts with. Default is the agent's own model or effort. Backup takes a task over when its agent can't go on. Chat choices need a chat log reader; other installed CLIs cannot show replies here. The Reviewer picks are only the Reviewer line of every new brief's Settings block: the task's agent starts that review itself, so Shepherdr launches no reviewer of its own.",
     rows: [
       ...agentRows('Tasks', 'task', [...CHAT_CLIS], 'default', 'default'),
       ...agentRows('Coordinators', 'coordinator', [...CHAT_CLIS], 'default', 'default'),
+      // the reviewer every new brief suggests: words in the brief's Reviewer line, nothing Shepherdr starts itself
+      ...agentRows('Reviewer', 'reviewer', [...REVIEWERS], 'default', 'default', "The reviewer every new brief suggests; the task's agent starts it.").map((r) => ({ ...r, told: true })),
       // a backup agent takes a task over where its agent can't go on (engine.ts cantGoOn)
       { group: 'Backup', label: 'Agent', key: 'task.fallback', value: 'Codex', options: ['off', ...CHAT_CLIS] },
       { group: 'Backup', label: 'Model', key: 'backup.model', value: 'default', text: true },
@@ -590,8 +596,9 @@ export class Settings {
   lines(space?: string, host = 'this machine') {
     const l: Level = space ? { space } : 'machine'
     const name = { space: 'this space', machine: host, all: 'Everywhere', default: 'default' }
+    // what agents are told first: their private rules and the brief's words, the Reviewer's among them wherever it sits
     const keys = (told: boolean) =>
-      CATALOG.filter((s) => !!(s.told || s.prompt) === told).flatMap((s) => s.rows.filter((r) => r.key !== 'alerts').map((r) => {
+      CATALOG.flatMap((s) => s.rows.filter((r) => r.key !== 'alerts' && isTold(s, r) === told).map((r) => {
         const p = this.pick(r.key, l)
         // a trigger in words, as the human hears it; the rule as kept under it, for an agent to change
         const words = this.words(r.key, p.value)
@@ -628,21 +635,25 @@ export class Settings {
     const fromName = (f: LevelKind | 'default') => (f === 'machine' ? name : 'Everywhere')
     const above = (l: Level): Level | null => (l === 'all' ? null : l === 'machine' ? 'all' : 'machine')
     const rows = (s: Section, l: Level) => {
-      // the words each row of How tasks work adds to a brief, as its Settings block has them at this level
-      const told = s.told ? settingsLines('<id>', { ways: this.waysAt(l), reviewer: this.harnessAt('reviewer', l), by: this.setByAt(l) }) : []
-      const text = (said: Said) => told.find((x) => x.said === said)?.text
-      const lines: Record<string, string | undefined> = s.told
+      // the words each row that is told adds to a brief, as its Settings block has them at this level: the Reviewer's
+      // are under Agents, its picks being words only
+      const tells = !!s.told || s.rows.some((r) => r.told)
+      const words = tells ? settingsLines('<id>', { ways: this.waysAt(l), reviewer: this.harnessAt('reviewer', l), by: this.setByAt(l) }) : []
+      const text = (said: Said) => words.find((x) => x.said === said)?.text
+      const lines: Record<string, string | undefined> = tells
         ? { 'brief.review': text('review'), 'reviewer.agent': text('reviewer'), 'review.mustFix': text('mustFix'), 'review.rounds': text('rounds'), 'brief.merge': text('merge') }
         : {}
       return s.rows.map((r) => {
-        if (r.key === 'alerts') return { ...r, value: devices.length ? devices.join(', ') : 'No device yet', warn: pushWarnings.length ? `${pushWarnings.length} device${pushWarnings.length === 1 ? '' : 's'} could not receive the last alert.\n${pushWarnings.slice(0, 3).join('\n')}${pushWarnings.length > 3 ? '\nMore details: shepherdr doctor' : ''}` : undefined }
+        // the catalog's own bookkeeping, never part of the row the screen and its plugins get
+        const { told: _told, ...row } = r
+        if (r.key === 'alerts') return { ...row, value: devices.length ? devices.join(', ') : 'No device yet', warn: pushWarnings.length ? `${pushWarnings.length} device${pushWarnings.length === 1 ? '' : 's'} could not receive the last alert.\n${pushWarnings.slice(0, 3).join('\n')}${pushWarnings.length > 3 ? '\nMore details: shepherdr doctor' : ''}` : undefined }
         const p = this.pick(r.key, l)
         const here = p.from === kindOfLevel(l)
         const up = above(l)
         // set here: what a reset goes back to; not set here: where its value comes from
         const back = up ? this.pick(r.key, up) : { value: defaultOf(r.key) ?? '', from: 'default' as const }
         return {
-          ...agentRow({ ...r, value: p.value }, (k) => this.pick(k, l).value),
+          ...agentRow({ ...row, value: p.value }, (k) => this.pick(k, l).value),
           ...(lines[r.key] ? { line: lines[r.key] } : {}),
           ...this.triggerRow(r.key, p.value),
           ...(here ? { inherits: { value: back.value, from: back.from === 'default' && l === 'all' ? 'Default' : fromName(back.from) } } : l === 'all' ? {} : { from: fromName(p.from) }),
@@ -800,7 +811,7 @@ export function setForTask(pair: string): { key: string; value: string } | { fla
   const eq = pair.indexOf('=')
   const name = pair.slice(0, eq).trim()
   const value = pair.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2')
-  const told = CATALOG.filter((x) => x.told).flatMap((x) => x.rows.map((r) => r.key))
+  const told = CATALOG.flatMap((x) => x.rows.filter((r) => isTold(x, r)).map((r) => r.key))
   const short = name.toLowerCase()
   const key = told.find((k) => k.toLowerCase() === short) ?? ONE_TASK[short] ?? (FLAG_OF[`task.${short}`] && `task.${short}`) ?? (short === 'reviewer' ? 'reviewer.agent' : Object.keys(FLAG_OF).find((k) => k.toLowerCase() === short))
   if (eq < 1 || !key) return { error: `--set takes key=value, a key of: ${[...told.filter((k) => !FLAG_OF[k]), 'agent', 'model', 'effort', 'reviewer', 'reviewer.model', 'reviewer.effort'].join(', ')} (shepherdr show has them)` }

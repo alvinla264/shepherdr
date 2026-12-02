@@ -146,6 +146,46 @@ describe.skipIf(!browser)('chat agent choices', () => {
 })
 
 
+describe.skipIf(!browser)('the Reviewer’s picks', () => {
+  test('sit once, under Agents, while review policy and the whole brief block stay under How tasks work (phone)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    try {
+      await page.goto(url())
+      await page.getByRole('button', { name: 'Places' }).click()
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      const settings = page.getByRole('region', { name: 'Settings' })
+      const list = settings.getByRole('navigation', { name: 'Sections' })
+      // Agents: the Reviewer beside Tasks and Coordinators, saying the picks are only the brief's line
+      await list.getByRole('button', { name: 'Agents', exact: true }).click()
+      const agents = settings.getByRole('region', { name: 'Agents' })
+      await agents.waitFor()
+      expect(await agents.textContent()).toContain('Shepherdr launches no reviewer of its own')
+      const reviewer = agents.getByRole('heading', { name: 'Reviewer', exact: true }).locator('..')
+      expect(await reviewer.getByRole('button', { name: /^Agent: / }).count()).toBe(1)
+      expect(await reviewer.getByRole('button', { name: /^Model: / }).count()).toBe(1)
+      expect(await reviewer.getByRole('button', { name: /^Effort: / }).count()).toBe(1)
+      expect(await reviewer.textContent()).toContain('every new brief suggests')
+      // the exact Reviewer line those picks give every new brief, when asked for
+      const wording = reviewer.locator('details').first()
+      await wording.locator('summary').click()
+      expect(await wording.innerText()).toContain('Adds: “Reviewer: a headless Codex')
+      // How tasks work: review policy, and the whole Settings block it previews, the Reviewer line among its words
+      await settings.getByRole('button', { name: 'Back', exact: true }).click()
+      await list.getByRole('button', { name: 'How tasks work', exact: true }).click()
+      const tasks = settings.getByRole('region', { name: 'How tasks work' })
+      await tasks.waitFor()
+      const text = await tasks.textContent()
+      for (const word of ['Must fix', 'Review rounds', 'Merge']) expect(text).toContain(word)
+      expect(await tasks.getByRole('heading', { name: 'Reviewer', exact: true }).count()).toBe(0)
+      expect(await tasks.getByRole('button', { name: /^(Agent|Model|Effort): / }).count()).toBe(0)
+      expect(await tasks.locator('blockquote').textContent()).toContain('- Reviewer: a headless Codex')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    } finally {
+      await page.close()
+    }
+  }, 30_000)
+})
+
 describe.skipIf(!browser)('a task’s merge target', () => {
   test('a task says which branch it merges into before there is anything to merge (desktop and phone)', async () => {
     const page = await browser!.newPage({ viewport: { width: 1280, height: 900 } })
