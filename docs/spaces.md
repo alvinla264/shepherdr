@@ -64,13 +64,13 @@ also has a side panel: its live herdr terminal, its files, its diff against main
   new coordinator is up and live: if it doesn't start, its old record (its session too) comes back in the old folder and
   the old coordinator is started again. Kept work in a worktree is never moved; remove it first.
 - Restart a space's coordinator on another CLI from its chat's restart sheet (or `shepherdr restart <space> --agent
-  <CLI>`): it is a handoff too. The coordinator that leaves is asked once for a note, while the terminal still holds it,
-  and given up to 30 seconds for it; the one that starts takes over in the same space and folder with that note and the
-  chat so far, or with the chat alone when the one before it is gone, says nothing in time, or could not be reached. The
-  note is the reply that starts with the code that request asked for (`HANDOFF-3F7A:`, say), so whatever else its turn
-  says is never taken for one, and an obvious credential is stripped from what it hands on. A card in the chat says
-  `Restarted on …`, and its tasks keep running as they are.
-  Restarting it on its own CLI, another model or effort included, resumes its session instead: no note is asked for.
+  <CLI>`): for a repository space, it is a handoff too. The coordinator that leaves is asked once for a note, while the
+  terminal still holds it, and given up to 30 seconds for it; the one that starts takes over in the same space and folder
+  with that note and the chat so far, or with the chat alone when the one before it is gone, says nothing in time, or
+  could not be reached. The note is the reply that starts with the code that request asked for (`HANDOFF-3F7A:`, say), so
+  whatever else its turn says is never taken for one, and an obvious credential is stripped from what it hands on. A card
+  in the chat says `Restarted on …`, and its tasks keep running as they are. Restarting it on its own CLI, another model
+  or effort included, resumes its session instead: no note is asked for.
 - Remove a space from its row's menu (a held finger on a phone or tablet; its ⋯ or a right click on a
   desktop, where it opens beside the row): Remove asks first. Its folder and code stay on disk; Shepherdr forgets it and closes its
   coordinator. Its open tasks hide with it (their worktrees and branches stay) and come back, with its chat, when it is

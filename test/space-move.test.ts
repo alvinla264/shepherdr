@@ -205,6 +205,37 @@ describe('a space folder move', () => {
     }
   })
 
+  test('waits for the outgoing coordinator’s turn to end before it takes its note', async () => {
+    const from = repo()
+    const to = repo()
+    await src.places.add(from, 'movebusy')
+    // it answers, then stays at work: the note is read, but the move never cuts its turn short to take it
+    let reply: string | undefined = 'Earlier words in the chat'
+    src.agents.paneOf = (async () => ({ pane_id: 'p1', state: 'agent' })) as never
+    src.agents.status = (() => 'working') as never
+    src.agents.send = (async () => {
+      reply = 'Moving along.'
+      return { waiting: false, item: { id: 'i1' } }
+    }) as never
+    const last = src.chats.lastReply
+    src.chats.lastReply = () => reply
+    const wait = src.moveWait
+    src.moveWait = 1500
+    const t0 = Date.now()
+    try {
+      const r = await src.cli(['space', 'move', 'movebusy', to], {})
+      // the whole bound, not the first reply: about a second in, its turn was still running
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(1400)
+      expect(r.code).toBe(0)
+      expect(started.at(-1)!.first).toContain('Moving along.')
+    } finally {
+      src.moveWait = wait
+      src.chats.lastReply = last
+      src.agents.paneOf = (async () => undefined) as never
+      src.agents.status = (() => 'gone') as never
+    }
+  })
+
   test('a coordinator that does not start leaves the space where it was, with its old session and coordinator', async () => {
     const from = repo()
     const to = repo()

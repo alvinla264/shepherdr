@@ -1489,18 +1489,19 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       // a repository space on another CLI: its last note, asked once while its pane still holds it; its own CLI
       // resumes its session, and a home space waits on no note, as before
       const last = from && from !== h.kind && !c.home ? await this.switchNote(id, words) : undefined
+      // the human may have turned Autopilot on while its note was asked for: then its coordinator is the pilot's to
+      // start, never this regular one's to replace
+      if (this.places.mode(id) === 'autopilot') throw new Error(`${shown} was turned on Autopilot while its note was asked for: nothing was restarted.`)
       // read once its turn has stopped: what it said meanwhile counts. Its own reply is left out of the chat: the note
-      // says it once, redacted and within its cap, never the raw words a second time; the chat's own credential is
-      // stripped too, since a note that missed the bound is no different from anything else it said
+      // says it once, redacted and within its cap, never the raw words a second time
       const first = async () => {
-        await this.agents.stopTurn(id)
+        // a turn that will not stop holds a resume back, never a switch to another CLI: that one goes on regardless
+        if (from === h.kind) await this.agents.stopTurn(id)
+        else await this.agents.stopTurn(id).catch(() => undefined)
         if (!from) return undefined
         return from === h.kind
           ? hidden(resumedLine(words), 'restart')
-          : hidden(
-              restartLine({ from: them, to: words, note: last?.text, chat: redact(recentChat(this.chats.chat(id).messages, them, [last?.raw, last?.text])).text }),
-              'restart',
-            )
+          : hidden(restartLine({ from: them, to: words, note: last?.text, chat: recentChat(this.chats.chat(id).messages, them, [last?.raw, last?.text]) }), 'restart')
       }
       await this.coordinator(id, { as: h, restart: first })
       const card = `restart:${id}:${Date.now()}`
@@ -1530,7 +1531,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   /**
    * What a leaving coordinator writes for whoever takes over: asked once, while its pane still holds it (never a
-   * shell), and given `wait` for its reply, never read after it; a fresh reply that is not the ask itself, never
+   * shell), and given `wait` for its reply, its last interval included; a fresh reply that is not the ask itself, never
    * another reply already in the chat. `dropUnsent`: a request herdr only queued (a menu is open, or the agent is
    * starting) is taken back and counts as nothing at all, so it is neither read as the note nor left to reach the agent
    * that takes over. `note` reads the note out of a reply (`switchNoteIn`: a reply that isn't one is no note, however
@@ -1552,12 +1553,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     try {
       if (o.dropUnsent && (!told || told.waiting)) return undefined
       let wrote: { raw: string; words: string } | undefined
-      for (const end = asked + o.wait; ; ) {
-        const left = end - Date.now()
-        if (left <= 0) break
-        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, left))))
-        // woken past the bound: what came then is not an answer to the ask
-        if (Date.now() >= end) break
+      // the last sleep is the rest of the bound, so a reply in its last moment is still read
+      for (const end = asked + o.wait; Date.now() < end; ) {
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, end - Date.now()))))
         const now = this.chats.lastReply(id)?.trim()
         if (now && now !== before) {
           const words = (o.note ?? ((said: string) => said))(now)

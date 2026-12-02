@@ -50,8 +50,12 @@ describe('what the agent is told', () => {
       'The brief',
     )
     expect(chat).toBe('Human: Use blue\n\nClaude Code: On it')
-    // the note it wrote, and that sentence alone, are left out of the chat it follows
-    expect(recentChat([{ id: '1', who: 'you', text: 'a', at: 1 }, { id: '2', who: 'agent', text: 'b', at: 2 }] as never, 'pi', ['a', 'b'])).toBe('')
+    // its own reply is left out of the chat that follows, a human's words never are, and a credential goes before a cut
+    const said = [{ id: '1', who: 'you', text: 'a', at: 1 }, { id: '2', who: 'agent', text: 'b', at: 2 }] as never
+    expect(recentChat(said, 'pi', ['a', 'b'])).toBe('Human: a')
+    const long = [{ id: '1', who: 'agent', text: `${'x'.repeat(380)} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl tail`, at: 1 }] as never
+    expect(recentChat(long, 'pi', 'earlier')).not.toContain('eyJ')
+    expect(recentChat(long, 'pi', 'earlier')).toContain('[redacted]')
     const task = restartLine({
       from: 'Claude Code',
       to: 'Codex (GPT-6-Sol, high)',
