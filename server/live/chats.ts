@@ -18,6 +18,7 @@ import type { LogEvent } from './readers/types.ts'
 import type { Cut } from './retry.ts'
 import { findModel, modelsOf, nearest } from './models.ts'
 import { sameCommand } from './commands.ts'
+import { dismissedLabel } from '../../shared/alerts.ts'
 import { sessionRuntime } from './runtime.ts'
 import { launchHarness } from './restart.ts'
 import { CLI_NAME } from './settings.ts'
@@ -107,10 +108,10 @@ export interface Posted {
 
 interface ChatLog {
   posted: Posted[]
-  /** the choice you sent for each question, by question id */
+  /** the choice you sent for each question, by question id; -2 is an explicit dismissal, which picks nothing */
   answers: Record<string, number>
   /** the words a question was answered with instead of a pick, by question id; chat: a message in the chat; space: on
-   *  its copy in that space's chat */
+   *  its copy in that space's chat (a dismissal keeps only that place) */
   said?: Record<string, { text?: string; chat?: true; space?: string }>
 }
 
@@ -122,7 +123,7 @@ function withAnswer(q: Question, l: ChatLog, place: (key: string) => Question['e
   // a dismissal from the card's other copy says so, never 'Answered in'
   const at = s?.space
   const found = at ? place(at) : undefined
-  const elsewhere = found && sent === QUESTION_DISMISSED ? { ...found, label: 'Dismissed in' } : found
+  const elsewhere = found && sent === QUESTION_DISMISSED ? { ...found, label: dismissedLabel('task') } : found
   if (sent !== -1) return { ...q, sent, elsewhere }
   // a card of several questions is answered as a whole, not in words: it is not answered in the chat
   const via = q.parts ? undefined : s?.chat || (!s && q.id.startsWith('ask:')) ? 'chat' : undefined
@@ -391,7 +392,7 @@ export class Chats {
     this.saveLog(key)
   }
 
-  /** other: the words typed on the card in place of a pick; space: answered on its copy in that space's chat */
+  /** other: the words typed on the card in place of a pick; space: settled on its copy in that space's chat */
   answer(key: string, qid: string, choice: number, other?: string, space?: string) {
     const l = this.log(key)
     l.answers[qid] = choice

@@ -66,6 +66,10 @@ export function askText(who: string, q: Question): { title: string; body: string
 
 type Card = Message & { question: Question }
 
+/** how a card labels a dismissal: here, in the other copy's chat, or in the CLI's terminal */
+export const dismissedLabel = (where?: 'space' | 'task' | 'terminal') =>
+  where === 'space' ? 'Dismissed here ·' : where === 'terminal' ? 'Dismissed in the terminal ·' : 'Dismissed in'
+
 /** Posted ask cards wait until answered or dismissed, even across chat turns. Plans and the CLI's own prompts
  *  still count only at the end of the chat: a later message may have resolved or replaced those prompts. */
 export function openCards(chat: Chat | undefined): Card[] {

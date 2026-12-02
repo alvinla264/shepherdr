@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import { BODY_MAX, clip, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
+import { BODY_MAX, clip, dismissedLabel, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, sortPlaces } from '../../shared/order.ts'
 import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, QUESTION_DISMISSED, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Overview, type Source, type SourceEvents } from '../source.ts'
@@ -631,9 +631,17 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const questions = qs.map((q): Question => {
       if (q.sent === undefined && !open.has(q.id)) return { ...q, sent: -1, elsewhere: link('No longer waits ·') }
       // the words it was answered with show on the card; the message that said them is in the task's chat
-      return q.sent === undefined ? q : { ...q, via: undefined, elsewhere: link(q.sent === QUESTION_DISMISSED ? 'Dismissed in' : label) }
+      return q.sent === undefined ? q : { ...q, via: undefined, elsewhere: link(q.sent === QUESTION_DISMISSED ? dismissedLabel(where) : label) }
     })
     return { ...ask, questions, answered: settled ? { where, text: ask.answered?.text } : undefined, open: !settled && questions.some((q) => q.sent === undefined) }
+  }
+
+  /** dismissed on a needs-you card in its space's chat: that copy says the dismissal happened here */
+  private dismissedHere(space: string, key: string) {
+    const p = this.chats.log(space).posted.findLast((x) => x.card?.ask?.chat === key)
+    if (!p?.card?.ask) return
+    p.card.ask.answered = { where: 'space' }
+    this.chats.saveLog(space)
   }
 
   /** answered on a needs-you card in its space's chat: the card says so, and the space's coordinator hears the human
@@ -2377,7 +2385,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       // not an expiring screen message: no screen cid, so a held event stays queued until it can go in.
       await this.send(key, line.dismiss(this.user, qid, q.title), [], true)
       q.sent = QUESTION_DISMISSED
-      this.chats.answer(key, qid, QUESTION_DISMISSED, undefined, this.spaceOf(key, a.space))
+      const space = this.spaceOf(key, a.space)
+      this.chats.answer(key, qid, QUESTION_DISMISSED, undefined, space)
+      if (space) this.dismissedHere(space, key)
       this.emit('chat', key)
       this.emit('snapshot')
       return { ok: true }

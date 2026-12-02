@@ -1357,7 +1357,8 @@ export function CardShell({ title, plan, icon, action, source, children }: { tit
 const chosen = new Map<string, number[]>()
 
 /** how a card was answered: a pick (or an Other answer) on it, a message in the chat, or the CLI's own terminal */
-function answeredHow(q: Question) {
+/** how a card settled: a dismissal, a pick or typed answer, a chat message, or the CLI's terminal */
+function settledHow(q: Question) {
   if (q.sent === QUESTION_DISMISSED) return 'Dismissed'
   if (q.via === 'chat') return 'Answered in chat'
   if (q.via === 'terminal') return 'Answered in the terminal'
@@ -1430,14 +1431,14 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
     // a pick replaces the words typed in place of the choices
     if (typed[i]) setTyped(i, '')
   }
-  const send = async (dismiss = false) => {
-    if (sent || sending.current || (!dismiss && !ready)) return
+  const send = async (mode: 'answer' | 'dismiss' = 'answer') => {
+    if (sent || sending.current || (mode === 'answer' && !ready)) return
     sending.current = true
     setBusy(true)
     setErr('')
     let accepted = false
     try {
-      const r = await act(dismiss ? { type: 'dismiss', chat: chat.key, question: q.id, space } : {
+      const r = await act(mode === 'dismiss' ? { type: 'dismiss', chat: chat.key, question: q.id, space } : {
         type: 'answer',
         chat: chat.key,
         question: q.id,
@@ -1524,7 +1525,7 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
       {sent ? (
         <Sent>
           <CheckIcon className={ic} />
-          <span className="shrink-0">{q.elsewhere?.label ?? answeredHow(q)}</span>
+          <span className="shrink-0">{q.elsewhere?.label ?? settledHow(q)}</span>
           {q.elsewhere ? <LinkButton onClick={() => goChat(q.elsewhere!.chat)}>{q.elsewhere.name}</LinkButton> : null}
         </Sent>
       ) : (
@@ -1541,8 +1542,8 @@ function PartsCard({ q, chat, msg, from, space, source }: CardProps) {
           />
           <div className="flex items-center justify-end gap-2">
             {err ? <span role="alert" className="mr-auto text-[0.75rem] text-need phone:text-[0.8125rem]">{err}</span> : null}
-            {q.id.startsWith('ask:') ? <button type="button" disabled={busy} className="min-h-11 text-fg2" onClick={() => send(true)}>Dismiss</button> : null}
-            <Primary soft disabled={busy || !ready} onClick={() => send()}>
+            {q.id.startsWith('ask:') ? <button type="button" disabled={busy} className="min-h-11 text-fg2" onClick={() => send('dismiss')}>Dismiss</button> : null}
+            <Primary soft disabled={busy || !ready} onClick={() => send('answer')}>
               Send
             </Primary>
             {busy ? <span role="status" className="text-[0.8125rem] text-fg2">Sending…</span> : null}
@@ -1669,7 +1670,7 @@ function SingleCard({ q, chat, msg, from, space, source }: CardProps) {
       {sent ? (
         <Sent>
           <CheckIcon className={ic} />
-          <span className="shrink-0">{q.elsewhere?.label ?? answeredHow(q)}</span>
+          <span className="shrink-0">{q.elsewhere?.label ?? settledHow(q)}</span>
           {/* answered on its other copy: a link to that chat */}
           {q.elsewhere ? <LinkButton onClick={() => goChat(q.elsewhere!.chat)}>{q.elsewhere.name}</LinkButton> : null}
           {/* the words it was answered with, on one line (a message in the chat shows as its quote, below) */}

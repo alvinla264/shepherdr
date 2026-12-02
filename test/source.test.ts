@@ -778,7 +778,7 @@ describe("a task's question on its needs-you card in its space's chat", () => {
       expect(delivered).toEqual([{ key, text: `<question-dismissed from="${src.user}" id="${qid}" title="Keep this request?"/>` }])
       expect(src.chats.chat(key).messages.find((m) => m.question?.id === qid)?.question).toMatchObject({ sent: -2, elsewhere: { label: 'Dismissed in', chat: place } })
       const copy = src.chat(place)!.messages.findLast((m) => m.card?.task === t.id)!.card!.ask!
-      expect(copy).toMatchObject({ open: false, questions: [{ id: qid, sent: -2, elsewhere: { label: 'Dismissed in', chat: key } }] })
+      expect(copy).toMatchObject({ answered: { where: 'space' }, open: false, questions: [{ id: qid, sent: -2, elsewhere: { label: 'Dismissed here ·', chat: key } }] })
       expect(await src.act({ type: 'answer', chat: key, question: qid, choice: 0, space: place })).toMatchObject({ ok: false })
       expect(delivered).toHaveLength(1)
     } finally {
