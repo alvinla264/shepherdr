@@ -823,7 +823,7 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
     if (q.id === 'f4') this.setTask('GTM-14', 'work', 'Carrying on')
     if (q.id === 'ask:f5') this.setTask('LV-3', 'work', 'Writing the upload route')
     if (q.id === 'f6') this.setTask('GTM-16', 'work', a.choice === 0 ? 'Building it now' : 'Rewriting the plan')
-    if (q.id === 'f7') this.setTask('LV-4', 'work', 'Building the devices list')
+    if (q.id === 'ask:f7') this.setTask('LV-4', 'work', 'Building the devices list')
     this.emit('snapshot')
     return { ok: true }
   }

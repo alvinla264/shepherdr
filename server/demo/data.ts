@@ -349,7 +349,7 @@ export function chats(): Record<string, Chat> {
         m({
           who: 'agent',
           text: 'CI on main failed once on a flaky test. What should I do?',
-          question: { id: 'f1', title: 'Rerun CI on main?', kind: 'Form', choices: [{ label: 'Rerun it' }, { label: 'Skip the flaky test' }, { label: 'Leave it for now' }], to: 'gtm' },
+          question: { id: 'ask:f1', title: 'Rerun CI on main?', kind: 'Form', choices: [{ label: 'Rerun it' }, { label: 'Skip the flaky test' }, { label: 'Leave it for now' }], to: 'gtm' },
         }),
       ]),
       c(HP, 'Claude Code', [
@@ -518,7 +518,7 @@ export function chats(): Record<string, Chat> {
           who: 'agent',
           text: 'The data is wired up. One choice before I build the screen.',
           question: {
-            id: 'f7',
+            id: 'ask:f7',
             ordinary: true,
             title: 'How should the devices show?',
             kind: 'Form',
@@ -536,13 +536,13 @@ export function chats(): Record<string, Chat> {
 
 /** Replies the demo agents give once a question is answered. */
 export const REPLIES: Record<string, string> = {
-  f1: 'On it. Rerunning CI on main now.',
+  'ask:f1': 'On it. Rerunning CI on main now.',
   'ask:f2': 'Merged into main.',
   'ask:f3': 'Going with that. Building it now.',
   f4: 'Thanks, carrying on.',
   'ask:f5': 'Going with that.',
   f6: 'Thanks. Building it now.',
-  f7: 'Going with that. Building it now.',
+  'ask:f7': 'Going with that. Building it now.',
 }
 
 /** each demo machine's defaults: a few set (high effort on vm-str, gtm's tasks on Codex, mac's max 3 tasks); the main
@@ -586,7 +586,7 @@ export function settings(stores = settingStores(), checklists: Record<string, st
     ]) } : section)
 }
 
-export const ASKS: Record<string, string> = { [GTM]: 'f1' }
+export const ASKS: Record<string, string> = { [GTM]: 'ask:f1' }
 
 /** the secrets the demo keeps: names and when, with values no one sees */
 export function secrets() {

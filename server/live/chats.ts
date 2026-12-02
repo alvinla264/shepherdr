@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { apart, cardMessage, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
+import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
@@ -119,7 +119,10 @@ interface ChatLog {
 function withAnswer(q: Question, l: ChatLog, place: (key: string) => Question['elsewhere']): Question {
   const sent = q.sent ?? l.answers[q.id]
   const s = l.said?.[q.id]
-  const elsewhere = s?.space ? place(s.space) : undefined
+  // a dismissal from the card's other copy says so, never 'Answered in'
+  const at = s?.space
+  const found = at ? place(at) : undefined
+  const elsewhere = found && sent === QUESTION_DISMISSED ? { ...found, label: 'Dismissed in' } : found
   if (sent !== -1) return { ...q, sent, elsewhere }
   // a card of several questions is answered as a whole, not in words: it is not answered in the chat
   const via = q.parts ? undefined : s?.chat || (!s && q.id.startsWith('ask:')) ? 'chat' : undefined

@@ -2472,7 +2472,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       const q = posted.question
       if (this.dismissals.has(`${key}:${qid}`)) return { ok: false, error: 'This card is being dismissed.' }
       // answered already (in the app, by typing, or an old alert's button): never a second answer
-      if (q.sent !== undefined || this.chats.log(key).answers[qid] !== undefined) return { ok: false, error: 'This card is answered already.' }
+      const prior = q.sent ?? this.chats.log(key).answers[qid]
+      if (prior !== undefined) return { ok: false, error: prior === QUESTION_DISMISSED ? 'This card is dismissed already.' : 'This card is answered already.' }
       // a card asking several questions: each answered on it, all sent at once, each on its own answer line
       if (q.parts) {
         const answered = this.answerParts(q, a)
