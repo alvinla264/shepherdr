@@ -1560,6 +1560,7 @@ describe('news for coordinators', () => {
       expect(overview('Machine studio', { place: 'p:studio:~', line: 'Machine studio: memory is 92% used', kind: 'health', about: { kind: 'memory', what: 'over' } })).toEqual([home])
       // on: it hears the answer once, through its mailbox, with no copy beside it from the overview
       src.settings.set('home.forwardedNews', 'on')
+      said.length = 0
       src.engine.emit('news', project, 'QN-4 is ready to merge', 'ready', { task: 'QN-4', event: 'ready' })
       await until(() => atHome().some((n) => n.text.includes('You requested this task')))
       await Bun.sleep(150)
