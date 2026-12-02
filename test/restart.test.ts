@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { asRecorded, fitHarness, harnessProblem, harnessWords, launchHarness, recentChat, restartHint, restartInfo, sameHarness } from '../server/live/restart.ts'
 import { setModels, TABLE } from '../server/live/models.ts'
-import { finalNoteAsk, restartLine, resumedLine } from '../server/live/prompts.ts'
+import { finalNoteAsk, restartLine, resumedLine, switchNoteAsk, switchNoteIn } from '../server/live/prompts.ts'
 
 describe('the restart hint', () => {
   test('says the first that differs: the CLI, the model, the effort', () => {
@@ -50,6 +50,12 @@ describe('what the agent is told', () => {
       'The brief',
     )
     expect(chat).toBe('Human: Use blue\n\nClaude Code: On it')
+    // what the skip names is left out of the chat that follows, and a credential is stripped before a message is cut
+    const said = [{ id: '1', who: 'you', text: 'a', at: 1 }, { id: '2', who: 'agent', text: 'b', at: 2 }] as never
+    expect(recentChat(said, 'pi', 'b')).toBe('Human: a')
+    const long = [{ id: '1', who: 'agent', text: `${'x'.repeat(380)} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl tail`, at: 1 }] as never
+    expect(recentChat(long, 'pi', 'earlier')).not.toContain('eyJ')
+    expect(recentChat(long, 'pi', 'earlier')).toContain('[redacted]')
     const task = restartLine({
       from: 'Claude Code',
       to: 'Codex (GPT-6-Sol, high)',
@@ -82,6 +88,42 @@ describe('what the agent is told', () => {
 
   test('its own CLI resumes: carry on, or say nothing', () => {
     expect(resumedLine('Claude Code (Opus 5.5, high)')).toContain('<no-reply>restarted</no-reply>')
+  })
+
+  test('a coordinator taking over on another CLI gets the last note it wrote, once, within its cap', () => {
+    const ask = switchNoteAsk('Codex', '3F7A')
+    expect(ask).toContain('switching this chat to Codex')
+    expect(ask).toContain('about to be replaced')
+    expect(ask).toContain('starting with HANDOFF-3F7A:')
+    expect(ask).toContain('Reply with the note alone')
+    const text = restartLine({ from: 'pi', to: 'Codex', note: 'Done: one. In flight: two. Next: three.', chat: 'Human: switch it' })
+    expect(text).toContain('The coordinator that ran it before you wrote:\n\nDone: one. In flight: two. Next: three.')
+    expect(text).toContain('The chat so far, latest last:\n\nHuman: switch it')
+    // a note is never a credential
+    expect(restartLine({ from: 'pi', to: 'Codex', note: 'key sk-abcdefghijklmnopqrstuvwxyz' })).toContain('[redacted]')
+    const cut = restartLine({ from: 'pi', to: 'Codex', note: 'n'.repeat(5000) })
+    expect(cut).toContain('… (cut)')
+    expect(cut.length).toBeLessThan(1200)
+  })
+
+  test('only a reply marked with this request’s own code is taken for a note, however fresh the other words are', () => {
+    expect(switchNoteIn('HANDOFF-3F7A: done: one. Next: two.', '3F7A')).toBe('done: one. Next: two.')
+    // a preamble before it is dropped, and markdown around the word is let through
+    expect(switchNoteIn('Here is the note.\n**HANDOFF-3F7A:** done: one.\nNext: two.', '3F7A')).toBe('done: one.\nNext: two.')
+    expect(switchNoteIn('## handoff-3f7a - done: one', '3F7A')).toBe('done: one')
+    // its turn was on something else: no note at all, a mark without this code, or a word that only starts like one
+    expect(switchNoteIn('I finished the queue task; the retry test is next.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('## Handoff\n\nWhere the docs are now.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('HANDOFF-9C2D: done: one.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('Handoffs are covered in the docs.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('HANDOFF-3F7A:', '3F7A')).toBeUndefined()
+  })
+
+  test("a task's package carries no coordinator note: a note and a chat are the coordinator's alone", () => {
+    const task = restartLine({ from: 'pi', to: 'Codex', note: 'NOTE-WORDS', chat: 'CHAT-WORDS', handoff: { brief: 'B' } })
+    expect(task).not.toContain('NOTE-WORDS')
+    expect(task).not.toContain('CHAT-WORDS')
+    expect(task).not.toContain('The coordinator that ran it before you wrote:')
   })
 })
 

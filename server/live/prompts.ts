@@ -6,7 +6,7 @@ import { type Mode } from '../../shared/types.ts'
 import { ROOT } from '../root.ts'
 import { has } from '../plugins.ts'
 import { BOX, helperDir } from './box.ts'
-import { cap, handoffText, redact, type Handoff } from './handoff.ts'
+import { cap, HANDOFF_CAPS, handoffText, redact, type Handoff } from './handoff.ts'
 
 /** where an agent finds Shepherdr's files: its checkout here; on another machine the helper's copy (install.ts) */
 const OWN = BOX ? helperDir(BOX.home) : ROOT
@@ -159,12 +159,13 @@ export function handOverLine(o: { from: string; why: string; handoff: Handoff })
 }
 
 /** what an agent started again on another CLI is told: who ran its role until now, and the package it left; a task's
- *  brief, words and facts, a coordinator's chat (none of a task there) */
-export function restartLine(o: { from: string; to: string; chat?: string; handoff?: Handoff }) {
+ *  brief, words and facts, a coordinator's chat and the last note it wrote (none of a task there) */
+export function restartLine(o: { from: string; to: string; chat?: string; note?: string; handoff?: Handoff }) {
   const task = !!o.handoff
   return [
     `Restarted: the human restarted this ${task ? 'task' : 'chat'} on ${o.to}. ${o.from} ran it until now; you carry on from here, in the same ${task ? 'worktree and branch' : 'folder'}. Look at what is there and go on from it, don't start over.`,
     task ? handoffText(o.handoff!) : '',
+    !task && o.note?.trim() ? `The coordinator that ran it before you wrote:\n\n${cap(redact(o.note.trim()).text, HANDOFF_CAPS.final)}` : '',
     !task && o.chat ? `The chat so far, latest last:\n\n${o.chat}` : '',
     `If you were in the middle of something, carry on; else reply in one short line that you are here and end your turn.`,
   ]
@@ -175,6 +176,26 @@ export function restartLine(o: { from: string; to: string; chat?: string; handof
 /** asked of an agent that is still there, before another CLI takes its task over: a note for whoever comes next */
 export function finalNoteAsk(to: string) {
   return `The human is switching this task to ${to}, so you are about to be replaced. Write your handoff note for whoever takes over now: what is done, what is next, the traps and the files you touched, in a few lines (shepherdr handoff "…"). Then end your turn.`
+}
+
+/** asked of a space's coordinator once before another CLI takes its chat over: a note for the one that starts there,
+ *  marked with this request's own code so nothing else its turn says can pass for one */
+export function switchNoteAsk(to: string, code: string) {
+  return `The human is switching this chat to ${to}, so this coordinator is about to be replaced. Write your handoff note for whoever takes over now: what is done, what is in flight, what is next and the blockers, in a few lines, starting with HANDOFF-${code}:. Reply with the note alone, then end your turn.`
+}
+
+/**
+ * The note in a reply: what follows this request's mark (`HANDOFF-3F7A:`, on a line of its own, as passable as a CLI's
+ * markdown makes it), to the end of the reply; nothing when the reply isn't one. The code is what tells a note from
+ * whatever else its chat says at the switch: an agent mid-turn on something else, or a reply already on its way, never
+ * carries it.
+ */
+export function switchNoteIn(reply: string, code: string): string | undefined {
+  const mark = new RegExp(`^[\\s*_\`#>\\-]*handoff[-_\\s:]*${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[\\s*_\`]*[:\\-–—]?[\\s*_\`]*`, 'im')
+  const at = mark.exec(reply)
+  if (!at) return undefined
+  const note = reply.slice(at.index + at[0].length).trim()
+  return note || undefined
 }
 
 /** asked of a space's coordinator before its folder moves: a note for the one that starts there */

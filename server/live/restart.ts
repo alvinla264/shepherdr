@@ -4,6 +4,7 @@
 // what its agent runs on (restartHint) come from here.
 import type { Message, RestartCli, RestartHint, RestartInfo } from '../../shared/types.ts'
 import { effortFor, effortsOf, findModel, modelArg, modelsOf } from './models.ts'
+import { redact } from './handoff.ts'
 import { chatProblem } from './readers/index.ts'
 import { CLI_NAME } from './settings.ts'
 import type { Harness } from './engine/engine.ts'
@@ -100,13 +101,21 @@ export function restartInfo(o: { role: 'task' | 'coordinator'; space?: string; o
   return { role: o.role, space: o.space, onKnown: o.onKnown, on, onWords: asLaunched(on), want: fitHarness(o.want), clis, working: o.working }
 }
 
-/** a chat's last words, latest last, for an agent taking over: yours and its agent's (as `them`), each cut short;
- *  cards and the brief (`skip`) left out */
-export function recentChat(messages: Message[], them: string, skip?: string) {
+/**
+ * A chat's last words, latest last, for an agent taking over: yours and its agent's (as `them`), each cut short;
+ * cards and what `skip` names (the brief, a note already said on its own, one message or several) left out. An obvious
+ * credential is stripped before a message is cut, so a cut can never leave half of one behind or pass one on.
+ */
+export function recentChat(messages: Message[], them: string, skip?: string | (string | undefined)[]) {
+  const skips = (typeof skip === 'string' ? [skip] : (skip ?? [])).filter((s): s is string => !!s).map((s) => redact(s).text.trim())
+  const words = (m: Message) => redact(m.text!).text.trim()
   return messages
-    .filter((m) => m.text && !m.card && m.text.trim() !== skip)
+    .filter((m) => m.text && !m.card && !skips.includes(words(m)))
     .slice(-12)
-    .map((m) => `${m.who === 'you' ? 'Human' : them}: ${m.text!.length > 400 ? `${m.text!.slice(0, 400)}…` : m.text}`)
+    .map((m) => {
+      const text = words(m)
+      return `${m.who === 'you' ? 'Human' : them}: ${text.length > 400 ? `${text.slice(0, 400)}…` : text}`
+    })
     .join('\n\n')
 }
 
