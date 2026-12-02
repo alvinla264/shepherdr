@@ -569,7 +569,9 @@ export class Machines extends Emitter<Events> {
   }
 
   private async forward(l: Link, a: Action) {
-    const r = await fetch(`${l.rec.url}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a), signal: AbortSignal.timeout(20_000) })
+    // a restart asks the outgoing coordinator for a last note first (30 seconds at most) before it launches: its answer
+    // is waited for that long, never cut at the patience of a plain action and then reported as failed while it lands
+    const r = await fetch(`${l.rec.url}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a), signal: AbortSignal.timeout(a.type === 'restart' ? 60_000 : 20_000) })
     return r.json()
   }
 

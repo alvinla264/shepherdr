@@ -289,9 +289,8 @@ describe('a coordinator switched to another CLI', () => {
 
   test('hands on nothing of a note whose turn is still running at the bound, and no credential from its chat', async () => {
     const { key } = await space('switchmidturn')
-    // the marked reply lands in its log after the bound: it is no note, and what reaches the replacement from the chat
-    // says no credential
-    // the credential straddles the 400 character preview: cutting before it is stripped would leave half of it behind
+    // it is read in while it is still writing and stays at work to the bound: no note, and the chat that does go carries
+    // no credential — a JWT straddling the 400-character cut needs redaction before the cut
     const late = `HANDOFF-CODE: half a note, still writing\n${'x'.repeat(340)} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl and more`
     const w = world({ working: true, note: late, earlier: 'Earlier words in the chat', messages: (code) => [said('Switch it to Codex'), said(late.replaceAll('CODE', code), 'agent', 2)] })
     const wait = src.switchWait
@@ -395,13 +394,31 @@ describe('a coordinator switched to another CLI', () => {
     }) as never
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
-      expect(r).toMatchObject({ ok: false, error: expect.stringContaining('turned on Autopilot while its note was asked for') })
+      expect(r).toMatchObject({ ok: false, error: expect.stringContaining('while its note was asked for') })
       // the pilot's coordinator is left alone: nothing of this regular switch started
       expect(w.starts).toHaveLength(0)
       expect(w.ensured).toEqual([])
       expect(w.finished).toEqual([])
     } finally {
       src.places.setMode(key, 'regular')
+      restore()
+    }
+  })
+
+  test('restarts nothing while an Autopilot transition holds its coordinator', async () => {
+    const { key } = await space('switchtransition')
+    const w = world({ note: 'HANDOFF-CODE: done: one.', messages: [said('Switch it to Codex')] })
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    const busy = src.pilots.transition(key, () => held)
+    try {
+      const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
+      expect(r).toMatchObject({ ok: false, error: expect.stringContaining('changing to or from Autopilot') })
+      expect(w.asked).toHaveLength(0)
+      expect(w.starts).toHaveLength(0)
+    } finally {
+      release()
+      await busy
       restore()
     }
   })

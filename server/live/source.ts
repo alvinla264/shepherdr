@@ -1480,6 +1480,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const from = this.agents.record(id)?.kind
     const them = CLI_NAME[from ?? ''] ?? from ?? 'Its agent'
     const shown = this.places.nameOf(id) ?? id
+    // a note asked of a coordinator an Autopilot transition is taking over would be no note at all
+    if (this.pilots.busy(id)) throw new Error(`${shown} is changing to or from Autopilot: restart it once that is done.`)
     // from the note to the launch: one coordinator, so a restart retried while the note is asked for is refused
     const handing = this.handingOver.get(id)
     if (handing === 'move') throw new Error(`${shown} is moving to another folder: its messages wait until its new coordinator starts.`)
@@ -1489,9 +1491,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       // a repository space on another CLI: its last note, asked once while its pane still holds it; its own CLI
       // resumes its session, and a home space waits on no note, as before
       const last = from && from !== h.kind && !c.home ? await this.switchNote(id, words) : undefined
-      // the human may have turned Autopilot on while its note was asked for: then its coordinator is the pilot's to
-      // start, never this regular one's to replace
-      if (this.places.mode(id) === 'autopilot') throw new Error(`${shown} was turned on Autopilot while its note was asked for: nothing was restarted.`)
+      // the human may have turned Autopilot on, or a transition to it started, while its note was asked for: then its
+      // coordinator is the pilot's to start, never this regular one's to replace
+      if (this.places.mode(id) === 'autopilot' || this.pilots.busy(id))
+        throw new Error(`${shown} was turned on Autopilot, or is changing to it, while its note was asked for: nothing was restarted.`)
       // read once its turn has stopped: what it said meanwhile counts. Its own reply is left out of the chat: the note
       // says it once, redacted and within its cap, never the raw words a second time
       const first = async () => {

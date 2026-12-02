@@ -103,14 +103,14 @@ export function restartInfo(o: { role: 'task' | 'coordinator'; space?: string; o
 
 /**
  * A chat's last words, latest last, for an agent taking over: yours and its agent's (as `them`), each cut short;
- * cards and the brief (`skip`, one message or several) left out. An obvious credential is stripped before a message is
- * cut, so a cut can never leave half of one behind; only its agent's own messages are skipped, never the human's words.
+ * cards and what `skip` names (the brief, a note already said on its own, one message or several) left out. An obvious
+ * credential is stripped before a message is cut, so a cut can never leave half of one behind or pass one on.
  */
 export function recentChat(messages: Message[], them: string, skip?: string | (string | undefined)[]) {
   const skips = (typeof skip === 'string' ? [skip] : (skip ?? [])).filter((s): s is string => !!s).map((s) => redact(s).text.trim())
   const words = (m: Message) => redact(m.text!).text.trim()
   return messages
-    .filter((m) => m.text && !m.card && !(m.who !== 'you' && skips.includes(words(m))))
+    .filter((m) => m.text && !m.card && !skips.includes(words(m)))
     .slice(-12)
     .map((m) => {
       const text = words(m)
