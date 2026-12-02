@@ -332,9 +332,12 @@ const SAID_MS = 250
 /** wraps text Shepherdr sends that is not for the chat (instructions, news), in a tag of what it is when it is one
  *  of its lines: <shepherdr><news task="SHE-9" event="merged">…</news></shepherdr>; readers' text is stripped of it */
 export const hidden = (s: string, kind?: string, attrs: Record<string, string> = {}) => tag('shepherdr', {}, kind ? tag(kind, attrs, s) : s)
-/** a line Shepherdr queued for a coordinator itself (news), not one a screen sent: it has no screen to be given back
- *  to, so it is never failed or given back, and its own news ids say which it is (see source.ts) */
+/** a news line Shepherdr carries itself (source.ts): an answer to a task a coordinator asked for, or news it forwards
+ *  from another space. Not one a screen sent, so there is no screen to give it back to */
 export const queuedNews = (cid?: string) => !!cid && (cid.startsWith('requested-news:') || cid.startsWith('forwarded-news:'))
+/** news forwarded from another space: it waits for its coordinator quietly, as the news it is, though it keeps an id
+ *  so that it can be taken back while no news is forwarded (see source.ts) */
+export const forwardedNews = (cid?: string) => !!cid && cid.startsWith('forwarded-news:')
 export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
 
 /**
@@ -1305,7 +1308,7 @@ export class Agents extends Emitter<Events> {
     if (cid) this.failures = this.failures.filter((f) => f.cid !== cid)
     const item: OutItem = { generation, id: randomUUID(), key, text, reaction, at: Date.now(), ...(cid ? { cid } : {}), ...(idle ? { idle } : {}), ...(command ? { command } : {}) }
     if (item.launchId && item.launchId !== this.records[key]?.launchId || this.acceptInput && !this.acceptInput(item)) return { waiting: false, item }
-    if (this.status(key) === 'gone' && ensure && cid && !this.deliveryPaused.has(key)) {
+    if (this.status(key) === 'gone' && ensure && cid && !forwardedNews(cid) && !this.deliveryPaused.has(key)) {
       try {
         await ensure()
       } catch (e) {
@@ -1333,7 +1336,7 @@ export class Agents extends Emitter<Events> {
         // after holdFor (see stuck)
         if (e instanceof PaneMissing) item.awaitsAgent = true
         else if (hold === 'start' && !this.unready.has(key)) this.unready.set(key, Date.now())
-        if (cid && !hold) throw new Error(`The agent didn't take it: ${(e as Error).message}`)
+        if (cid && !forwardedNews(cid) && !hold) throw new Error(`The agent didn't take it: ${(e as Error).message}`)
         /* falls through: it waits */
       }
     }

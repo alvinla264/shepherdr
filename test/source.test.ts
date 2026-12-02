@@ -1086,6 +1086,29 @@ describe('what you send shows at once', () => {
       src.settings.set('home.forwardedNews', null)
     }
   })
+  test('news forwarded to a home space waits quietly for a coordinator that cannot start, as it did before it had an id', async () => {
+    const agents = src.agents
+    src.settings.set('home.forwardedNews', 'on')
+    try {
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      const cid = `forwarded-news:${Date.now()}`
+      // its agent can't start: what a screen sent hears so, while the news waits for the agent that comes next
+      const sent = await as('gone', () =>
+        agents.send(chat, hidden('shop: SHE-1 is ready to merge', 'news', { task: 'SHE-1', event: 'ready' }), {
+          cid,
+          ensure: async () => {
+            throw new Error('its CLI did not start')
+          },
+        }),
+      )
+      expect(sent).toMatchObject({ waiting: true })
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      agents.save()
+    } finally {
+      src.settings.set('home.forwardedNews', null)
+    }
+  })
   test('sent again while the first is still on its way, it goes in once', async () => {
     const agents = src.agents
     agents.outbox = agents.outbox.filter((o) => o.key !== chat)
