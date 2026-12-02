@@ -1515,6 +1515,15 @@ export class Agents extends Emitter<Events> {
     return true
   }
 
+  /** words wanted no more whichever they are (see drop), never one being typed into its pane right now: nothing that did
+   *  go in is claimed not to have */
+  dropWhere(want: (o: OutItem) => boolean) {
+    const gone = this.outbox.filter((o) => !this.putting.has(o.id) && want(o))
+    if (!gone.length) return
+    this.outbox = this.outbox.filter((o) => !gone.includes(o))
+    this.save()
+  }
+
   /** what went in with a screen's id in the last ten minutes, oldest first; at is when it went in */
   sentLately(key: string) {
     const now = Date.now()

@@ -258,8 +258,8 @@ export const CATALOG: Section[] = [
     rows: [{ label: 'Close idle browser after', key: 'browser.idleClose', value: '10 min', num: { min: 1, max: 1440, unit: 'min', off: true } }],
   },
   {
-    // whether a home space hears news forwarded from other spaces (source.ts news and overview): off, it keeps its
-    // own news, answers to tasks it asked for, and its machine's health. One value for every home space, every machine.
+    // whether a home space hears news forwarded from other spaces (source.ts news, overview and the requested-news
+    // mailbox): off, it keeps its own news and its machine's health. One value for every home space, every machine.
     name: 'Home',
     levels: ['all'],
     about: "Whether a Home space's coordinator hears news forwarded from other spaces, on its machine and on every other. Off by default: it still hears its own space's news and its machine's health.",
@@ -501,7 +501,8 @@ export class Settings {
     return `Private instructions for ${role} (from ${scope}):\n${p.value.trim() || '(none)'}`
   }
 
-  /** whether a home space hears news forwarded from other spaces; its own news and its machine's health always reach it */
+  /** whether a home space hears news forwarded from other spaces, an answer to a task it asked for included; its own
+   *  news and its machine's health always reach it */
   forwardedNews(): boolean {
     return this.get('home.forwardedNews') !== 'off'
   }

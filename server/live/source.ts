@@ -1653,7 +1653,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    *  sees as a card in the space's chat gets its coordinator's short reply after it, so a card never ends the chat. The
    *  space's own coordinator hears it, and its machine's home space's while that one is on Autopilot. The main
    *  machine's home space keeps every machine's overview and picks what buzzes: it hears each space's news in one line
-   *  (overview()), another machine's over its worker's link */
+   *  (overview()), another machine's over its worker's link. A home space hears another space's news, an answer to a
+   *  task it asked for included, only while the human forwards news to it (Settings → Home: see suppressed()) */
   private news(project: string, text: string, kind: 'added' | 'ready' | 'need' | 'done' | 'red' | 'stalled', about?: { task: string; event: string; requester?: string }, card?: Omit<UpdateCard, 'id'>) {
     const projName = this.places.nameOf(project) ?? project
     if (card) {
@@ -1667,12 +1668,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const home = placeId.home()
     const main = this.roleOf(home) === 'main'
     // the coordinator that asked for this task (another machine's arrives in about): a home space's news for it is a
-    // direct answer to its own request, so it goes through requested news once and never through the ambient route
+    // direct answer to its own request, and forwarded news all the same, so it goes once to that home's mailbox and
+    // never through the ambient route, and only while news is forwarded to it
     const requester = about?.task ? this.engine.task(about.task)?.requester ?? about?.requester : about?.requester
-    const askedByHome = !!requester && requester.endsWith(`:${HOME_KEY}`) && requester !== project
-    // a home space hears a space's own news; another space's only when the setting lets it be forwarded there
-    const heard = project === home || this.settings.forwardedNews() ? [project, home] : [project]
-    for (const id of project === home ? [home] : heard) {
+    const askedByHome = !!requester && this.isHome(requester) && requester !== project
+    for (const id of project === home ? [home] : [project, home]) {
+      // a space always hears its own news; a home space another space's only while news is forwarded to it
+      if (this.suppressed(id, project)) continue
+      // a home space that asked hears it through its mailbox instead, once
       if (askedByHome && id === requester) continue
       const mode = this.places.mode(id)
       if (mode === 'regular' && kind === 'added') continue
@@ -1701,7 +1704,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // Owner and home already heard above. The main home already receives the overview over the worker link, except for
     // a task it asked for, which the mailbox carries once instead.
     const mainHome = requester && !BOX ? placeId.home() : undefined
-    if (requester && requester !== project && (askedByHome || requester !== mainHome)) {
+    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !this.suppressed(requester, project)) {
       this.requestedNews.post({ to: requester, from: project, text, task: about!.task, event: about!.event })
       void this.drainRequestedNews()
     }
@@ -1717,12 +1720,16 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (this.drainingNews) return
     this.drainingNews = true
     try {
+      // what a home space was sent while news was forwarded to it, and it is not now, is not kept for when it is again
+      this.dropSuppressedNews()
       await this.requestedNews.drain(
         (chat) => chat.startsWith(`p:${HOST}:`),
         async (n) => {
           // Removed spaces and invented identities must not start a coordinator or receive task details.
           if (!this.places.find(n.to) || !this.agents.record(n.to) || this.agents.record(n.to)?.finished) return
-          // A home space that asked hears it here, on any machine: the overview skips these, so this is its one copy.
+          // A home space that asked hears it here, on any machine, while news is forwarded to it: the overview skips
+          // these, so this is its one copy. Off, the drain takes its copy with it, rather than keeping it for later.
+          if (this.suppressed(n.to, n.from)) return
           const kind = ({ added: 'added', ready: 'ready', 'needs-you': 'need', merged: 'done', closed: 'done', stalled: 'stalled' } as const)[n.event as 'ready'] ?? 'need'
           if (!this.wakes(n.to, this.happened(kind, n.from, n.text, n.task), `${n.from}: ${n.text}`)) return
           const words = `${n.from}: ${n.text}. You requested this task. Its owning coordinator still handles it. Act only within the human's request; otherwise reply with only <no-reply>reason</no-reply>.`
@@ -1731,6 +1738,25 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       )
     } catch { /* keep it on disk until herdr/the coordinator can receive it */ }
     finally { this.drainingNews = false }
+  }
+
+  /** a space at the root of its machine: its coordinator keeps an eye on the machine, and hears other spaces' news only
+   *  while the human forwards news to it (Settings → Home → Forwarded news) */
+  private isHome(id: string) {
+    return id.endsWith(`:${HOME_KEY}`)
+  }
+
+  /** is this news kept from `id`: another space's news, for a home space, while forwarding is off. A space's own news,
+   *  any other space's news, a normal space's answer to a task it asked for, and machine health are never kept */
+  private suppressed(id: string, from: string) {
+    return id !== from && this.isHome(id) && !this.settings.forwardedNews()
+  }
+
+  /** a home space's requested-news line already waiting to be typed is the same forwarded news: while forwarding is off
+   *  it is taken out of the outbox, not said the moment the human turns it on (the mailbox's copy goes in drain) */
+  private dropSuppressedNews() {
+    if (this.settings.forwardedNews()) return
+    this.agents.dropWhere((o) => !!o.cid?.startsWith('requested-news:') && this.isHome(o.key))
   }
 
   /** news for the main machine's home space from another space, on any machine: its first line only, since that
