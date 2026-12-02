@@ -61,6 +61,35 @@ describe('Pi startup and browsing', () => {
     await settled(chats, 'a')
   }, 30_000)
 
+  test('a reaction newer than its target joins the older page that has it', async () => {
+    const file = join(home, 'reacted.jsonl')
+    const base = 1_700_000_000_000
+    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`r${i}`, `Message ${i}`, i * 60_000)).join('') + JSON.stringify({ type: 'message', id: 'reaction', timestamp: new Date(base + 1300 * 60_000).toISOString(), message: { role: 'user', content: [{ type: 'text', text: '<reaction from="Elias" emoji="👍" to="Message 300"/>' }] } }) + '\n')
+    const chats = chatsFor({ reacted: [file] })
+    const c = await settled(chats, 'reacted')
+    expect(c.messages.find((m) => m.text === 'Message 300')).toBeUndefined()
+    const page = await chats.older('reacted', c.history!.before!)
+    const target = page.messages.find((m) => m.text === 'Message 300')
+    expect(target?.reactions).toEqual([{ emoji: '👍', by: 'me' }])
+  })
+
+  test('an older page keeps a card posted before its messages among them, by its time', async () => {
+    const file = join(home, 'cards.jsonl')
+    const base = 1_700_000_000_000
+    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`c${i}`, `Entry ${i}`, i * 60_000)).join(''))
+    const chats = chatsFor({ cards: [file] })
+    const c = await settled(chats, 'cards')
+    chats.post('cards', { id: 'card:old', at: base + 300 * 60_000 + 30_000, card: { id: 'card:old', task: 'SHEP-1', text: 'is merged' } })
+    expect(chats.chat('cards').messages.some((m) => m.id === 'card:old')).toBe(true)
+    const page = await chats.older('cards', c.history!.before!)
+    const texts = page.messages.map((m) => m.text ?? '')
+    expect(texts).toContain('SHEP-1 is merged')
+    expect(texts.indexOf('Entry 300')).toBeLessThan(texts.indexOf('SHEP-1 is merged'))
+    expect(texts.indexOf('SHEP-1 is merged')).toBeLessThan(texts.indexOf('Entry 301'))
+    expect(page.transcript).toContain(page.messages.find((m) => m.text === 'Entry 300')!.id)
+    expect(page.transcript).not.toContain('card:old')
+  })
+
   test('an unavailable newest session does not hide verified older sessions', async () => {
     const older = join(home, 'readable.jsonl'), missing = join(home, 'missing.jsonl')
     writeFileSync(older, line('readable', 'Still readable'))

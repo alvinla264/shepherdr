@@ -601,6 +601,8 @@ export interface ChatHistory {
 export interface ChatHistoryPage {
   generation: string
   messages: Message[]
+  /** the ids of its messages that came from the transcript: an overlap with the recent window keeps the recent copy */
+  transcript?: string[]
   before?: string
   reset?: boolean
   error?: string

@@ -1,13 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Chat, ChatHistoryPage, Message } from '@shared/types.ts'
 
-type Pages = { generation: string; messages: Message[]; before?: string; loaded: boolean }
+type Pages = { generation: string; messages: Message[]; transcripts: Set<string>; before?: string; loaded: boolean }
+
+/** From the older pages and the recent window, one list in order: a transcript message that both have keeps the
+ *  recent copy (it can grow), and a post keeps the page copy (its place among older messages). */
+function merge(pages: Pages | undefined, recent: Message[]): Message[] {
+  const transcripts = pages?.transcripts ?? new Set<string>()
+  const page = pages?.messages ?? []
+  const recentIds = new Set(recent.map((m) => m.id))
+  const pagePosts = new Set(page.filter((m) => !transcripts.has(m.id)).map((m) => m.id))
+  return [...page.filter((m) => !(transcripts.has(m.id) && recentIds.has(m.id))), ...recent.filter((m) => !pagePosts.has(m.id))]
+}
 
 /** Older pages belong to this open view, not the server's recent-event window or a persisted store. */
 export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
   const history = chat.history
   const generation = history?.generation ?? ''
-  const [pages, setPages] = useState<Pages>({ generation, messages: [], loaded: false })
+  const [pages, setPages] = useState<Pages>({ generation, messages: [], transcripts: new Set(), loaded: false })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [stale, setStale] = useState<string>()
@@ -25,7 +35,7 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
     setLoading(false)
     setError('')
     setStale(undefined)
-    setPages({ generation, messages: [], loaded: false })
+    setPages({ generation, messages: [], transcripts: new Set(), loaded: false })
     return () => { active.current?.abort(); active.current = null }
   }, [chat.key, generation])
 
@@ -42,15 +52,19 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
       if (latest.current !== generation || controller.signal.aborted) return
       if (page.error) throw new Error(page.error)
       if (page.reset || page.generation !== generation) {
-        setPages({ generation, messages: [], loaded: false })
+        setPages({ generation, messages: [], transcripts: new Set(), loaded: false })
         setStale(generation)
         return
       }
       setPages((old) => {
-        // Pages arrive newest-to-oldest. Preserve transcript order even when timestamps are equal or missing.
-        const messages = new Map(page.messages.map((m) => [m.id, m]))
-        for (const m of old.generation === generation ? old.messages : []) messages.set(m.id, m)
-        return { generation, messages: [...messages.values()], before: page.before, loaded: true }
+        // Pages arrive newest-to-oldest. An older page owns the posts in its span; the transcript keeps the recent
+        // window's copy when they overlap, so order survives the window growing.
+        const prev = old.generation === generation ? old : undefined
+        const transcripts = new Set([...(prev?.transcripts ?? []), ...(page.transcript ?? [])])
+        const own = new Set(page.messages.map((m) => m.id))
+        const posts = new Set(page.messages.filter((m) => !transcripts.has(m.id)).map((m) => m.id))
+        const kept = (prev?.messages ?? []).filter((m) => !own.has(m.id) && !posts.has(m.id))
+        return { generation, messages: [...page.messages, ...kept], transcripts, before: page.before, loaded: true }
       })
     } catch (e) {
       if (!controller.signal.aborted && latest.current === generation) setError(e instanceof Error ? e.message : 'Could not load older history. Try again.')
@@ -74,9 +88,7 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
   }, [chat.key, !!history])
 
   if (!history) return { chat, controls: null }
-  // The recent window can expand while a page is in flight. Its authoritative order wins for every overlap.
-  const recentIds = new Set(chat.messages.map((m) => m.id))
-  const messages = [...(current?.messages ?? []).filter((m) => !recentIds.has(m.id)), ...chat.messages]
+  const messages = merge(current, chat.messages)
   const changed = stale === generation
   return {
     chat: { ...chat, messages: changed ? [] : messages },

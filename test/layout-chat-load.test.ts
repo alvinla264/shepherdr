@@ -37,9 +37,10 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
+    const ids = Array.from({ length: 150 }, (_, i) => `paged-${i}`)
     await page.route('**/api/chat-history?**', async (route) => {
       await gate
-      await route.fulfill({ json: { generation: 'one', messages: Array.from({ length: 150 }, (_, i) => message(i)) } })
+      await route.fulfill({ json: { generation: 'one', messages: ids.map((_, i) => message(i)), transcript: ids } })
     })
     await page.goto(url())
     await page.locator('[data-msg="paged-299"]').waitFor({ timeout: 30_000 })
@@ -73,7 +74,8 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
     await page.route('**/api/chat-history?**', (route) => {
       const second = new URL(route.request().url()).searchParams.get('before') === 'page-two'
-      return route.fulfill({ json: { generation: 'undated', messages: second ? [message(2), message(3)] : [message(0), message(1)], before: second ? 'page-one' : undefined } })
+      const messages = second ? [message(2), message(3)] : [message(0), message(1)]
+      return route.fulfill({ json: { generation: 'undated', messages, transcript: messages.map((m) => m.id), before: second ? 'page-one' : undefined } })
     })
     await page.goto(url())
     await page.locator('[data-msg="undated-5"]').waitFor({ timeout: 30_000 })
@@ -92,7 +94,7 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     world.chats[key].messages = [message(4), message(5)]
     world.chats[key].history = { generation: 'overlap', before: 'overlap-page', rebuilding: true }
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
-    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'overlap', messages: [message(2), message(3)] } }))
+    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'overlap', messages: [message(2), message(3)], transcript: [message(2).id, message(3).id] } }))
     await page.goto(url())
     await page.locator('[data-msg="overlap-5"]').waitFor({ timeout: 30_000 })
     await page.getByRole('button', { name: 'Load older history', exact: true }).click()
@@ -102,6 +104,24 @@ describe.skipIf(!browser)('a chat with hundreds of messages', () => {
     ;(world as unknown as { emit(e: string, k: string): void }).emit('chat', key)
     await page.locator('[data-msg="overlap-0"]').waitFor()
     expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(Array.from({ length: 6 }, (_, i) => `overlap-${i}`))
+    delete world.chats[key].history
+    await page.close()
+  })
+
+  test('a card inside an older page keeps its place and is not repeated from the recent window', async () => {
+    const key = 'p:vm-str:~'
+    const at = (i: number) => Date.UTC(2026, 4, 1, 12) + i * 60_000
+    const msg = (i: number): Message => ({ id: `cardpage-${i}`, who: 'agent', text: `Card page ${i}`, at: at(i) })
+    const card: Message = { id: 'card:inside', who: 'agent', at: at(1.5), text: 'SHEP-3 is merged', card: { id: 'card:inside', task: 'SHEP-3', text: 'is merged' } }
+    world.chats[key].messages = [card, msg(4), msg(5)]
+    world.chats[key].history = { generation: 'cardpage', before: 'cardpage-old' }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'cardpage', messages: [msg(1), card, msg(2)], transcript: [msg(1).id, msg(2).id] } }))
+    await page.goto(url())
+    await page.locator('[data-msg="cardpage-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="cardpage-1"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(['cardpage-1', 'card:inside', 'cardpage-2', 'cardpage-4', 'cardpage-5'])
     delete world.chats[key].history
     await page.close()
   })

@@ -42,6 +42,12 @@ An older page scans backwards on demand, at most 2 MiB per event-loop turn, and 
 forward order. Cursors include an event index within a JSONL record so a page boundary cannot lose a turn marker,
 usage event or message from that record. The server validates cursors against the chat's own files and current
 generation. A change rejects the cursor and clears old displayed pages instead of mixing stale history with new.
+A page also owns Shepherdr's own posts (update cards, question cards, artifacts, secrets) older than its newest
+transcript event, so a card keeps its place among messages that are older than it; the page says which of its
+messages came from the transcript, and the browser keeps the recent copy for those (the window can grow) and the
+page copy for posts (an older page is where a post's place among old messages is known). A reaction read in a newer
+window or page is reapplied to the page that has the message it targets, since a reaction is usually newer than
+what it reacts to.
 The browser requests a page near the top or on an explicit Load older history button, shows Loading older history,
 deduplicates overlapping recent messages, and preserves a visible message anchor when prepending. Older pages
 belong to the open browser view, not the server's retained recent window.

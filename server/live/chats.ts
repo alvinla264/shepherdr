@@ -305,12 +305,20 @@ export function sawReply(s: Pick<Shown, 'last' | 'on'>, text: string | undefined
  *  hundred MB (a long-lived coordinator's) never holds up the server, at a restart or as it grows */
 const PIECE = 2 << 20
 
+/** a reaction already read from a transcript, reapplied to an older page whose messages it targets */
+type RxSource = { emoji: string; to: string; path?: string; artifact?: ArtifactPost; by: 'me' | 'them'; on: boolean }
+
+/** how many reactions a chat keeps across loaded pages (the recent window's own are added each time) */
+const RX_KEPT = 300
+
 export class Chats {
   private tails = new Map<string, LogTail>()
   private events = new Map<string, LogEvent[]>()
   private fileEvents = new Map<string, LogEvent[]>()
   private fileLists = new Map<string, string>()
   private pi = new Map<string, PiHistory>()
+  /** reactions whose target is older than the page they were read with; they join the page that has it */
+  private rx = new Map<string, { generation: string; list: RxSource[] }>()
   /** where each reply and usage is in its chat's events, by kind and id: a reply read in two pieces replaces the first */
   private where = new Map<string, Map<string, number>>()
   /** chats whose logs are still being read in the background */
@@ -352,7 +360,7 @@ export class Chats {
     for (const f of this.agents.record(key)?.logs ?? []) {
       this.tails.delete(f); this.pi.delete(f); this.fileEvents.delete(f); this.where.delete(f)
     }
-    for (const m of [this.events, this.fileLists, this.reading, this.logs, this.menus, this.menuAt, this.shown]) m.delete(key)
+    for (const m of [this.events, this.fileLists, this.reading, this.logs, this.menus, this.menuAt, this.shown, this.rx]) m.delete(key)
     rmSync(join(HOME, 'chatlog', `${safe(key)}.json`), { force: true })
   }
 
@@ -519,6 +527,22 @@ export class Chats {
     return { generation, before, rebuilding: histories.some((h) => h?.rebuilding) || undefined, error: histories.find((h) => h?.error)?.error }
   }
 
+  /** the reactions in these events, as sources an older page can apply to the message each targets */
+  private reactionsIn(events: LogEvent[]): RxSource[] {
+    const out: RxSource[] = []
+    for (const e of events) {
+      if (e.kind === 'user') {
+        for (const ln of userLines(stripHidden(e.text))) {
+          const p = parseUserLine(ln)
+          if (p?.kind === 'react' || p?.kind === 'unreact') out.push({ emoji: p.emoji, to: p.to, path: p.path, artifact: p.artifact, by: 'me', on: p.kind === 'react' })
+        }
+      } else if (e.kind === 'agent') {
+        for (const x of agentLines(stripHidden(e.text)).reactions) out.push({ emoji: x.emoji, to: x.to, path: x.path, by: 'them', on: true })
+      }
+    }
+    return out
+  }
+
   async older(key: string, cursor: string): Promise<ChatHistoryPage> {
     this.pull(key)
     const current = this.history(key)
@@ -542,7 +566,20 @@ export class Chats {
       while (file >= 0 && !this.pi.has(files[file]!)) file--
     }
     if (file >= 0) before = Buffer.from(JSON.stringify({ v: 1, generation: current.generation, file, at })).toString('base64url')
-    return { generation: current.generation, messages: this.chat(key, page.events.map((x) => x.event)).messages, before }
+    const events = page.events.map((x) => x.event)
+    // A page owns the posts older than its newest event, so a card from before it keeps its place even after it was
+    // shown in the recent chat. Reactions already read (the recent window's, and older pages') join the page that has
+    // the message they target: a reaction is often newer than what it reacts to.
+    const kept = this.rx.get(key)
+    const carried = kept && kept.generation === current.generation ? kept.list : []
+    const own = this.reactionsIn(events)
+    const list = [...carried, ...own].slice(-RX_KEPT)
+    this.rx.set(key, { generation: current.generation, list })
+    const postsTo = events.length ? Math.max(...events.map((e) => e.at)) : undefined
+    const reactions = [...this.reactionsIn(this.events.get(key) ?? []), ...list].slice(-RX_KEPT)
+    const transcripts = new Set<string>()
+    const messages = this.chat(key, events, { postsTo, reactions, transcripts }).messages
+    return { generation: current.generation, messages, transcript: [...transcripts], before }
   }
 
   /** reads the rest of a chat's logs a piece at a time, letting the server answer between pieces; told once at the end */
@@ -796,7 +833,7 @@ export class Chats {
 
   /* ---------- the chat as the screen draws it ---------- */
 
-  chat(key: string, historyEvents?: LogEvent[]): Chat {
+  chat(key: string, historyEvents?: LogEvent[], opts?: { postsTo?: number; reactions?: RxSource[]; transcripts?: Set<string> }): Chat {
     if (!historyEvents) this.pull(key)
     const r = this.agents.record(key)
     const kind = r?.kind ?? 'claude'
@@ -804,7 +841,7 @@ export class Chats {
     const from = this.nameOf(key)
     const ev = historyEvents ?? this.events.get(key) ?? []
     const stored = this.log(key)
-    const l = historyEvents ? { ...stored, posted: [] } : stored
+    const l = historyEvents ? { ...stored, posted: opts?.postsTo === undefined ? [] : stored.posted.filter((p) => p.at < opts.postsTo!) } : stored
     const msgs: Message[] = []
     const answered = new Set(ev.filter((e) => e.kind === 'answered').map((e) => e.id))
     // a file is named by its path (two may share a name); one quoted by its name alone is the latest of that name
@@ -904,12 +941,17 @@ export class Chats {
         const body = rest.join('\n').trim()
         if (consumed && !body && !files.length) continue
         const cid = answeredTitle ? undefined : cidFor(text, e.at)
-        if (body || answeredTitle) msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, reply })
+        if (body || answeredTitle) {
+          msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, reply })
+          opts?.transcripts?.add(e.id)
+        }
         // each file is a message of its own, right after the text (the first one keeps the message's own id, and a
         // reply with no words)
-        files.forEach((file, i) =>
-          msgs.push({ id: i || body || answeredTitle ? `${e.id}:${i}` : e.id, who: 'you', at: e.at, file, cid, newSession: (!i && !body && !answeredTitle && newSession) || undefined, reply: !i && !body && !answeredTitle ? reply : undefined }),
-        )
+        files.forEach((file, i) => {
+          const id = i || body || answeredTitle ? `${e.id}:${i}` : e.id
+          msgs.push({ id, who: 'you', at: e.at, file, cid, newSession: (!i && !body && !answeredTitle && newSession) || undefined, reply: !i && !body && !answeredTitle ? reply : undefined })
+          opts?.transcripts?.add(id)
+        })
         newSession = false
         continue
       }
@@ -918,6 +960,7 @@ export class Chats {
         for (const x of reactions) addRx(byText(x.to, x.path), x.emoji, 'them', true)
         if (!text) continue
         msgs.push({ id: e.id, who: 'agent', at: e.at, text, newSession: newSession || undefined, reply: reply ? replyTo(reply.to, reply.path) : undefined })
+        opts?.transcripts?.add(e.id)
         newSession = false
         continue
       }
@@ -946,6 +989,7 @@ export class Chats {
               elsewhere: space ? this.answeredIn(space) : undefined,
             },
           })
+          opts?.transcripts?.add(`${e.id}#${i}`)
         })
       }
     }
@@ -1002,6 +1046,11 @@ export class Chats {
     }
     joined = true
     for (const f of later) f()
+    // reactions read with a newer page than their target: attach them now that the target is here
+    for (const s of opts?.reactions ?? []) {
+      if (s.artifact) addRx(artifactPost(s.artifact.id, s.artifact.v), s.emoji, s.by, s.on)
+      else addRx(byText(s.to, s.path), s.emoji, s.by, s.on)
+    }
     // each turn's steps fold into one line just before its last reply; a turn nobody sees (news it answered with
     // nothing) shows none
     const act = activityOf(ev)
@@ -1010,6 +1059,7 @@ export class Chats {
       const reply = t.reply ? msgs.find((m) => m.id === t.reply) : undefined
       if (!reply && !(t.asked && msgs.some((m) => m.id === t.asked))) continue
       msgs.push({ id: `act:${t.id}`, who: 'agent', at: reply ? (reply.at ?? 0) - 0.5 : t.end, activity: lineOf(t) })
+      opts?.transcripts?.add(`act:${t.id}`)
     }
     sortMessages()
     // what waits to go in, and why: the first in line holds the rest
