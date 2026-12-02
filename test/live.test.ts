@@ -941,6 +941,8 @@ describe('the brief\'s default way of working', () => {
     expect(setForTask('reviewer.effort=high')).toEqual({ flag: 'reviewer-effort', value: 'high' })
     expect(setForTask('merge=whenever')).toMatchObject({ error: expect.stringContaining('Pick one of') })
     expect(setForTask('colour=blue')).toMatchObject({ error: expect.stringContaining('--set takes key=value') })
+    // a role's private rules are never a task's own, beside the Reviewer's picks
+    expect(setForTask('reviewer.instructions=look harder')).toMatchObject({ error: expect.stringContaining('--set takes key=value') })
   })
 })
 

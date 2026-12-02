@@ -800,6 +800,10 @@ export function refuse(key: string, value: string): string | undefined {
 
 const numOf = (key: string) => ROWS.find((r) => r.key === key)?.num
 
+/** the keys a task's own --set takes: every new brief's words, the Reviewer's line included. A role's private rules
+ *  never are: no task carries them (Settings → Private instructions), so a key here is never one of those */
+const BRIEF_KEYS = CATALOG.flatMap((s) => s.rows.filter((r) => !!s.told || !!r.told).map((r) => r.key))
+
 /** task add's --set for one task: a How tasks work key by its Settings key or its short name, and the flag of task
  *  add's own the agent and reviewer keys stand for */
 const ONE_TASK: Record<string, string> = { review: 'brief.review', merge: 'brief.merge', mustfix: 'review.mustFix', 'must-fix': 'review.mustFix', rounds: 'review.rounds', 'review-rounds': 'review.rounds' }
@@ -811,10 +815,10 @@ export function setForTask(pair: string): { key: string; value: string } | { fla
   const eq = pair.indexOf('=')
   const name = pair.slice(0, eq).trim()
   const value = pair.slice(eq + 1).trim().replace(/^(['"])(.*)\1$/, '$2')
-  const told = CATALOG.flatMap((x) => x.rows.filter((r) => isTold(x, r)).map((r) => r.key))
+  const values = BRIEF_KEYS
   const short = name.toLowerCase()
-  const key = told.find((k) => k.toLowerCase() === short) ?? ONE_TASK[short] ?? (FLAG_OF[`task.${short}`] && `task.${short}`) ?? (short === 'reviewer' ? 'reviewer.agent' : Object.keys(FLAG_OF).find((k) => k.toLowerCase() === short))
-  if (eq < 1 || !key) return { error: `--set takes key=value, a key of: ${[...told.filter((k) => !FLAG_OF[k]), 'agent', 'model', 'effort', 'reviewer', 'reviewer.model', 'reviewer.effort'].join(', ')} (shepherdr show has them)` }
+  const key = values.find((k) => k.toLowerCase() === short) ?? ONE_TASK[short] ?? (FLAG_OF[`task.${short}`] && `task.${short}`) ?? (short === 'reviewer' ? 'reviewer.agent' : Object.keys(FLAG_OF).find((k) => k.toLowerCase() === short))
+  if (eq < 1 || !key) return { error: `--set takes key=value, a key of: ${[...values.filter((k) => !FLAG_OF[k]), 'agent', 'model', 'effort', 'reviewer', 'reviewer.model', 'reviewer.effort'].join(', ')} (shepherdr show has them)` }
   if (FLAG_OF[key]) return { flag: FLAG_OF[key], value }
   const err = refuse(key, value)
   if (err) return { error: `--set ${name}: ${err}` }
