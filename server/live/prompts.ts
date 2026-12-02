@@ -184,7 +184,7 @@ export function switchNoteAsk(to: string) {
 }
 
 /** the word a note at a CLI switch starts with, on a line of its own, as passable as a CLI's markdown makes it */
-const MARKED = /^[\s*_`#>\-]*handoff\b[\s*_`]*[:\-–—]?[ \t]*/im
+const MARKED = /^[\s*_`#>\-]*handoff\b[\s*_`]*[:\-–—]?[\s*_`]*/im
 
 /**
  * The note in a reply: what follows HANDOFF: on its first marked line, to the end of the reply; nothing when the reply
