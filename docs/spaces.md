@@ -21,7 +21,7 @@ also has a side panel: its live herdr terminal, its files, its diff against main
 
 - Every machine has at least one space: its **home space**, at its home folder (~), named `home`. It can be renamed
   but not removed; it comes first under its machine until dragged, and moves like any space. Its coordinator also looks after the machine: health, load and
-  disk news, its processes, adding spaces. Its own space's news, answers to tasks it asked for, and its machine's health always reach it; other spaces' news forwarded to it reaches it only when Settings → Home → Forwarded news is on (off by default). The main machine's home space also sees every machine: what needs you
+  disk news, its processes, adding spaces. Its own space's news and its machine's health always reach it; other spaces' news, answers to tasks it asked for included, reaches it only when Settings → Home → Forwarded news is on (off by default). The main machine's home space also sees every machine: what needs you
   across them all, which alerts reach your phone, and alerts about a whole machine. A space's tasks list holds its
   own tasks, a home space's too; a machine's chip lists its spaces', grouped by status or by space, and chips on more
   machines (or none: everything) also by machine, or machine › space. A machine's heading has a + (New space) and a ⋯ (New space…, New section…,

@@ -332,6 +332,16 @@ const SAID_MS = 250
 /** wraps text Shepherdr sends that is not for the chat (instructions, news), in a tag of what it is when it is one
  *  of its lines: <shepherdr><news task="SHE-9" event="merged">…</news></shepherdr>; readers' text is stripped of it */
 export const hidden = (s: string, kind?: string, attrs: Record<string, string> = {}) => tag('shepherdr', {}, kind ? tag(kind, attrs, s) : s)
+/** a news line Shepherdr carries itself (source.ts): an answer to a task a coordinator asked for, or news it forwards
+ *  from another space. Not one a screen sent, so there is no screen to give it back to */
+export const queuedNews = (cid?: string) => !!cid && (cid.startsWith('requested-news:') || cid.startsWith('forwarded-news:'))
+/** news forwarded from another space: it waits for its coordinator quietly, as the news it is, though it keeps an id
+ *  so that it can be taken back while no news is forwarded (see source.ts) */
+export const forwardedNews = (cid?: string) => !!cid && cid.startsWith('forwarded-news:')
+
+/** a news line Shepherdr carries that may no longer be said: the source said so after its pane was looked at, before
+ *  anything was typed (see put), so the line is dropped rather than typed or kept */
+class NotWanted extends Error {}
 export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
 
 /**
@@ -803,7 +813,7 @@ export class Agents extends Emitter<Events> {
    *  while fails */
   checkStranded(now = Date.now()) {
     this.releaseStale(now)
-    const keys = new Set(this.outbox.filter((o) => o.cid && !o.cid.startsWith('requested-news:') && !o.awaitsAgent).map((o) => o.key))
+    const keys = new Set(this.outbox.filter((o) => o.cid && !queuedNews(o.cid) && !o.awaitsAgent).map((o) => o.key))
     for (const key of this.stranded.keys()) if (!keys.has(key)) this.stranded.delete(key)
     for (const key of keys) {
       if (this.reachable && this.status(key) !== 'gone') {
@@ -824,7 +834,7 @@ export class Agents extends Emitter<Events> {
   /** what a screen sent that waits for this agent fails: the screen says why and offers Retry. `all`: nothing can go
    *  into its pane (another program holds it), so nothing it holds waits any longer */
   private fail(key: string, error: string, all = false) {
-    const mine = this.outbox.filter((o) => o.key === key && (o.awaitsAgent ? all : all || (o.cid && !o.cid.startsWith('requested-news:'))))
+    const mine = this.outbox.filter((o) => o.key === key && (o.awaitsAgent ? all : all || (o.cid && !queuedNews(o.cid))))
     if (!mine.length) return
     const now = Date.now()
     this.outbox = this.outbox.filter((o) => !mine.includes(o))
@@ -855,7 +865,7 @@ export class Agents extends Emitter<Events> {
    *  on a card) has no screen to be given back to and is never dropped: it keeps its place and goes in when it can,
    *  without standing in the way (stuck, firstInLine). */
   private releaseStale(now = Date.now()) {
-    this.giveBack(this.outbox.filter((o) => !!o.cid && !o.cid.startsWith('requested-news:') && now - o.at >= this.holdFor && !this.putting.has(o.id) && !!this.holdOf(o.key, o)), now)
+    this.giveBack(this.outbox.filter((o) => !!o.cid && !queuedNews(o.cid) && now - o.at >= this.holdFor && !this.putting.has(o.id) && !!this.holdOf(o.key, o)), now)
   }
 
   /** what waited past holdFor for a pane that lost its agent: if it holds one again, it goes in; if it doesn't, what a
@@ -878,7 +888,7 @@ export class Agents extends Emitter<Events> {
           void this.deliver(key)
           continue
         }
-        this.giveBack(mine.filter((o) => now - o.at >= this.holdFor && !!o.cid && !o.cid.startsWith('requested-news:')), now)
+        this.giveBack(mine.filter((o) => now - o.at >= this.holdFor && !!o.cid && !queuedNews(o.cid)), now)
       } finally {
         this.lostReading.delete(key)
       }
@@ -1302,7 +1312,7 @@ export class Agents extends Emitter<Events> {
     if (cid) this.failures = this.failures.filter((f) => f.cid !== cid)
     const item: OutItem = { generation, id: randomUUID(), key, text, reaction, at: Date.now(), ...(cid ? { cid } : {}), ...(idle ? { idle } : {}), ...(command ? { command } : {}) }
     if (item.launchId && item.launchId !== this.records[key]?.launchId || this.acceptInput && !this.acceptInput(item)) return { waiting: false, item }
-    if (this.status(key) === 'gone' && ensure && cid && !this.deliveryPaused.has(key)) {
+    if (this.status(key) === 'gone' && ensure && cid && !forwardedNews(cid) && !this.deliveryPaused.has(key)) {
       try {
         await ensure()
       } catch (e) {
@@ -1322,6 +1332,7 @@ export class Agents extends Emitter<Events> {
         this.emit('sent', item)
         return { waiting: false, item }
       } catch (e) {
+        if (e instanceof NotWanted) return { waiting: false, item }
         // a menu came up just now, or the agent just started and herdr doesn't take input for it yet: it waits
         hold = holdFrom(e)
         // another program in the pane is the human's own: what was meant for the agent is refused, never queued for it
@@ -1330,7 +1341,7 @@ export class Agents extends Emitter<Events> {
         // after holdFor (see stuck)
         if (e instanceof PaneMissing) item.awaitsAgent = true
         else if (hold === 'start' && !this.unready.has(key)) this.unready.set(key, Date.now())
-        if (cid && !hold) throw new Error(`The agent didn't take it: ${(e as Error).message}`)
+        if (cid && !forwardedNews(cid) && !hold) throw new Error(`The agent didn't take it: ${(e as Error).message}`)
         /* falls through: it waits */
       }
     }
@@ -1393,11 +1404,16 @@ export class Agents extends Emitter<Events> {
    *  the input and fails, so the chat says so instead of waiting on it. Nothing goes into a pane that isn't the agent. */
   private async put(key: string, item: OutItem) {
     await this.requireAgent(key)
+    // a news line may not be said any more by the time the pane answered (news forwarding turned off meanwhile): the
+    // check before this looked at an older setting, and nothing has been typed yet
+    if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
     try {
       await this.panes.prompt(this.records[key].name, item.text)
     } catch (e) {
       const pane = await this.readyPane(key, item, e)
       if (!pane) throw e
+      // a news line may not be said any more by the time that pane was looked at too: nothing has been typed yet
+      if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
       await this.typeIntoPane(key, pane, item)
     }
     const pane = item.command && this.info(key)?.pane_id
@@ -1452,6 +1468,13 @@ export class Agents extends Emitter<Events> {
         this.putting.add(next.id)
         try {
           await this.put(key, next)
+        } catch (e) {
+          if (e instanceof NotWanted) {
+            this.outbox = this.outbox.filter((o) => o !== next)
+            this.save()
+            continue
+          }
+          throw e
         } finally {
           this.putting.delete(next.id)
         }
@@ -1513,6 +1536,15 @@ export class Agents extends Emitter<Events> {
     this.outbox.splice(i, 1)
     this.save()
     return true
+  }
+
+  /** words wanted no more whichever they are (see drop), never one being typed into its pane right now: nothing that did
+   *  go in is claimed not to have */
+  dropWhere(want: (o: OutItem) => boolean) {
+    const gone = this.outbox.filter((o) => !this.putting.has(o.id) && want(o))
+    if (!gone.length) return
+    this.outbox = this.outbox.filter((o) => !gone.includes(o))
+    this.save()
   }
 
   /** what went in with a screen's id in the last ten minutes, oldest first; at is when it went in */

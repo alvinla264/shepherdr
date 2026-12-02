@@ -17,7 +17,7 @@ import { wrapPage } from '../frame.ts'
 import { PilotRuns, pilotCommand, type PilotRun } from './autopilot.ts'
 import { PilotUsage } from './autopilot-usage.ts'
 import { killSandbox, prepareSandbox, sandboxAvailable, type SandboxLaunch } from './autopilot-sandbox.ts'
-import { Agents, hidden, type Spec } from './agents.ts'
+import { Agents, hidden, queuedNews, type Spec } from './agents.ts'
 import { herdr } from './herdr.ts'
 import { followCommand, isCommand } from './commands.ts'
 import { effortsOf, findModel, knowsModels, modelsOf, nearest } from './models.ts'
@@ -1235,7 +1235,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   }
 
   private configureAutopilot() {
-    this.agents.acceptInput = (item) => !item.generation || this.pilotOf(item.key)?.id === item.generation && this.pilotOf(item.key)?.state === 'on'
+    // and a home space's queued news line is not typed once forwarding is off: deliver() drops what it may not say
+    this.agents.acceptInput = (item) =>
+      (!item.generation || this.pilotOf(item.key)?.id === item.generation && this.pilotOf(item.key)?.state === 'on') &&
+      !(queuedNews(item.cid) && this.suppressed(item.key, ''))
     this.engine.pilotOwner = (key) => {
       const r = this.pilotOf(key)
       if (!r) return undefined
@@ -1671,7 +1674,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    *  sees as a card in the space's chat gets its coordinator's short reply after it, so a card never ends the chat. The
    *  space's own coordinator hears it, and its machine's home space's while that one is on Autopilot. The main
    *  machine's home space keeps every machine's overview and picks what buzzes: it hears each space's news in one line
-   *  (overview()), another machine's over its worker's link */
+   *  (overview()), another machine's over its worker's link. A home space hears another space's news, an answer to a
+   *  task it asked for included, only while the human forwards news to it (Settings → Home: see suppressed()) */
   private news(project: string, text: string, kind: 'added' | 'ready' | 'need' | 'done' | 'red' | 'stalled', about?: { task: string; event: string; requester?: string }, card?: Omit<UpdateCard, 'id'>) {
     const projName = this.places.nameOf(project) ?? project
     if (card) {
@@ -1685,12 +1689,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const home = placeId.home()
     const main = this.roleOf(home) === 'main'
     // the coordinator that asked for this task (another machine's arrives in about): a home space's news for it is a
-    // direct answer to its own request, so it goes through requested news once and never through the ambient route
+    // direct answer to its own request, and forwarded news all the same, so it goes once to that home's mailbox and
+    // never through the ambient route, and only while news is forwarded to it
     const requester = about?.task ? this.engine.task(about.task)?.requester ?? about?.requester : about?.requester
-    const askedByHome = !!requester && requester.endsWith(`:${HOME_KEY}`) && requester !== project
-    // a home space hears a space's own news; another space's only when the setting lets it be forwarded there
-    const heard = project === home || this.settings.forwardedNews() ? [project, home] : [project]
-    for (const id of project === home ? [home] : heard) {
+    const askedByHome = !!requester && this.isHome(requester) && requester !== project
+    for (const id of project === home ? [home] : [project, home]) {
+      // a space always hears its own news; a home space another space's only while news is forwarded to it
+      if (this.suppressed(id, project)) continue
+      // a home space that asked hears it through its mailbox instead, once
       if (askedByHome && id === requester) continue
       const mode = this.places.mode(id)
       if (mode === 'regular' && kind === 'added') continue
@@ -1714,12 +1720,16 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
             : mode === 'regular'
               ? ' Act on it if the human asked you to handle such things; otherwise tell the human what matters in a line or two. Nothing matters: reply with only <no-reply>reason</no-reply>.'
               : ' Act on it by your Autopilot rules. Nothing worth saying: reply with only <no-reply>reason</no-reply>.'
-      this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id }).catch(() => undefined)
+      // another space's news for a home space is a forwarded line: its id lets it be taken back while forwarding is off
+      const forwarded = id !== project && this.isHome(id) ? { cid: `forwarded-news:${randomUUID()}` } : {}
+      this.agents.send(id, hidden(`${prefix}${text}.${tail}`, 'news', about), { ensure: () => this.coordinator(id), generation: this.pilotOf(id)?.id, ...forwarded }).catch(() => undefined)
     }
     // Owner and home already heard above. The main home already receives the overview over the worker link, except for
-    // a task it asked for, which the mailbox carries once instead.
+    // a task it asked for, which the mailbox carries once instead. A home space's line is posted only while news is
+    // forwarded to it, so nothing waits in a mailbox to be said the moment it is turned on; the setting is Everywhere's
+    // one value, and a machine's copy of it follows the main machine's within seconds.
     const mainHome = requester && !BOX ? placeId.home() : undefined
-    if (requester && requester !== project && (askedByHome || requester !== mainHome)) {
+    if (requester && requester !== project && (askedByHome || requester !== mainHome) && !this.suppressed(requester, project)) {
       this.requestedNews.post({ to: requester, from: project, text, task: about!.task, event: about!.event })
       void this.drainRequestedNews()
     }
@@ -1735,12 +1745,16 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (this.drainingNews) return
     this.drainingNews = true
     try {
+      // what a home space was sent while news was forwarded to it, and it is not now, is not kept for when it is again
+      this.dropSuppressedNews()
       await this.requestedNews.drain(
         (chat) => chat.startsWith(`p:${HOST}:`),
         async (n) => {
           // Removed spaces and invented identities must not start a coordinator or receive task details.
           if (!this.places.find(n.to) || !this.agents.record(n.to) || this.agents.record(n.to)?.finished) return
-          // A home space that asked hears it here, on any machine: the overview skips these, so this is its one copy.
+          // A home space that asked hears it here, on any machine, while news is forwarded to it: the overview skips
+          // these, so this is its one copy. Off, the drain takes its copy with it, rather than keeping it for later.
+          if (this.suppressed(n.to, n.from)) return
           const kind = ({ added: 'added', ready: 'ready', 'needs-you': 'need', merged: 'done', closed: 'done', stalled: 'stalled' } as const)[n.event as 'ready'] ?? 'need'
           if (!this.wakes(n.to, this.happened(kind, n.from, n.text, n.task), `${n.from}: ${n.text}`)) return
           const words = `${n.from}: ${n.text}. You requested this task. Its owning coordinator still handles it. Act only within the human's request; otherwise reply with only <no-reply>reason</no-reply>.`
@@ -1751,6 +1765,34 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     finally { this.drainingNews = false }
   }
 
+  /** a space at the root of its machine: its coordinator keeps an eye on the machine, and hears other spaces' news only
+   *  while the human forwards news to it (Settings → Home → Forwarded news) */
+  private isHome(id: string) {
+    return id.endsWith(`:${HOME_KEY}`)
+  }
+
+  /** is this news kept from `id`: another space's news, for a home space, while forwarding is off. A space's own news,
+   *  any other space's news, a normal space's answer to a task it asked for, and machine health are never kept */
+  private suppressed(id: string, from: string) {
+    return id !== from && this.isHome(id) && !this.forwarded()
+  }
+
+  /** whether news is forwarded to a home space, as the main machine has it now: the setting is Everywhere's one value,
+   *  and a worker's own copy follows the main machine's within seconds, so a worker reads the main machine's file (it
+   *  has it, read only, at SHEPHERDR_SHARED_HOME) rather than decide from a value that may be a few seconds old */
+  private forwarded() {
+    const all = this.mirror ? sharedEverywhere() : null
+    return all ? all['home.forwardedNews'] !== 'off' : this.settings.forwardedNews()
+  }
+
+  /** a home space's news line already waiting to be typed is forwarded news too: while forwarding is off it is taken
+   *  out of the outbox, not said the moment the human turns it on (a mailbox item goes in drain, and acceptInput checks
+   *  again before one is typed) */
+  private dropSuppressedNews() {
+    if (this.forwarded()) return
+    this.agents.dropWhere((o) => queuedNews(o.cid) && this.isHome(o.key))
+  }
+
   /** news for the main machine's home space from another space, on any machine: its first line only, since that
    *  space's own coordinator has the whole of it and acts on it; this one keeps the overview and picks what buzzes */
   private overview(from: string, n: Overview) {
@@ -1758,12 +1800,13 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // this home's own requested task arrives through requested news, once; another home's still feeds the overview
     if (n.about?.requester === home && n.about.requester !== n.place) return
     // machine health always reaches the main home space; another space's news only while forwarding is on
-    if (n.kind !== 'health' && !this.settings.forwardedNews()) return
+    if (n.kind !== 'health' && !this.forwarded()) return
     if (n.kind === 'added' && this.places.mode(home) === 'regular') return
     const line = clip(n.line.split('\n')[0].replace(/\.$/, ''), OVERVIEW_MAX)
     if (!this.wakes(home, n.kind === 'health' ? { event: 'health' } : this.happened(n.kind, n.place, n.line, (n.about as { task?: string } | undefined)?.task), `${from}: ${line}`)) return
     const tail = ' Its own coordinator has the whole of it. If it can’t wait, alert the human with shepherdr alert (--task <id> when it is about a task) and say why; otherwise reply with only <no-reply>reason</no-reply>.'
-    this.agents.send(home, hidden(`${from}: ${line}.${tail}`, n.kind === 'health' ? 'health' : 'news', n.about), { ensure: () => this.coordinator(home) }).catch(() => undefined)
+    const forwarded = n.kind === 'health' ? {} : { cid: `forwarded-news:${randomUUID()}` }
+    this.agents.send(home, hidden(`${from}: ${line}.${tail}`, n.kind === 'health' ? 'health' : 'news', n.about), { ensure: () => this.coordinator(home), ...forwarded }).catch(() => undefined)
   }
 
   /** another machine's news, from its worker: its space by the name the human sees, or the machine for its health */

@@ -1,7 +1,7 @@
 // The shepherdr command: who may merge, choice cards, files, modes, adding projects.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { execSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1220,22 +1220,82 @@ describe('what you send shows at once', () => {
 
   test('requested news waiting in the outbox is neither stranded nor shown as a failed message', async () => {
     const agents = src.agents
-    agents.outbox = agents.outbox.filter((o) => o.key !== chat)
-    const cid = `requested-news:waiting-${Date.now()}`
-    await as('blocked', () => agents.send(chat, hidden('SHE-1 is ready', 'news'), { cid }))
-    expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
-    const reachable = agents.reachable
-    agents.reachable = false
+    // forwarding to the home space is on, so a requested-news line for it may be waiting there at all
+    src.settings.set('home.forwardedNews', 'on')
     try {
-      await as('gone', async () => agents.checkStranded(Date.now() + agents.strandAfter))
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      const cid = `requested-news:waiting-${Date.now()}`
+      await as('blocked', () => agents.send(chat, hidden('SHE-1 is ready', 'news'), { cid }))
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
+      const reachable = agents.reachable
+      agents.reachable = false
+      try {
+        await as('gone', async () => agents.checkStranded(Date.now() + agents.strandAfter))
+      } finally {
+        agents.reachable = reachable
+      }
+      // it waits for the coordinator; the mailbox keeps it until it is in
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
+      expect(src.chats.chat(chat).failed?.some((f) => f.cid === cid) ?? false).toBe(false)
+      agents.outbox = agents.outbox.filter((o) => o.cid !== cid)
+      agents.save()
     } finally {
-      agents.reachable = reachable
+      src.settings.set('home.forwardedNews', null)
     }
-    // it waits for the coordinator; the mailbox keeps it until it is in
-    expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
-    expect(src.chats.chat(chat).failed?.some((f) => f.cid === cid) ?? false).toBe(false)
-    agents.outbox = agents.outbox.filter((o) => o.cid !== cid)
-    agents.save()
+  })
+  test('news forwarded to a home space waits quietly for a coordinator that cannot start, as it did before it had an id', async () => {
+    const agents = src.agents
+    src.settings.set('home.forwardedNews', 'on')
+    try {
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      const cid = `forwarded-news:${Date.now()}`
+      // its agent can't start: what a screen sent hears so, while the news waits for the agent that comes next
+      const sent = await as('gone', () =>
+        agents.send(chat, hidden('shop: SHE-1 is ready to merge', 'news', { task: 'SHE-1', event: 'ready' }), {
+          cid,
+          ensure: async () => {
+            throw new Error('its CLI did not start')
+          },
+        }),
+      )
+      expect(sent).toMatchObject({ waiting: true })
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(true)
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      agents.save()
+    } finally {
+      src.settings.set('home.forwardedNews', null)
+    }
+  })
+  test('a news line is not typed when forwarding is turned off while its pane is being looked at', async () => {
+    const agents = src.agents
+    const record = agents.records[chat]
+    const prompt = herdr.prompt
+    agents.records[chat] = { ...(record ?? {}), key: chat, name: 'newsflip', kind: 'codex' } as (typeof agents.records)[string]
+    const done = inPane('newsflip')
+    const typed: string[] = []
+    src.settings.set('home.forwardedNews', 'on')
+    try {
+      herdr.prompt = (async (_name: string, text: string) => void typed.push(text)) as typeof prompt
+      // the setting is turned off while the pane is looked at, after the check that let the line in and before anything
+      // was typed
+      agents.panes.info = (async () => {
+        src.settings.set('home.forwardedNews', 'off')
+        return { shell_pid: 1, foreground_process_group_id: 2, foreground_processes: [{ pid: 2, name: 'codex', argv: ['codex'] }] }
+      }) as never
+      const cid = `forwarded-news:${Date.now()}`
+      const sent = await as('idle', () => agents.send(chat, hidden('shop: SHE-2 is ready to merge', 'news', { task: 'SHE-2', event: 'ready' }), { cid }))
+      expect(sent).toMatchObject({ waiting: false })
+      expect(typed).toEqual([])
+      expect(agents.waiting(chat).some((o) => o.cid === cid)).toBe(false)
+    } finally {
+      herdr.prompt = prompt
+      done()
+      if (record) agents.records[chat] = record
+      else delete agents.records[chat]
+      agents.outbox = agents.outbox.filter((o) => o.key !== chat)
+      agents.save()
+      src.settings.set('home.forwardedNews', null)
+    }
   })
   test('sent again while the first is still on its way, it goes in once', async () => {
     const agents = src.agents
@@ -1574,23 +1634,36 @@ describe('news for coordinators', () => {
       expect(overview('Machine studio', { place: 'p:studio:~', line: 'Machine studio: memory is 92% used', kind: 'health' })).toEqual([home])
       // another machine's ordinary news does not
       expect(overview('studio · shop', { place: 'p:studio:shop', line: 'SH-4 is ready to merge', kind: 'ready', about: { task: 'SH-4', event: 'ready' } })).toEqual([])
-      // news a home space asked for is not forwarded news: it is posted while off, exactly as before
+      // an answer to a home space's own request is forwarded news too: while off, not even posted to its mailbox
       const mailbox = (src as unknown as { requestedNews: { post(n: unknown): void } }).requestedNews
       const post = mailbox.post
       const posted: { to: string }[] = []
       mailbox.post = ((n: { to: string }) => void posted.push(n)) as never
-      const asked = { id: 'QN-3', project, title: 'Asked elsewhere', by: 'test', requester: `p:faraway:${HOME_KEY}` } as never
+      const asked = { id: 'QN-3', project, title: 'Asked elsewhere', by: 'test', requester: home } as never
       src.engine.tasks.push(asked)
       try {
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
-        expect(posted.map((n) => n.to)).toEqual([`p:faraway:${HOME_KEY}`])
-        // and so is a normal space's requested news
+        expect(posted).toEqual([])
+        // while a normal space's answer to its own request still goes to its mailbox
         posted.length = 0
         ;(asked as { requester?: string }).requester = 'p:faraway:shop'
         src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
         expect(posted.map((n) => n.to)).toEqual(['p:faraway:shop'])
-        // turned on, the same forwarded news is delivered exactly as before
+        // another machine's home is no different: nothing is left in a mailbox for the moment it is turned on
+        posted.length = 0
+        ;(asked as { requester?: string }).requester = `p:faraway:${HOME_KEY}`
+        src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
+        expect(posted).toEqual([])
+        // turned on, a home space's answer is posted, and the same forwarded news is delivered exactly as before
         src.settings.set('home.forwardedNews', 'on')
+        posted.length = 0
+        ;(asked as { requester?: string }).requester = home
+        src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
+        expect(posted.map((n) => n.to)).toEqual([home])
+        posted.length = 0
+        ;(asked as { requester?: string }).requester = `p:faraway:${HOME_KEY}`
+        src.engine.emit('news', project, 'QN-3 is ready to merge', 'ready', { task: 'QN-3', event: 'ready' })
+        expect(posted.map((n) => n.to)).toEqual([`p:faraway:${HOME_KEY}`])
         said.length = 0
         src.engine.emit('news', project, 'QN-1 is ready to merge', 'ready', { task: 'QN-1', event: 'ready' })
         expect([...said].sort()).toEqual([home, project].sort())
@@ -1605,7 +1678,7 @@ describe('news for coordinators', () => {
       src.settings.set('home.forwardedNews', null)
     }
   })
-  test("a home space's requested task news arrives once while forwarding is off, never as ambient news", async () => {
+  test("a home space's requested task news comes only while forwarding is on, once, and never as ambient news", async () => {
     const project = placeId.space('quietasked')
     const home = placeId.home()
     const said: { chat: string; text: string }[] = []
@@ -1617,20 +1690,41 @@ describe('news for coordinators', () => {
     src.agents.send = (async (chat: string, text: string) => (said.push({ chat, text }), { waiting: false })) as never
     const asked = { id: 'QN-4', project, title: 'Asked at home', by: 'test', requester: home } as never
     src.engine.tasks.push(asked)
+    const drain = () => (src as unknown as { drainRequestedNews(): Promise<void> }).drainRequestedNews()
+    const atHome = () => said.filter((n) => n.chat === home)
+    const mailDir = join(process.env.SHEPHERDR_HOME!, 'requested-news')
+    const queued = () =>
+      existsSync(mailDir)
+        ? readdirSync(mailDir)
+            .filter((n) => n.endsWith('.json'))
+            .map((n) => JSON.parse(readFileSync(join(mailDir, n), 'utf8')) as { to: string; text: string })
+        : []
+    const overview = (from: string, n: unknown) => (said.length = 0, (src as unknown as { overview(from: string, n: unknown): void }).overview(from, n), said.map((x) => x.chat))
     try {
-      rmSync(join(process.env.SHEPHERDR_HOME!, 'requested-news'), { recursive: true, force: true })
+      rmSync(mailDir, { recursive: true, force: true })
       for (const id of [project, home]) delete src.places.modes[id]
       expect(src.settings.forwardedNews()).toBe(false)
+      // off: the home space that asked hears nothing of it, and nothing of it waits in its mailbox
       src.engine.emit('news', project, 'QN-4 is ready to merge', 'ready', { task: 'QN-4', event: 'ready' })
-      await until(() => said.some((n) => n.chat === home && n.text.includes('You requested this task')))
-      // the owning space hears its own news once; home hears the answer once, with no ambient copy beside it
+      await drain()
+      await Bun.sleep(150)
+      expect(atHome()).toEqual([])
+      expect(queued().filter((n) => n.to === home)).toEqual([])
+      // the owning space still hears its own news, once
       expect(said.filter((n) => n.chat === project)).toHaveLength(1)
-      expect(said.filter((n) => n.chat === home)).toHaveLength(1)
-      // cross-machine, the overview keeps this home's own requested task news to its mailbox, once, but another
-      // home's requested task still feeds this one's overview while forwarding is on
-      src.settings.set('home.forwardedNews', 'on')
-      const overview = (from: string, n: unknown) => (said.length = 0, (src as unknown as { overview(from: string, n: unknown): void }).overview(from, n), said.map((x) => x.chat))
+      // cross-machine, another machine's news for this task is not fed to this home's overview either, and its health is
       expect(overview('studio · shop', { place: 'p:studio:shop', line: 'SH-5 is ready to merge', kind: 'ready', about: { task: 'SH-5', event: 'ready', requester: home } })).toEqual([])
+      expect(overview('Machine studio', { place: 'p:studio:~', line: 'Machine studio: memory is 92% used', kind: 'health', about: { kind: 'memory', what: 'over' } })).toEqual([home])
+      // on: it hears the answer once, through its mailbox, with no copy beside it from the overview
+      src.settings.set('home.forwardedNews', 'on')
+      said.length = 0
+      src.engine.emit('news', project, 'QN-4 is ready to merge', 'ready', { task: 'QN-4', event: 'ready' })
+      await until(() => atHome().some((n) => n.text.includes('You requested this task')))
+      await Bun.sleep(150)
+      expect(atHome()).toHaveLength(1)
+      expect(atHome()[0]!.text).toContain('QN-4 is ready to merge')
+      expect(overview('studio · shop', { place: 'p:studio:shop', line: 'SH-5 is ready to merge', kind: 'ready', about: { task: 'SH-5', event: 'ready', requester: home } })).toEqual([])
+      // another home's requested task, and ordinary forwarded news, still feed this one's overview
       expect(overview('studio · shop', { place: 'p:studio:shop', line: 'SH-5 is ready to merge', kind: 'ready', about: { task: 'SH-5', event: 'ready', requester: `p:faraway:${HOME_KEY}` } })).toEqual([home])
       expect(overview('studio · shop', { place: 'p:studio:shop', line: 'SH-5 is ready to merge', kind: 'ready', about: { task: 'SH-5', event: 'ready' } })).toEqual([home])
     } finally {
@@ -1641,7 +1735,86 @@ describe('news for coordinators', () => {
       src.places.modes = modes
       src.engine.tasks.splice(src.engine.tasks.indexOf(asked), 1)
       src.settings.set('home.forwardedNews', null)
-      rmSync(join(process.env.SHEPHERDR_HOME!, 'requested-news'), { recursive: true, force: true })
+      rmSync(mailDir, { recursive: true, force: true })
+    }
+  })
+  test("while forwarding is off, a home space's queued news is dropped, not said when it is turned on; a normal space's still comes", async () => {
+    const project = placeId.space('queuednews')
+    const home = placeId.home()
+    const dir = mkdtempSync(join(tmpdir(), 'shep-news-queued-'))
+    execSync('git init -q -b main', { cwd: dir, shell: '/bin/sh' })
+    const place = await src.places.add(dir, 'queuedshop')
+    const shop = placeId.space(place.name)
+    const said: { chat: string; text: string }[] = []
+    const send = src.agents.send
+    const record = src.agents.records[home]
+    const shopRecord = src.agents.records[shop]
+    const modes = { ...src.places.modes }
+    src.agents.records[home] = { key: home, name: 'home', kind: 'codex', logs: [], cwd: '/', workspace: 'home', started: 1 }
+    src.agents.records[shop] = { key: shop, name: 'coordinator', kind: 'codex', logs: [], cwd: dir, workspace: place.name, started: 1 }
+    src.agents.save()
+    src.agents.send = (async (chat: string, text: string) => (said.push({ chat, text }), { waiting: false })) as never
+    const mailbox = (src as unknown as { requestedNews: { post(n: unknown): void } }).requestedNews
+    const drain = () => (src as unknown as { drainRequestedNews(): Promise<void> }).drainRequestedNews()
+    const mailDir = join(process.env.SHEPHERDR_HOME!, 'requested-news')
+    const queued = () =>
+      existsSync(mailDir)
+        ? readdirSync(mailDir)
+            .filter((n) => n.endsWith('.json'))
+            .map((n) => JSON.parse(readFileSync(join(mailDir, n), 'utf8')) as { to: string })
+        : []
+    const atHome = () => said.filter((n) => n.chat === home)
+    // a home space's lines already waiting to be typed are the same forwarded news: an answer to its request, and a
+    // line forwarded from another space
+    const waiting = { id: 'queued-waiting', cid: 'requested-news:queued-waiting', key: home, text: 'queuednews: QN-6 is ready to merge. You requested this task.', at: Date.now() }
+    const ambient = { id: 'queued-ambient', cid: 'forwarded-news:queued-ambient', key: home, text: '<shepherdr><news>queuednews: QN-5 is ready to merge.</news></shepherdr>', at: Date.now() }
+    try {
+      rmSync(mailDir, { recursive: true, force: true })
+      for (const id of [project, home, shop]) delete src.places.modes[id]
+      expect(src.settings.forwardedNews()).toBe(false)
+      // a line for the home space waits in its mailbox from while forwarding was on, and one is waiting to be typed
+      mailbox.post({ to: home, from: project, text: 'QN-6 is ready to merge', task: 'QN-6', event: 'ready' })
+      // and a normal space that asked has one of its own
+      mailbox.post({ to: shop, from: project, text: 'QN-7 is ready to merge', task: 'QN-7', event: 'ready' })
+      src.agents.outbox.push(waiting, ambient)
+      src.agents.save()
+      // a line still waiting when delivery starts is refused while forwarding is off (deliver drops it), and taken when on
+      expect(src.agents.acceptInput!(ambient)).toBe(false)
+      expect(src.agents.acceptInput!(waiting)).toBe(false)
+      // a normal space's own requested line is never held back by the setting
+      expect(src.agents.acceptInput!({ ...waiting, key: shop })).toBe(true)
+      // whichever drain gets there first (a timer's or this one), each item is taken one way or the other
+      await drain()
+      await until(() => !queued().some((n) => n.to === home || n.to === shop))
+      // nothing of the home space's is said or kept; the normal space's answer still goes in
+      expect(atHome()).toEqual([])
+      expect(queued().filter((n) => n.to === home)).toEqual([])
+      expect(src.agents.waiting(home).some((o) => o.cid === waiting.cid || o.cid === ambient.cid)).toBe(false)
+      expect(said.filter((n) => n.chat === shop).map((n) => n.text.includes('QN-7 is ready to merge'))).toEqual([true])
+      // turned on, the dropped lines are not said after all, and a line still waiting would now be taken
+      src.settings.set('home.forwardedNews', 'on')
+      expect(src.agents.acceptInput!(ambient)).toBe(true)
+      await drain()
+      await Bun.sleep(150)
+      expect(atHome()).toEqual([])
+      // queued while on, one comes once
+      mailbox.post({ to: home, from: project, text: 'QN-8 is ready to merge', task: 'QN-8', event: 'ready' })
+      await until(() => atHome().some((n) => n.text.includes('QN-8 is ready to merge')))
+      await Bun.sleep(150)
+      expect(atHome().map((n) => n.text.includes('QN-8 is ready to merge'))).toEqual([true])
+    } finally {
+      src.agents.send = send
+      if (record) src.agents.records[home] = record
+      else delete src.agents.records[home]
+      if (shopRecord) src.agents.records[shop] = shopRecord
+      else delete src.agents.records[shop]
+      src.agents.outbox = src.agents.outbox.filter((o) => o.cid !== waiting.cid && o.cid !== ambient.cid)
+      src.agents.save()
+      src.places.modes = modes
+      src.places.remove(place.name)
+      src.settings.set('home.forwardedNews', null)
+      rmSync(mailDir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
     }
   })
   test("news the human sees as a card gets its coordinator's short reply after it; unseen news may get <no-reply>", async () => {
@@ -1867,6 +2040,56 @@ describe("every machine's news reaches the main machine's home space", () => {
     } finally {
       off()
       src.agents.send = send
+      src.settings.set('home.forwardedNews', null)
+      app.stop(true)
+    }
+  })
+  test("off, another machine's news is not forwarded to this home over its link either: health still comes, and on it comes once", async () => {
+    const { startApp } = await import('../server/app.ts')
+    const { Emitter } = await import('../server/source.ts')
+    // the other machine's worker: its news as its LiveSource emits it
+    const worker = Object.assign(new Emitter(), {
+      kind: 'live',
+      snapshot: () => ({ name: 'S', host: 'studio', places: [{ id: 'p:studio:shop', name: 'shop', machine: 'studio', level: 1, status: 'need', mode: 'regular', chat: 'p:studio:shop' }], machines: [{ id: 'm:studio', machine: 'studio', name: 'studio', status: 'need' }], tasks: [{ id: 'ST-1', name: 'Colours', status: 'need', place: 'p:studio:shop', age: '1m', state: '', on: '', created: '' }], automations: {}, asks: {}, settings: [], overrides: {}, user: 'u' }),
+      chat: () => undefined,
+      watch: () => {},
+    })
+    const app = startApp({ source: worker as never, dist: '/nonexistent', port: 0 })
+    const home = placeId.home()
+    const said: string[] = []
+    const send = src.agents.send
+    const record = src.agents.records[home]
+    const modes = { ...src.places.modes }
+    src.agents.records[home] = { key: home, name: 'home', kind: 'codex', logs: [], cwd: '/', workspace: 'home', started: 1 }
+    src.agents.save()
+    src.agents.send = (async (k: string, text: string) => (k === home && said.push(text), { waiting: false })) as never
+    try {
+      delete src.places.modes[home]
+      expect(src.settings.forwardedNews()).toBe(false)
+      const l = src.peers!.adopt('studio', `http://127.0.0.1:${app.port}`)
+      await until(() => l.ws?.readyState === WebSocket.OPEN)
+      // a task's news stops at the link, even one this home asked for; its machine's health still comes
+      worker.emit('news', { place: 'p:studio:shop', line: 'ST-1 is ready to merge', kind: 'ready', about: { task: 'ST-1', event: 'ready' } })
+      worker.emit('news', { place: 'p:studio:shop', line: 'ST-3 is ready to merge', kind: 'ready', about: { task: 'ST-3', event: 'ready', requester: home } })
+      worker.emit('news', { place: 'p:studio:~', line: 'memory is 92% used', kind: 'health', about: { kind: 'memory', what: 'over' } })
+      await until(() => said.length > 0)
+      await Bun.sleep(150)
+      expect(said).toHaveLength(1)
+      expect(said[0]).toContain('memory is 92% used')
+      // turned on, the news comes once, and the task this home asked for still keeps to its mailbox
+      src.settings.set('home.forwardedNews', 'on')
+      worker.emit('news', { place: 'p:studio:shop', line: 'ST-1 is ready to merge', kind: 'ready', about: { task: 'ST-1', event: 'ready' } })
+      worker.emit('news', { place: 'p:studio:shop', line: 'ST-3 is ready to merge', kind: 'ready', about: { task: 'ST-3', event: 'ready', requester: home } })
+      await until(() => said.some((t) => t.includes('ST-1 is ready to merge')))
+      await Bun.sleep(150)
+      expect(said.filter((t) => t.includes('ST-1 is ready to merge'))).toHaveLength(1)
+      expect(said.filter((t) => t.includes('ST-3 is ready to merge'))).toHaveLength(0)
+    } finally {
+      src.agents.send = send
+      if (record) src.agents.records[home] = record
+      else delete src.agents.records[home]
+      src.agents.save()
+      src.places.modes = modes
       src.settings.set('home.forwardedNews', null)
       app.stop(true)
     }
