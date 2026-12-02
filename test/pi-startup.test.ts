@@ -1,14 +1,14 @@
 // Integration at the startup/readOn and chat-pagination seams. CI only: never run on the live machine.
-import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+// A temp home for this process, kept for the whole run: test files share one process and one home (never the real one).
 const home = mkdtempSync(join(tmpdir(), 'pi-startup-'))
 process.env.SHEPHERDR_HOME = home
 const { Chats } = await import('../server/live/chats.ts')
 const { PiHistory } = await import('../server/live/readers/pi-history.ts')
-afterAll(() => rmSync(home, { recursive: true, force: true }))
 
 const line = (id: string, text: string, at = 0) => JSON.stringify({ type: 'message', id, timestamp: new Date(1_700_000_000_000 + at).toISOString(), message: { role: 'user', content: text } }) + '\n'
 const cache = join(home, 'cache')
@@ -64,12 +64,13 @@ describe('Pi startup and browsing', () => {
   test('a reaction newer than its target joins the older page that has it', async () => {
     const file = join(home, 'reacted.jsonl')
     const base = 1_700_000_000_000
-    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`r${i}`, `Message ${i}`, i * 60_000)).join('') + JSON.stringify({ type: 'message', id: 'reaction', timestamp: new Date(base + 1300 * 60_000).toISOString(), message: { role: 'user', content: [{ type: 'text', text: '<reaction from="Elias" emoji="👍" to="Message 300"/>' }] } }) + '\n')
+    // 1,200 messages: the recent window keeps the newest 1,000, so Message 50 is only on an older page.
+    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`r${i}`, `Message ${i}`, i * 60_000)).join('') + JSON.stringify({ type: 'message', id: 'reaction', timestamp: new Date(base + 1300 * 60_000).toISOString(), message: { role: 'user', content: [{ type: 'text', text: '<reaction from="Elias" emoji="👍" to="Message 50"/>' }] } }) + '\n')
     const chats = chatsFor({ reacted: [file] })
     const c = await settled(chats, 'reacted')
-    expect(c.messages.find((m) => m.text === 'Message 300')).toBeUndefined()
+    expect(c.messages.find((m) => m.text === 'Message 50')).toBeUndefined()
     const page = await chats.older('reacted', c.history!.before!)
-    const target = page.messages.find((m) => m.text === 'Message 300')
+    const target = page.messages.find((m) => m.text === 'Message 50')
     expect(target?.reactions).toEqual([{ emoji: '👍', by: 'me' }])
   })
 
@@ -79,14 +80,15 @@ describe('Pi startup and browsing', () => {
     writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`c${i}`, `Entry ${i}`, i * 60_000)).join(''))
     const chats = chatsFor({ cards: [file] })
     const c = await settled(chats, 'cards')
-    chats.post('cards', { id: 'card:old', at: base + 300 * 60_000 + 30_000, card: { id: 'card:old', task: 'SHEP-1', text: 'is merged' } })
+    // Kept where post writes it, without touching this machine's chat logs.
+    chats.log('cards').posted.push({ id: 'card:old', at: base + 50 * 60_000 + 30_000, card: { id: 'card:old', task: 'SHEP-1', text: 'is merged' } })
     expect(chats.chat('cards').messages.some((m) => m.id === 'card:old')).toBe(true)
     const page = await chats.older('cards', c.history!.before!)
     const texts = page.messages.map((m) => m.text ?? '')
     expect(texts).toContain('SHEP-1 is merged')
-    expect(texts.indexOf('Entry 300')).toBeLessThan(texts.indexOf('SHEP-1 is merged'))
-    expect(texts.indexOf('SHEP-1 is merged')).toBeLessThan(texts.indexOf('Entry 301'))
-    expect(page.transcript).toContain(page.messages.find((m) => m.text === 'Entry 300')!.id)
+    expect(texts.indexOf('Entry 50')).toBeLessThan(texts.indexOf('SHEP-1 is merged'))
+    expect(texts.indexOf('SHEP-1 is merged')).toBeLessThan(texts.indexOf('Entry 51'))
+    expect(page.transcript).toContain(page.messages.find((m) => m.text === 'Entry 50')!.id)
     expect(page.transcript).not.toContain('card:old')
   })
 
