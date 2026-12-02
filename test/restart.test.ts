@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { asRecorded, fitHarness, harnessProblem, harnessWords, launchHarness, recentChat, restartHint, restartInfo, sameHarness } from '../server/live/restart.ts'
 import { setModels, TABLE } from '../server/live/models.ts'
-import { finalNoteAsk, restartLine, resumedLine } from '../server/live/prompts.ts'
+import { finalNoteAsk, restartLine, resumedLine, switchNoteAsk } from '../server/live/prompts.ts'
 
 describe('the restart hint', () => {
   test('says the first that differs: the CLI, the model, the effort', () => {
@@ -82,6 +82,29 @@ describe('what the agent is told', () => {
 
   test('its own CLI resumes: carry on, or say nothing', () => {
     expect(resumedLine('Claude Code (Opus 5.5, high)')).toContain('<no-reply>restarted</no-reply>')
+  })
+
+  test('a coordinator taking over on another CLI gets the last note it wrote, once, within its cap', () => {
+    const ask = switchNoteAsk('Codex')
+    expect(ask).toContain('switching this chat to Codex')
+    expect(ask).toContain('about to be replaced')
+    expect(ask).toContain('Reply with the note alone')
+    const text = restartLine({ from: 'pi', to: 'Codex', note: 'Done: one. In flight: two. Next: three.', chat: 'Human: switch it' })
+    expect(text).toContain('The coordinator that ran it before you wrote:\n\nDone: one. In flight: two. Next: three.')
+    expect(text).toContain('The chat so far, latest last:\n\nHuman: switch it')
+    // a note is not its ask, and never a credential
+    expect(text).not.toContain(ask)
+    expect(restartLine({ from: 'pi', to: 'Codex', note: 'key sk-abcdefghijklmnopqrstuvwxyz' })).toContain('[redacted]')
+    const cut = restartLine({ from: 'pi', to: 'Codex', note: 'n'.repeat(5000) })
+    expect(cut).toContain('… (cut)')
+    expect(cut.length).toBeLessThan(1200)
+  })
+
+  test("a task's package carries no coordinator note: a note and a chat are the coordinator's alone", () => {
+    const task = restartLine({ from: 'pi', to: 'Codex', note: 'NOTE-WORDS', chat: 'CHAT-WORDS', handoff: { brief: 'B' } })
+    expect(task).not.toContain('NOTE-WORDS')
+    expect(task).not.toContain('CHAT-WORDS')
+    expect(task).not.toContain('The coordinator that ran it before you wrote:')
   })
 })
 
