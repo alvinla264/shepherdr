@@ -101,10 +101,11 @@ export function restartInfo(o: { role: 'task' | 'coordinator'; space?: string; o
 }
 
 /** a chat's last words, latest last, for an agent taking over: yours and its agent's (as `them`), each cut short;
- *  cards and the brief (`skip`) left out */
-export function recentChat(messages: Message[], them: string, skip?: string) {
+ *  cards and the brief (`skip`, one message or several) left out */
+export function recentChat(messages: Message[], them: string, skip?: string | (string | undefined)[]) {
+  const skips = (typeof skip === 'string' ? [skip] : (skip ?? [])).filter((s): s is string => !!s)
   return messages
-    .filter((m) => m.text && !m.card && m.text.trim() !== skip)
+    .filter((m) => m.text && !m.card && !skips.includes(m.text.trim()))
     .slice(-12)
     .map((m) => `${m.who === 'you' ? 'Human' : them}: ${m.text!.length > 400 ? `${m.text!.slice(0, 400)}…` : m.text}`)
     .join('\n\n')

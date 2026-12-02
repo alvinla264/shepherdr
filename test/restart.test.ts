@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { asRecorded, fitHarness, harnessProblem, harnessWords, launchHarness, recentChat, restartHint, restartInfo, sameHarness } from '../server/live/restart.ts'
 import { setModels, TABLE } from '../server/live/models.ts'
-import { finalNoteAsk, restartLine, resumedLine, switchNoteAsk } from '../server/live/prompts.ts'
+import { finalNoteAsk, restartLine, resumedLine, switchNoteAsk, switchNoteIn } from '../server/live/prompts.ts'
 
 describe('the restart hint', () => {
   test('says the first that differs: the CLI, the model, the effort', () => {
@@ -50,6 +50,8 @@ describe('what the agent is told', () => {
       'The brief',
     )
     expect(chat).toBe('Human: Use blue\n\nClaude Code: On it')
+    // the note it wrote, and that sentence alone, are left out of the chat it follows
+    expect(recentChat([{ id: '1', who: 'you', text: 'a', at: 1 }, { id: '2', who: 'agent', text: 'b', at: 2 }] as never, 'pi', ['a', 'b'])).toBe('')
     const task = restartLine({
       from: 'Claude Code',
       to: 'Codex (GPT-6-Sol, high)',
@@ -88,16 +90,27 @@ describe('what the agent is told', () => {
     const ask = switchNoteAsk('Codex')
     expect(ask).toContain('switching this chat to Codex')
     expect(ask).toContain('about to be replaced')
+    expect(ask).toContain('starting with HANDOFF:')
     expect(ask).toContain('Reply with the note alone')
     const text = restartLine({ from: 'pi', to: 'Codex', note: 'Done: one. In flight: two. Next: three.', chat: 'Human: switch it' })
     expect(text).toContain('The coordinator that ran it before you wrote:\n\nDone: one. In flight: two. Next: three.')
     expect(text).toContain('The chat so far, latest last:\n\nHuman: switch it')
-    // a note is not its ask, and never a credential
-    expect(text).not.toContain(ask)
+    // a note is never a credential
     expect(restartLine({ from: 'pi', to: 'Codex', note: 'key sk-abcdefghijklmnopqrstuvwxyz' })).toContain('[redacted]')
     const cut = restartLine({ from: 'pi', to: 'Codex', note: 'n'.repeat(5000) })
     expect(cut).toContain('… (cut)')
     expect(cut.length).toBeLessThan(1200)
+  })
+
+  test('only a reply marked as its note is taken for one, however fresh the other words are', () => {
+    expect(switchNoteIn('HANDOFF: done: one. Next: two.')).toBe('done: one. Next: two.')
+    // a preamble before it is dropped, and markdown around the word is let through
+    expect(switchNoteIn('Here is the note.\n**HANDOFF:** done: one.\nNext: two.')).toBe('done: one.\nNext: two.')
+    expect(switchNoteIn('## handoff - done: one')).toBe('done: one')
+    // its turn was on something else: no note at all
+    expect(switchNoteIn('I finished the queue task; the retry test is next.')).toBeUndefined()
+    expect(switchNoteIn('Handoffs are covered in the docs.')).toBeUndefined()
+    expect(switchNoteIn('HANDOFF:')).toBeUndefined()
   })
 
   test("a task's package carries no coordinator note: a note and a chat are the coordinator's alone", () => {

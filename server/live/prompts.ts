@@ -180,7 +180,22 @@ export function finalNoteAsk(to: string) {
 
 /** asked of a space's coordinator once before another CLI takes its chat over: a note for the one that starts there */
 export function switchNoteAsk(to: string) {
-  return `The human is switching this chat to ${to}, so this coordinator is about to be replaced. Write your handoff note for whoever takes over now: what is done, what is in flight, what is next and the blockers, in a few lines. Reply with the note alone, then end your turn.`
+  return `The human is switching this chat to ${to}, so this coordinator is about to be replaced. Write your handoff note for whoever takes over now: what is done, what is in flight, what is next and the blockers, in a few lines, starting with HANDOFF:. Reply with the note alone, then end your turn.`
+}
+
+/** the word a note at a CLI switch starts with, on a line of its own, as passable as a CLI's markdown makes it */
+const MARKED = /^[\s*_`#>\-]*handoff\b[\s*_`]*[:\-–—]?[ \t]*/im
+
+/**
+ * The note in a reply: what follows HANDOFF: on its first marked line, to the end of the reply; nothing when the reply
+ * isn't one. An agent asked for its note can be mid-turn on something else, or answer the ask and something else at
+ * once: the mark is what tells a note from whatever else its chat says at the switch.
+ */
+export function switchNoteIn(reply: string): string | undefined {
+  const at = MARKED.exec(reply)
+  if (!at) return undefined
+  const note = reply.slice(at.index + at[0].length).trim()
+  return note || undefined
 }
 
 /** asked of a space's coordinator before its folder moves: a note for the one that starts there */
