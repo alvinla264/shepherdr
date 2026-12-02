@@ -591,7 +591,26 @@ export const cardMessage = (card: UpdateCard, at?: number): Message => ({
   card,
 })
 
+export interface ChatHistory {
+  generation: string
+  before?: string
+  rebuilding?: boolean
+  error?: string
+}
+
+export interface ChatHistoryPage {
+  generation: string
+  messages: Message[]
+  /** the ids of its messages that came from the transcript: an overlap with the recent window keeps the recent copy */
+  transcript?: string[]
+  before?: string
+  reset?: boolean
+  error?: string
+}
+
 export interface Chat {
+  /** Disposable Pi history: only verified recent events, with older pages loaded on demand. */
+  history?: ChatHistory
   key: string
   /** the agent's and yours, and Shepherdr's update cards among them */
   messages: Message[]

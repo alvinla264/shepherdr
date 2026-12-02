@@ -17,6 +17,7 @@ import { dayLabel } from './days.ts'
 import { FindBar, openFind } from './find.tsx'
 import { Fold } from './fold.tsx'
 import { Window, type RowInfo } from './window.tsx'
+import { useHistory } from './history.tsx'
 import { Markdown } from './markdown.tsx'
 import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } from './reply.ts'
 import { typing, working } from './typing.ts'
@@ -1226,7 +1227,7 @@ const Messages = memo(function Messages({ chat, from }: { chat: Chat; from: stri
   const outbox = useStore((s) => s.outbox)
   type Item = { at: number; msg: Message; out?: Outgoing; last?: boolean } | { at: number; album: Message[]; out?: Outgoing; last?: boolean }
   const items: Item[] = chat.messages.map((msg) => ({ at: msg.at ?? 0, msg }))
-  items.sort((a, b) => a.at - b.at)
+  if (!chat.history) items.sort((a, b) => a.at - b.at)
   // what you just sent comes last, in one list with the rest: when it comes back it keeps its place in the list, so
   // nothing is drawn again (a picture doesn't load twice)
   for (const out of outbox) {
@@ -2609,6 +2610,7 @@ function StickToBottom({ chatKey, children }: { chatKey: string; children: React
 function ChatView({ chatKey, placeholder, unreachable }: { chatKey: string; placeholder: string; unreachable?: string }) {
   const from = useStore((s) => chatName(s.snap!, chatKey))
   const chat = useChat(chatKey)
+  const history = useHistory(chat ?? { key: chatKey, cli: 'Claude Code', messages: [] })
   const override = useUI((u) => registry.chatBody.find((b) => b.when(u, chatKey)))
   if (override) return <override.View chatKey={chatKey} />
   return (
@@ -2622,7 +2624,8 @@ function ChatView({ chatKey, placeholder, unreachable }: { chatKey: string; plac
             </div>
           </div>
         ) : null}
-        <Messages chat={chat ?? { key: chatKey, cli: 'Claude Code', messages: [] }} from={from} />
+        {history.controls}
+        <Messages chat={history.chat} from={from} />
       </StickToBottom>
       <Composer chatKey={chatKey} placeholder={placeholder} cli={chat?.cli ?? 'Claude Code'} />
     </DropFiles>

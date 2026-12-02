@@ -28,6 +28,104 @@ const scroll = (page: import('playwright-core').Page) =>
 const drawn = (page: import('playwright-core').Page) => page.locator('[data-messages] [data-msg]').count()
 
 describe.skipIf(!browser)('a chat with hundreds of messages', () => {
+  test('loads older Pi messages on upward scroll, shows progress, keeps the anchor, and drops invalidated pages', async () => {
+    const key = 'p:vm-str:~'
+    const base = Date.UTC(2026, 4, 1, 12, 23)
+    const message = (i: number): Message => ({ id: `paged-${i}`, who: 'agent', text: `History message ${i}`, at: base + i * 60_000 })
+    world.chats[key].messages = Array.from({ length: 150 }, (_, i) => message(i + 150))
+    world.chats[key].history = { generation: 'one', before: 'older', rebuilding: true }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const ids = Array.from({ length: 150 }, (_, i) => `paged-${i}`)
+    await page.route('**/api/chat-history?**', async (route) => {
+      await gate
+      await route.fulfill({ json: { generation: 'one', messages: ids.map((_, i) => message(i)), transcript: ids } })
+    })
+    await page.goto(url())
+    await page.locator('[data-msg="paged-299"]').waitFor({ timeout: 30_000 })
+    expect(await page.getByRole('status').filter({ hasText: 'Rebuilding history' }).count()).toBe(1)
+    await page.evaluate(() => { (document.querySelector('[data-messages]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop = 0 })
+    await page.getByText('Loading older history…', { exact: true }).waitFor()
+    await page.locator('[data-msg="paged-150"]').waitFor()
+    const before = await page.locator('[data-msg="paged-150"]').boundingBox()
+    release()
+    await page.getByText('Loading older history…', { exact: true }).waitFor({ state: 'hidden' })
+    const after = await page.locator('[data-msg="paged-150"]').boundingBox()
+    expect(Math.abs(after!.y - before!.y)).toBeLessThan(3)
+    expect(await page.locator('[data-msg="paged-150"]').count()).toBe(1)
+    await page.evaluate(() => { (document.querySelector('[data-messages]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop = 0 })
+    await page.locator('[data-msg="paged-0"]').waitFor()
+    world.chats[key].messages = [message(999)]
+    world.chats[key].history = { generation: 'two', rebuilding: true }
+    ;(world as unknown as { emit(e: string, k: string): void }).emit('chat', key)
+    await page.locator('[data-msg="paged-999"]').waitFor()
+    expect(await page.locator('[data-msg="paged-0"]').count()).toBe(0)
+    expect(await page.getByRole('button', { name: 'Load older history', exact: true }).count()).toBe(0)
+    delete world.chats[key].history
+    await page.close()
+  }, 30_000)
+
+  test('successive older pages keep transcript order when timestamps are missing', async () => {
+    const key = 'p:vm-str:~'
+    const message = (i: number): Message => ({ id: `undated-${i}`, who: 'agent', text: `Undated ${i}` })
+    world.chats[key].messages = [message(4), message(5)]
+    world.chats[key].history = { generation: 'undated', before: 'page-two' }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => {
+      const second = new URL(route.request().url()).searchParams.get('before') === 'page-two'
+      const messages = second ? [message(2), message(3)] : [message(0), message(1)]
+      return route.fulfill({ json: { generation: 'undated', messages, transcript: messages.map((m) => m.id), before: second ? 'page-one' : undefined } })
+    })
+    await page.goto(url())
+    await page.locator('[data-msg="undated-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="undated-2"]').waitFor()
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="undated-0"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(Array.from({ length: 6 }, (_, i) => `undated-${i}`))
+    delete world.chats[key].history
+    await page.close()
+  })
+
+  test('rebuilding can expand across loaded pages without misordering overlaps or clock jumps', async () => {
+    const key = 'p:vm-str:~'
+    const message = (i: number): Message => ({ id: `overlap-${i}`, who: 'agent', text: `Overlap ${i}`, at: Date.UTC(2026, 4, 1) - i * 60_000 })
+    world.chats[key].messages = [message(4), message(5)]
+    world.chats[key].history = { generation: 'overlap', before: 'overlap-page', rebuilding: true }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'overlap', messages: [message(2), message(3)], transcript: [message(2).id, message(3).id] } }))
+    await page.goto(url())
+    await page.locator('[data-msg="overlap-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="overlap-2"]').waitFor()
+    world.chats[key].messages = Array.from({ length: 6 }, (_, i) => message(i))
+    world.chats[key].history = { generation: 'overlap' }
+    ;(world as unknown as { emit(e: string, k: string): void }).emit('chat', key)
+    await page.locator('[data-msg="overlap-0"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(Array.from({ length: 6 }, (_, i) => `overlap-${i}`))
+    delete world.chats[key].history
+    await page.close()
+  })
+
+  test('a card inside an older page keeps its place and is not repeated from the recent window', async () => {
+    const key = 'p:vm-str:~'
+    const at = (i: number) => Date.UTC(2026, 4, 1, 12) + i * 60_000
+    const msg = (i: number): Message => ({ id: `cardpage-${i}`, who: 'agent', text: `Card page ${i}`, at: at(i) })
+    const card: Message = { id: 'card:inside', who: 'agent', at: at(1.5), text: 'SHEP-3 is merged', card: { id: 'card:inside', task: 'SHEP-3', text: 'is merged' } }
+    world.chats[key].messages = [card, msg(4), msg(5)]
+    world.chats[key].history = { generation: 'cardpage', before: 'cardpage-old' }
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    await page.route('**/api/chat-history?**', (route) => route.fulfill({ json: { generation: 'cardpage', messages: [msg(1), card, msg(2)], transcript: [msg(1).id, msg(2).id] } }))
+    await page.goto(url())
+    await page.locator('[data-msg="cardpage-5"]').waitFor({ timeout: 30_000 })
+    await page.getByRole('button', { name: 'Load older history', exact: true }).click()
+    await page.locator('[data-msg="cardpage-1"]').waitFor()
+    expect(await page.locator('[data-messages] [data-msg]').evaluateAll((els) => els.map((el) => el.getAttribute('data-msg')))).toEqual(['cardpage-1', 'card:inside', 'cardpage-2', 'cardpage-4', 'cardpage-5'])
+    delete world.chats[key].history
+    await page.close()
+  })
+
   test('draws only what is near what shows, follows the scroll to either end, and jumps to a message far down it (phone)', async () => {
     const key = 'p:vm-str:~'
     // the same minute twice, then another: what a time must say, without depending on this machine's clock settings

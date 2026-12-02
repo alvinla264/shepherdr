@@ -1,0 +1,433 @@
+// Disposable, file-local Pi history. All transcript work is driven one PIECE at a time by Chats.readOn.
+import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PiReader, type PiCheckpoint } from './pi.ts'
+import type { LogEvent } from './types.ts'
+
+export const PI_PIECE = 2 << 20
+export const PI_RECENT = 2000
+export const PI_PAGE = 500
+/** The first reverse search may need more work; it stays visibly rebuilding, never silently skips a record. */
+export const PI_RECENT_BUDGET = 8 << 20
+const CACHE_MAX = 16 << 20
+const VERSION = 1
+
+type Stamp = { dev: string; ino: string; size: number; mtime: string; ctime: string }
+export type PiPosition = { offset: number; end: number; index: number }
+export type PiLocated = PiPosition & { event: LogEvent }
+interface Cache {
+  version: number
+  file: string
+  stamp: Stamp
+  digest: string
+  edge: string
+  complete: number
+  state: PiCheckpoint
+  recent: PiLocated[]
+  window: number
+  tokens: number
+  runtime: LogEvent[]
+}
+
+const stampOf = (s: ReturnType<typeof statSync>): Stamp => {
+  // Callers use bigint stats, preserving nanosecond changes even for same-size rewrites.
+  const b = s as unknown as { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }
+  return { dev: String(b.dev), ino: String(b.ino), size: Number(b.size), mtime: String(b.mtimeNs), ctime: String(b.ctimeNs) }
+}
+const stamp = (file: string) => stampOf(statSync(file, { bigint: true }) as unknown as ReturnType<typeof statSync>)
+const same = (a?: Stamp, b?: Stamp) => !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
+const identity = (a: Stamp, b: Stamp) => a.dev === b.dev && a.ino === b.ino
+const sha = (s: string | Buffer) => createHash('sha256').update(s).digest('hex')
+const position = (e: PiLocated): PiPosition => ({ offset: e.offset, end: e.end, index: e.index })
+const merged = (a: PiLocated[], b: PiLocated[], limit: number): PiLocated[] => {
+  if (!limit) return []
+  const byPosition = new Map([...a, ...b].map((e) => [`${e.offset}:${e.index}`, e]))
+  return [...byPosition.values()].sort((a, b) => a.offset - b.offset || a.index - b.index).slice(-limit)
+}
+
+/** A stable piece from the named file, not a descriptor left behind by a replacement. */
+function readPiece(file: string, expected: Stamp, from: number, length: number): Buffer {
+  let fd: number | undefined
+  try {
+    if (!same(stamp(file), expected)) throw new Error('Transcript changed')
+    fd = openSync(file, 'r')
+    if (!same(stampOf(fstatSync(fd, { bigint: true }) as unknown as ReturnType<typeof statSync>), expected)) throw new Error('Transcript replaced')
+    const data = Buffer.alloc(length)
+    let got = 0
+    while (got < length) {
+      const n = readSync(fd, data, got, length - got, from + got)
+      if (!n) throw new Error('Transcript truncated')
+      got += n
+    }
+    if (!same(stampOf(fstatSync(fd, { bigint: true }) as unknown as ReturnType<typeof statSync>), expected) || !same(stamp(file), expected)) throw new Error('Transcript changed')
+    return data
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+function edge(file: string, s: Stamp): string {
+  const n = Math.min(s.size, 4096)
+  return sha(Buffer.concat([readPiece(file, s, 0, n), readPiece(file, s, Math.max(0, s.size - n), n)]))
+}
+
+interface Row { offset: number; end: number; events: LogEvent[]; resolved: boolean; id: string; at: number }
+
+/** Reverse JSONL records. Fragments stay as buffers until the preceding newline is known (including UTF-8/CRLF). */
+class Backward {
+  pos: number
+  done = false
+  bytes = 0
+  private trailing: boolean
+  private end: number
+  private fragments: Buffer[] = []
+  private rows: Row[] = [] // newest first
+  private pending?: Row
+  private count = 0
+  /** Resolved events newer than the unresolved assistant; older runtime records cannot justify dropping it. */
+  private pendingNewer = 0
+
+  constructor(private file: string, private source: Stamp, private limit: number, private before?: PiPosition) {
+    this.pos = this.end = before?.end ?? source.size
+    this.trailing = !before
+    if (!this.pos) this.done = true
+  }
+
+  private line(data: Buffer, offset: number, end: number) {
+    let value: any
+    const text = data.toString('utf8').replace(/\r$/, '')
+    try { value = JSON.parse(text) } catch { return }
+    if (!value || typeof value !== 'object') return
+    const role = value?.type === 'message' ? value.message?.role : undefined
+    if (role === 'user' || role === 'assistant') {
+      if (this.pending) {
+        if (role === 'assistant' && value.message.stopReason && value.message.stopReason !== 'toolUse') {
+          this.pending.events.unshift({ kind: 'turn-start', id: `start-${this.pending.id}`, at: this.pending.at })
+        }
+        this.pending.resolved = true
+        this.count += this.selected(this.pending).length
+      }
+      this.pending = undefined
+    }
+    const reader = new PiReader()
+    reader.restore(this.file, { session: offset !== 0, ended: false })
+    const events = reader.parse([{ text, offset }], this.file)
+    const row: Row = { offset, end, events, resolved: role !== 'assistant', id: String(value.id ?? `m${offset}`), at: Date.parse(value.timestamp ?? '') || (typeof value.message?.timestamp === 'number' ? value.message.timestamp : 0) }
+    if (events.length || role === 'assistant') this.rows.push(row)
+    if (role === 'assistant') { this.pending = row; this.pendingNewer = this.count }
+    else this.count += this.selected(row).length
+  }
+
+  step(max: number): number {
+    if (this.done) return 0
+    const from = Math.max(0, this.pos - max)
+    const data = readPiece(this.file, this.source, from, this.pos - from)
+    this.bytes += data.length
+    this.pos = from
+    let right = data.length
+    if (this.trailing) {
+      const nl = data.lastIndexOf(10)
+      if (nl < 0) {
+        if (!from) this.done = true // the file consists only of an incomplete record
+        return data.length
+      }
+      this.trailing = false
+      this.end = from + nl + 1
+      right = nl
+    }
+    for (let nl = data.lastIndexOf(10, right - 1); nl >= 0 && right > 0; nl = data.lastIndexOf(10, right - 1)) {
+      const parts = [data.subarray(nl + 1, right), ...this.fragments.reverse()]
+      this.line(parts.length === 1 ? parts[0]! : Buffer.concat(parts), from + nl + 1, this.end)
+      this.fragments = []
+      this.end = from + nl + 1
+      right = nl
+      if (this.count >= this.limit && (!this.pending || this.pendingNewer >= this.limit)) { this.done = true; break }
+    }
+    if (!this.done) {
+      if (right) this.fragments.push(Buffer.from(data.subarray(0, right)))
+      if (!from) {
+        if (this.fragments.length) this.line(Buffer.concat(this.fragments.reverse()), 0, this.end)
+        if (this.pending) this.pending.resolved = true // BOF: the parser's initial ended state is false
+        this.fragments = []
+        this.done = true
+      }
+    }
+    return data.length
+  }
+
+  private selected(r: Row): PiLocated[] {
+    return r.resolved ? r.events.map((event, index) => ({ event, offset: r.offset, end: r.end, index }))
+      .filter((e) => !this.before || e.offset < this.before.offset || (e.offset === this.before.offset && e.index < this.before.index)) : []
+  }
+
+  result(): PiLocated[] {
+    return this.rows.slice().reverse().flatMap((r) => this.selected(r)).slice(-this.limit)
+  }
+}
+
+/** Forward checkpoint/digest rebuild, or tail-only parsing after a verified persisted prefix. */
+class Forward {
+  pos = 0
+  complete = 0
+  recent: PiLocated[] = []
+  tokens = 0
+  runtime: LogEvent[] = []
+  reader = new PiReader()
+  hash: Hash = createHash('sha256')
+  hashFrom = 0
+  private fragments: Buffer[] = []
+
+  constructor(private file: string, readonly source: Stamp, public limit: number, cache?: Cache, hash?: Hash) {
+    if (cache && hash) {
+      this.pos = this.complete = cache.complete
+      this.reader.restore(file, cache.state)
+      this.recent = cache.recent
+      this.tokens = cache.tokens
+      this.runtime = cache.runtime
+      this.hash = hash
+      this.hashFrom = cache.stamp.size
+    }
+  }
+
+  get done() { return this.pos >= this.source.size }
+
+  step(max: number): number {
+    const start = this.pos
+    const data = readPiece(this.file, this.source, start, Math.min(max, this.source.size - start))
+    this.pos += data.length
+    if (this.pos > this.hashFrom) this.hash.update(data.subarray(Math.max(0, this.hashFrom - start)))
+    let from = 0
+    for (let nl = data.indexOf(10); nl >= 0; nl = data.indexOf(10, from)) {
+      const part = data.subarray(from, nl)
+      const text = (this.fragments.length ? Buffer.concat([...this.fragments, part]) : part).toString('utf8').replace(/\r$/, '')
+      const offset = this.complete
+      this.complete = start + nl + 1
+      this.fragments = []
+      const events = this.reader.parse([{ text, offset }], this.file)
+      events.forEach((event, index) => {
+        this.recent.push({ event, offset, end: this.complete, index })
+        if (event.kind === 'usage') this.tokens += event.tokens
+        if (event.kind === 'runtime') {
+          for (const field of ['model', 'effort'] as const) if (event.runtime[field] !== undefined) {
+            this.runtime = this.runtime.filter((e) => e.kind !== 'runtime' || e.runtime[field] === undefined)
+            this.runtime.push({ ...event, runtime: { source: 'session', at: event.at, [field]: event.runtime[field] } })
+          }
+        }
+      })
+      from = nl + 1
+    }
+    if (from < data.length) this.fragments.push(Buffer.from(data.subarray(from)))
+    if (this.recent.length > this.limit) this.recent = this.limit ? this.recent.slice(-this.limit) : []
+    return data.length
+  }
+}
+
+export class PiHistory {
+  recent: PiLocated[] = []
+  runtime: LogEvent[] = []
+  tokens = 0
+  /** Forward parse work at the cache seam (excludes bounded reverse search and fingerprint-only reads). */
+  parsedBytes = 0
+  error?: string
+  private source?: Stamp
+  private cached?: Cache
+  private reverse?: Backward
+  private forward?: Forward
+  private verify?: { pos: number; hash: Hash }
+  private loaded = false
+  private ready = false
+  private recentReady = false
+  private cacheAttempted = false
+  private limit = PI_RECENT
+  private retryAt = 0
+  private tailOnly = false
+  private revision = 0
+
+  constructor(readonly file: string, private dir: string) { this.refresh() }
+
+  get generation(): string { return sha(JSON.stringify([this.source ?? 'missing', this.revision])) }
+  get rebuilding() { return !this.ready || !this.recentReady }
+  get behind() { return !!this.source && !this.error && this.rebuilding }
+
+  /** Allocate one chat's window across its files, newest first. Older files keep summaries, not event arrays. */
+  retain(limit: number) {
+    limit = Math.max(0, Math.min(PI_RECENT, limit))
+    if (limit === this.limit) return false
+    const grow = limit > this.limit
+    this.limit = limit
+    this.recent = limit ? this.recent.slice(-limit) : []
+    if (this.cached) { this.cached = { ...this.cached, recent: limit ? this.cached.recent.slice(-limit) : [], window: Math.min(this.cached.window, limit) } }
+    if (this.forward) { this.forward.limit = limit; this.forward.recent = limit ? this.forward.recent.slice(-limit) : [] }
+    if (this.source && this.loaded) {
+      this.reverse = limit ? new Backward(this.file, this.source, limit) : undefined
+      if (grow) this.recentReady = false
+      if (!limit) this.recentReady = true
+    }
+    return true
+  }
+  get before(): PiPosition | undefined { const first = this.recent[0]; return first && (first.offset > 0 || first.index > 0) ? position(first) : undefined }
+  get pastInitialBudget() { return (this.reverse?.bytes ?? 0) >= PI_RECENT_BUDGET && !this.recentReady }
+
+  /** Metadata only: callers can invalidate visible data immediately without parsing at startup. */
+  refresh(): boolean {
+    let next: Stamp | undefined
+    try { next = stamp(this.file) } catch { /* unavailable, not an empty successful read */ }
+    if ((this.source || this.error) && (same(next, this.source) || (!next && !this.source)) && (!this.error || Date.now() < this.retryAt)) return false
+    const old = this.source
+    this.source = next
+    this.recent = []
+    this.runtime = []
+    this.tokens = 0
+    this.ready = this.recentReady = this.tailOnly = false
+    this.reverse = this.forward = this.verify = undefined
+    this.loaded = false
+    this.error = next ? undefined : 'Transcript unavailable; retrying.'
+    this.retryAt = next ? 0 : Date.now() + 1000
+    if (old && next && !identity(old, next)) this.cached = undefined
+    return true
+  }
+
+  private cachePath(s: Stamp) { return join(this.dir, `${sha(JSON.stringify([this.file, s.dev, s.ino]))}.json`) }
+
+  private load(s: Stamp): Cache | undefined {
+    try {
+      const path = this.cachePath(s)
+      if (statSync(path).size > CACHE_MAX) return
+      const envelope = JSON.parse(readFileSync(path, 'utf8'))
+      if (envelope.version !== VERSION || typeof envelope.payload !== 'string' || sha(envelope.payload) !== envelope.digest) return
+      const c: Cache = JSON.parse(envelope.payload)
+      if (c.version !== VERSION || c.file !== this.file || !identity(c.stamp, s) || !Number.isSafeInteger(c.stamp.size) || c.stamp.size < 0 ||
+        !Number.isSafeInteger(c.complete) || c.complete < 0 || c.complete > c.stamp.size || !/^[a-f0-9]{64}$/.test(c.digest) ||
+        typeof c.state?.ended !== 'boolean' || typeof c.state.session !== 'boolean' || !Array.isArray(c.recent) || c.recent.length > PI_RECENT ||
+        !Number.isSafeInteger(c.window) || c.window < 0 || c.window > PI_RECENT || !Number.isFinite(c.tokens) || c.tokens < 0 || !Array.isArray(c.runtime) || c.runtime.length > 2) return
+      if (c.recent.some((e) => !Number.isSafeInteger(e.offset) || !Number.isSafeInteger(e.end) || !Number.isSafeInteger(e.index) || e.offset < 0 || e.end > c.complete || e.offset >= e.end || e.index < 0 || !e.event || typeof e.event.id !== 'string' || typeof e.event.kind !== 'string')) return
+      return c
+    } catch { return }
+  }
+
+  private save(c: Cache) {
+    let temp: string | undefined
+    try {
+      const payload = JSON.stringify(c)
+      if (Buffer.byteLength(payload) > CACHE_MAX - 1024) return
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+      const path = this.cachePath(c.stamp)
+      temp = `${path}.${randomUUID()}.tmp`
+      writeFileSync(temp, JSON.stringify({ version: VERSION, digest: sha(payload), payload }), { mode: 0o600 })
+      renameSync(temp, path)
+    } catch { /* disposable: a read-only/full cache directory must never prevent reading the source */ }
+    finally { if (temp) try { unlinkSync(temp) } catch { /* renamed or never created */ } }
+  }
+
+  /** At most max transcript bytes. Cache reads and a bounded edge fingerprint are separate, non-parser work. */
+  step(max = PI_PIECE): { bytes: number; changed: boolean } {
+    max = Math.max(1, Math.min(PI_PIECE, max))
+    this.refresh()
+    const s = this.source
+    if (!s || (this.ready && this.recentReady) || this.error) return { bytes: 0, changed: false }
+    try {
+      if (!this.loaded) {
+        this.loaded = true
+        if (!this.cacheAttempted || !this.cached || !identity(this.cached.stamp, s)) {
+          this.cached = this.load(s)
+          this.cacheAttempted = true
+        }
+        const c = this.cached
+        if (c && same(c.stamp, s) && c.edge === edge(this.file, s)) {
+          this.recent = this.limit ? c.recent.slice(-this.limit) : []
+          this.cached = { ...c, recent: this.recent, window: Math.min(c.window, this.limit) }
+          this.runtime = c.runtime
+          this.tokens = c.tokens
+          this.ready = true
+          this.recentReady = c.window >= this.limit
+          if (!this.recentReady) this.reverse = new Backward(this.file, s, this.limit)
+          return { bytes: 0, changed: true }
+        }
+        if (c && identity(c.stamp, s) && s.size > c.stamp.size) this.verify = { pos: 0, hash: createHash('sha256') }
+        this.reverse = this.limit ? new Backward(this.file, s, this.limit) : undefined
+        this.recentReady = !this.limit
+      }
+      if (!this.recentReady && this.reverse && (!this.verify || this.reverse.bytes < PI_RECENT_BUDGET)) {
+        const bytes = this.reverse.step(max)
+        this.recent = this.reverse.result()
+        this.recentReady = this.reverse.done
+        if (this.recentReady && this.ready) this.reverse = undefined
+        return { bytes, changed: true }
+      }
+      if (this.verify && this.cached) {
+        const v = this.verify, c = this.cached
+        const data = readPiece(this.file, s, v.pos, Math.min(max, c.stamp.size - v.pos))
+        v.hash.update(data)
+        v.pos += data.length
+        if (v.pos === c.stamp.size) {
+          const valid = v.hash.copy().digest('hex') === c.digest
+          this.forward = new Forward(this.file, s, this.limit, valid ? c : undefined, valid ? v.hash : undefined)
+          this.tailOnly = valid
+          if (valid) {
+            this.recent = merged(c.recent, this.recent, this.limit)
+            if (c.window >= this.limit) { this.recentReady = true; this.reverse = undefined }
+          } else this.cached = undefined
+          this.verify = undefined
+        }
+        return { bytes: data.length, changed: false }
+      }
+      this.forward ??= new Forward(this.file, s, this.limit)
+      const bytes = this.forward.step(max)
+      this.parsedBytes += bytes
+      if (this.tailOnly) this.recent = merged(this.recent, this.forward.recent, this.limit)
+      if (this.forward.done) {
+        if (!same(stamp(this.file), s)) throw new Error('Transcript changed')
+        const f = this.forward
+        const c: Cache = { version: VERSION, file: this.file, stamp: s, edge: edge(this.file, s), digest: f.hash.digest('hex'), complete: f.complete, state: f.reader.checkpoint(this.file), recent: this.cached && this.cached.window < this.limit && this.reverse?.done ? this.reverse.result() : f.recent, window: this.limit, tokens: f.tokens, runtime: f.runtime }
+        this.cached = c
+        this.recent = c.recent
+        this.runtime = c.runtime
+        this.tokens = c.tokens
+        this.ready = this.recentReady = true
+        this.forward = undefined
+        this.reverse = undefined
+        this.save(c)
+      }
+      return { bytes, changed: this.tailOnly || this.ready }
+    } catch {
+      this.failed()
+      return { bytes: 0, changed: true }
+    }
+  }
+
+  private failed() {
+    // Failed validation is never a cache hit. Retry through the next pull, not a busy background error loop.
+    this.recent = []
+    this.runtime = []
+    this.tokens = 0
+    this.ready = this.recentReady = false
+    this.error = 'Transcript changed or could not be read; rebuilding.'
+    this.retryAt = Date.now() + 1000
+    this.revision++
+    this.loaded = false
+    this.reverse = this.forward = this.verify = undefined
+  }
+
+  /** A cursor belongs only to this file snapshot. Older pages are request-local, never retained recent history. */
+  async older(before: PiPosition | undefined, generation: string, limit = PI_PAGE): Promise<{ events: PiLocated[]; before?: PiPosition; reset?: boolean }> {
+    this.refresh()
+    const s = this.source
+    if (!s || generation !== this.generation || (before && (!Number.isSafeInteger(before.offset) || !Number.isSafeInteger(before.end) || !Number.isSafeInteger(before.index) || before.offset < 0 || before.end <= before.offset || before.end > s.size || before.index < 0))) return { events: [], reset: true }
+    const scan = new Backward(this.file, s, limit, before)
+    try {
+      while (!scan.done) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        scan.step(PI_PIECE)
+      }
+      if (!same(stamp(this.file), s)) return { events: [], reset: true }
+      const events = scan.result()
+      const first = events[0]
+      return { events, before: first && (first.offset > 0 || first.index > 0) ? position(first) : undefined }
+    } catch {
+      this.failed()
+      this.refresh()
+      return { events: [], reset: true }
+    }
+  }
+}

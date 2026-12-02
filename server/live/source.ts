@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { BODY_MAX, clip, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, sortPlaces } from '../../shared/order.ts'
-import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
+import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Overview, type Source, type SourceEvents } from '../source.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { ROOT } from '../root.ts'
@@ -561,6 +561,16 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (this.peers?.owner(key)) return this.peers.chat(key)
     const c = { ...this.chats.chat(key), restart: this.restartHintOf(key) }
     return key.includes('/') ? c : this.withAsks(c)
+  }
+
+  async history(key: string, before: string): Promise<ChatHistoryPage> {
+    const peer = this.peers?.owner(key)
+    if (peer) {
+      if (!peer.reachable) return { generation: '', messages: [], error: `Can't reach ${peer.rec.machine} right now.` }
+      return this.onPeer(peer, `/api/chat-history?${new URLSearchParams({ chat: key, before })}`)
+    }
+    if (!this.agents.record(key)) return { generation: '', messages: [], reset: true }
+    return this.chats.older(key, before)
   }
 
   /** a needs-you card in a space's chat carries what its task asks, to answer there as in the task's own chat: its
