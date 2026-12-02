@@ -87,10 +87,10 @@ describe('what the agent is told', () => {
   })
 
   test('a coordinator taking over on another CLI gets the last note it wrote, once, within its cap', () => {
-    const ask = switchNoteAsk('Codex')
+    const ask = switchNoteAsk('Codex', '3F7A')
     expect(ask).toContain('switching this chat to Codex')
     expect(ask).toContain('about to be replaced')
-    expect(ask).toContain('starting with HANDOFF:')
+    expect(ask).toContain('starting with HANDOFF-3F7A:')
     expect(ask).toContain('Reply with the note alone')
     const text = restartLine({ from: 'pi', to: 'Codex', note: 'Done: one. In flight: two. Next: three.', chat: 'Human: switch it' })
     expect(text).toContain('The coordinator that ran it before you wrote:\n\nDone: one. In flight: two. Next: three.')
@@ -102,15 +102,17 @@ describe('what the agent is told', () => {
     expect(cut.length).toBeLessThan(1200)
   })
 
-  test('only a reply marked as its note is taken for one, however fresh the other words are', () => {
-    expect(switchNoteIn('HANDOFF: done: one. Next: two.')).toBe('done: one. Next: two.')
+  test('only a reply marked with this request’s own code is taken for a note, however fresh the other words are', () => {
+    expect(switchNoteIn('HANDOFF-3F7A: done: one. Next: two.', '3F7A')).toBe('done: one. Next: two.')
     // a preamble before it is dropped, and markdown around the word is let through
-    expect(switchNoteIn('Here is the note.\n**HANDOFF:** done: one.\nNext: two.')).toBe('done: one.\nNext: two.')
-    expect(switchNoteIn('## handoff - done: one')).toBe('done: one')
-    // its turn was on something else: no note at all
-    expect(switchNoteIn('I finished the queue task; the retry test is next.')).toBeUndefined()
-    expect(switchNoteIn('Handoffs are covered in the docs.')).toBeUndefined()
-    expect(switchNoteIn('HANDOFF:')).toBeUndefined()
+    expect(switchNoteIn('Here is the note.\n**HANDOFF-3F7A:** done: one.\nNext: two.', '3F7A')).toBe('done: one.\nNext: two.')
+    expect(switchNoteIn('## handoff-3f7a - done: one', '3F7A')).toBe('done: one')
+    // its turn was on something else: no note at all, a mark without this code, or a word that only starts like one
+    expect(switchNoteIn('I finished the queue task; the retry test is next.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('## Handoff\n\nWhere the docs are now.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('HANDOFF-9C2D: done: one.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('Handoffs are covered in the docs.', '3F7A')).toBeUndefined()
+    expect(switchNoteIn('HANDOFF-3F7A:', '3F7A')).toBeUndefined()
   })
 
   test("a task's package carries no coordinator note: a note and a chat are the coordinator's alone", () => {

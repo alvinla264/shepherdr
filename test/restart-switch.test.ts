@@ -1,12 +1,12 @@
 // A regular space's coordinator switched to another CLI (the restart sheet, shepherdr restart): its last note is asked
 // for once while its pane still holds it, and the coordinator that takes over starts in the same space and folder with
-// it and the chat so far; chat alone when it is gone, answers nothing in time, writes something that isn't a note, or
+// it and the chat so far; chat alone when it is gone, answers nothing in time, writes something that isn't its note, or
 // when the ask could only be queued. Its own CLI resumes without being asked. No herdr and no CLI runs here: what
-// Agents would start is stubbed, and the pane and worktree protections it keeps for a restart (#31) are its own, tested
-// in restart-lifecycle.test.ts.
+// Agents would start is stubbed, and the pane protections it keeps for a restart (#31) are its own, tested in
+// restart-lifecycle.test.ts.
 import { afterAll, describe, expect, test } from 'bun:test'
 import { execSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -46,6 +46,8 @@ const real = {
 interface Launch {
   key: string
   kind?: string
+  model?: string
+  effort?: string
   cwd?: string
   workspace?: string
   system?: string
@@ -55,9 +57,22 @@ interface Launch {
 /**
  * The world a restart sees: the outgoing coordinator's record and pane, what its chat says, and what a send or a start
  * answers. `gone`: its pane no longer holds it. `queued`: herdr only queues the words (a menu is open, or it is still
- * starting). `note`: what it answers the ask with, `late` milliseconds from now. `earlier`: what its chat already said.
+ * starting). `note`: what it answers the ask with, `CODE` in it replaced by the code the ask asked for, `late`
+ * milliseconds from now. `earlier`: what its chat already said. `messages`: what the chat holds, read once the ask went
+ * in, so a reply can carry that same code.
  */
-function world(o: { kind?: string; gone?: boolean; working?: boolean; queued?: boolean; note?: string; late?: number; earlier?: string; messages?: unknown[] } = {}) {
+function world(
+  o: {
+    kind?: string
+    gone?: boolean
+    working?: boolean
+    queued?: boolean
+    note?: string
+    late?: number
+    earlier?: string
+    messages?: unknown[] | ((code: string) => unknown[])
+  } = {},
+) {
   const kind = o.kind ?? 'pi'
   const asked: string[] = []
   const dropped: string[] = []
@@ -65,6 +80,8 @@ function world(o: { kind?: string; gone?: boolean; working?: boolean; queued?: b
   const ensured: string[] = []
   const finished: string[] = []
   const reply: Record<string, string | undefined> = {}
+  // the code this request asked its note to start with: a reply only answers it with that one
+  let code = ''
   src.engine.installed = () => true
   src.agents.record = ((key: string) => ({ key, name: 'shep-switch', kind, model: '', effort: '', cwd: '/tmp', workspace: 'switch', logs: [], started: 0 })) as never
   src.agents.paneOf = (async () => (o.gone ? undefined : { pane_id: 'p1', state: 'agent' })) as never
@@ -84,19 +101,30 @@ function world(o: { kind?: string; gone?: boolean; working?: boolean; queued?: b
   }) as never
   src.agents.send = (async (key: string, text: string) => {
     asked.push(text)
+    code = /HANDOFF-([A-Z0-9]{4})/.exec(text)?.[1] ?? ''
     if (o.queued) return { waiting: true, item: { id: 'queued' } }
     if (o.note !== undefined) {
-      if (o.late) setTimeout(() => { reply[key] = o.note }, o.late)
-      else reply[key] = o.note
+      const answer = o.note.replaceAll('CODE', code)
+      if (o.late) setTimeout(() => { reply[key] = answer }, o.late)
+      else reply[key] = answer
     }
     return { waiting: false, item: { id: 'sent' } }
   }) as never
   src.agents.restart = (async (spec: Launch, before?: () => Promise<string | undefined>) => {
-    starts.push({ key: spec.key, kind: spec.kind, cwd: spec.cwd, workspace: spec.workspace, system: spec.system, first: await before?.() })
+    starts.push({
+      key: spec.key,
+      kind: spec.kind,
+      model: spec.model,
+      effort: spec.effort,
+      cwd: spec.cwd,
+      workspace: spec.workspace,
+      system: spec.system,
+      first: await before?.(),
+    })
     return null
   }) as never
   src.chats.lastReply = ((key: string) => (key in reply ? reply[key] : o.earlier)) as never
-  src.chats.chat = (() => ({ messages: o.messages ?? [] })) as never
+  src.chats.chat = (() => ({ messages: typeof o.messages === 'function' ? o.messages(code) : (o.messages ?? []) })) as never
   return { asked, dropped, starts, ensured, finished, reply }
 }
 
@@ -130,15 +158,15 @@ const said = (text: string, who: 'you' | 'agent' = 'you', at = 1) => ({ id: `m${
 describe('a coordinator switched to another CLI', () => {
   test('takes over in the same space and folder with the note it wrote, once and without a credential, and the chat so far', async () => {
     const { p, dir, key } = await space('switchone')
-    const raw = 'HANDOFF: Rate limiting is done. MOV-2 is in flight; next the retry test.\nToken ghp_abcdefghijklmnopqrstuvwxyz0123456789'
-    const w = world({ note: raw, earlier: 'Earlier words in the chat', messages: [said('Switch this one to Codex', 'you', 1), said(raw, 'agent', 2)] })
+    const raw = 'HANDOFF-CODE: Rate limiting is done. MOV-2 is in flight; next the retry test.\nToken ghp_abcdefghijklmnopqrstuvwxyz0123456789'
+    const w = world({ note: raw, earlier: 'Earlier words in the chat', messages: (code) => [said('Switch this one to Codex', 'you', 1), said(raw.replaceAll('CODE', code), 'agent', 2)] })
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
       expect(r).toMatchObject({ ok: true, on: 'Codex' })
-      // asked once, while its pane still held it
+      // asked once, while its pane still held it, with a code of this request's own
       expect(w.asked).toHaveLength(1)
       expect(w.asked[0]).toContain('so this coordinator is about to be replaced')
-      expect(w.asked[0]).toContain('HANDOFF:')
+      expect(w.asked[0]).toMatch(/starting with HANDOFF-[A-Z0-9]{4}:/)
       expect(w.starts).toHaveLength(1)
       const start = w.starts[0]
       // the same space and folder, on the CLI it was switched to, with its role's own prompt
@@ -152,9 +180,9 @@ describe('a coordinator switched to another CLI', () => {
       expect(first.startsWith('<shepherdr><restart>')).toBe(true)
       expect(first).toContain('Restarted: the human restarted this chat on Codex')
       expect(first).toContain('The coordinator that ran it before you wrote:')
-      // its words once, without the marker it wrote them after, and never the credential it wrote them with
+      // its words once, without the mark it wrote them after, and never the credential it wrote them with
       expect(first.split('Rate limiting is done.')).toHaveLength(2)
-      expect(first).not.toContain('HANDOFF:')
+      expect(first).not.toContain('HANDOFF-')
       expect(first).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789')
       expect(first).toContain('[redacted]')
       // the chat so far, in the same space; the ask itself is never handed on
@@ -174,11 +202,15 @@ describe('a coordinator switched to another CLI', () => {
     const w = world({ earlier: 'Earlier words in the chat', messages: [said('Switch it to Codex')] })
     const wait = src.switchWait
     // a note that never comes: the bound is a few milliseconds here, not 30 seconds
-    src.switchWait = 60
+    src.switchWait = 120
+    const t0 = Date.now()
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
+      const took = Date.now() - t0
       expect(r).toMatchObject({ ok: true, on: 'Codex' })
       expect(w.asked).toHaveLength(1)
+      // it waited the bound out rather than starting at once
+      expect(took).toBeGreaterThanOrEqual(100)
       expect(w.starts).toHaveLength(1)
       const first = w.starts[0].first!
       expect(first).not.toContain('The coordinator that ran it before you wrote:')
@@ -209,11 +241,12 @@ describe('a coordinator switched to another CLI', () => {
 
   test('never leaves a note request that could only be queued for the replacement', async () => {
     const { key } = await space('switchqueued')
-    const w = world({ queued: true, note: 'HANDOFF: A note nobody asked to keep', messages: [said('Switch it to Codex')] })
+    const w = world({ queued: true, note: 'HANDOFF-CODE: A note nobody asked to keep', messages: [said('Switch it to Codex')] })
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
       expect(r).toMatchObject({ ok: true, on: 'Codex' })
       expect(w.asked).toHaveLength(1)
+      // the queued words are taken back out of herdr's outbox: they can never go in to the agent that takes over
       expect(w.dropped).toEqual(['queued'])
       expect(w.starts).toHaveLength(1)
       const first = w.starts[0].first!
@@ -225,12 +258,13 @@ describe('a coordinator switched to another CLI', () => {
     }
   })
 
-  test('takes a fresh reply that is not a note as no note at all', async () => {
+  test('takes a fresh reply that is not this request’s note as no note at all', async () => {
     const { key } = await space('switchother')
     // its turn was on something else when the ask went in: those words are no note for the one that takes over
     const w = world({ note: 'I finished the queue task; the retry test is next.', earlier: 'Earlier words in the chat', messages: [said('Switch it to Codex')] })
     const wait = src.switchWait
-    src.switchWait = 60
+    // long enough to read the reply once (a second in), then the bound ends it
+    src.switchWait = 1500
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
       expect(r).toMatchObject({ ok: true, on: 'Codex' })
@@ -245,17 +279,24 @@ describe('a coordinator switched to another CLI', () => {
     }
   })
 
-  test('hands on nothing of a note whose turn is still running at the bound', async () => {
+  test('hands on nothing of a note whose turn is still running at the bound, and no credential from its chat', async () => {
     const { key } = await space('switchmidturn')
-    const w = world({ working: true, note: 'HANDOFF: half a note, still writing', earlier: 'Earlier words in the chat', messages: [said('Switch it to Codex')] })
+    // the marked reply lands in its log after the bound: it is no note, and what reaches the replacement from the chat
+    // says no credential
+    const late = 'HANDOFF-CODE: half a note, still writing\nToken ghp_abcdefghijklmnopqrstuvwxyz0123456789'
+    const w = world({ working: true, note: late, earlier: 'Earlier words in the chat', messages: (code) => [said('Switch it to Codex'), said(late.replaceAll('CODE', code), 'agent', 2)] })
     const wait = src.switchWait
-    src.switchWait = 100
+    // it is read in at a second, and its turn is still running at the bound
+    src.switchWait = 1500
     try {
       const r = await src.act({ type: 'restart', chat: key, kind: 'codex' })
       expect(r).toMatchObject({ ok: true, on: 'Codex' })
       expect(w.starts).toHaveLength(1)
       const first = w.starts[0].first!
-      expect(first).not.toContain('half a note')
+      // no note section: its turn never ended
+      expect(first).not.toContain('The coordinator that ran it before you wrote:')
+      expect(first).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz0123456789')
+      expect(first).toContain('[redacted]')
       expect(first).toContain('Human: Switch it to Codex')
     } finally {
       src.switchWait = wait
@@ -265,9 +306,13 @@ describe('a coordinator switched to another CLI', () => {
 
   test('starts one coordinator when the restart is retried while the note is asked for, and leaves tasks and worktrees alone', async () => {
     const { p, dir, key } = await space('switchtwice')
-    const t = { id: 'MOV-1', project: key, title: 'Open', desc: 'Open', branch: 'work/MOV-1', base: 'main', added: 1 }
-    src.engine.tasks.push(t as never)
-    const w = world({ note: 'HANDOFF: One coordinator only. Next: the retry test.', late: 200, messages: [] })
+    // a task of the space with a real worktree and branch, mid-work
+    const wt = join(mkdtempSync(join(tmpdir(), 'shep-switch-wt-')), 'task')
+    execSync(`git worktree add -q -b work/MOV-1 ${wt}`, { cwd: dir })
+    writeFileSync(join(wt, 'work.txt'), 'task work\n')
+    execSync('git add -A && git commit -qm work', { cwd: wt, shell: '/bin/sh' })
+    src.engine.tasks.push({ id: 'MOV-1', project: key, title: 'Open', desc: 'Open', branch: 'work/MOV-1', base: 'main', worktree: wt, added: 1 } as never)
+    const w = world({ note: 'HANDOFF-CODE: One coordinator only. Next: the retry test.', late: 200, messages: [] })
     try {
       const once = src.act({ type: 'restart', chat: key, kind: 'codex' })
       await Bun.sleep(50)
@@ -275,20 +320,19 @@ describe('a coordinator switched to another CLI', () => {
       const again = await src.act({ type: 'restart', chat: key, kind: 'codex' })
       expect(again).toMatchObject({ ok: false, error: expect.stringContaining('is starting again already') })
       expect(await once).toMatchObject({ ok: true, on: 'Codex' })
-      // one ask, one launch, no other way of starting it, and no pane touched by this side
+      // one ask, one launch, no other way of starting it, and no pane closed by this side
       expect(w.asked).toHaveLength(1)
       expect(w.starts).toHaveLength(1)
       expect(w.ensured).toEqual([])
       expect(w.finished).toEqual([])
       expect(w.starts[0].first).toContain('One coordinator only.')
-      // its running task, branches and worktrees are as they were
+      // the running task's branch, worktree and work are still there
       const kept = src.engine.tasks.find((x) => x.id === 'MOV-1')!
-      expect(kept.branch).toBe('work/MOV-1')
-      expect(kept.desc).toBe('Open')
-      expect(kept.worktree).toBeUndefined()
-      expect(execSync('git branch --list', { cwd: dir, encoding: 'utf8' }).trim()).toBe('* main')
-      expect(execSync('git status --porcelain', { cwd: dir, encoding: 'utf8' }).trim()).toBe('')
-      expect(execSync('git worktree list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')).toHaveLength(1)
+      expect(kept.worktree).toBe(wt)
+      expect(execSync('git branch --list', { cwd: dir, encoding: 'utf8' })).toContain('work/MOV-1')
+      expect(execSync('git worktree list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')).toHaveLength(2)
+      expect(execSync('git status --porcelain', { cwd: wt, encoding: 'utf8' }).trim()).toBe('')
+      expect(readFileSync(join(wt, 'work.txt'), 'utf8').trim()).toBe('task work')
       expect(src.places.byName(p.name)?.path).toBe(p.path)
     } finally {
       const i = src.engine.tasks.findIndex((x) => x.id === 'MOV-1')
@@ -306,6 +350,9 @@ describe('a coordinator switched to another CLI', () => {
       expect(w.asked).toHaveLength(0)
       expect(w.dropped).toEqual([])
       expect(w.starts).toHaveLength(1)
+      // the model and effort it was restarted on are the ones passed, not the CLI's own
+      expect(w.starts[0].model).toBe('openai/gpt-6.1-terra')
+      expect(w.starts[0].effort).toBe('high')
       const first = w.starts[0].first!
       expect(first).toContain('with your session as it was')
       expect(first).toContain('<no-reply>restarted</no-reply>')

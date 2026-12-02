@@ -1021,11 +1021,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         `${shown}'s own coordinator can't move its folder: it has to write a handoff note before it is replaced, and can't while it runs this command. Ask for it in another chat (the home space's, say), or run it yourself in a terminal.`,
       )
     // a folder decides where every task works: nothing of theirs may be in flight, or kept in the old folder, while it changes
-    const busy = () => {
-      const why = this.moveBusy(id, shown)
-      if (why) throw new Error(why)
-    }
-    busy()
+    this.moveCheck(id, shown)
     const others = await this.spaceOthers(shown, p.name)
     if (others) throw new Error(others)
     // one handover at a time: a coordinator being switched to another CLI must be back before its folder changes
@@ -1046,13 +1042,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    * nothing is written until the new coordinator is live.
    */
   private async moveFolder(shown: string, p: Space, top: string, id: string) {
-    const busy = () => {
-      const why = this.moveBusy(id, shown)
-      if (why) throw new Error(why)
-    }
     const note = (await this.coordinatorNote(id, tilde(top)))?.text
     // a task may have started while its coordinator wrote the note: look again before anything moves
-    busy()
+    this.moveCheck(id, shown)
     const othersNow = await this.spaceOthers(shown, p.name)
     if (othersNow) throw new Error(othersNow)
     const next = await this.places.fieldsFor(p, top)
@@ -1102,6 +1094,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.emit('snapshot')
     const told = note ? 'with the note the one before it left' : 'without a note: the one before it was gone'
     return `Moved ${shown} to ${tilde(top)}: its coordinator started there ${told}. Its tasks are ${p.key}-1, ${p.key}-2, …${p.github ? ` GitHub: ${p.github}.` : ''}`
+  }
+
+  /** a folder move stops while a task of the space is open, or keeps work in a worktree in it */
+  private moveCheck(id: string, shown: string) {
+    const why = this.moveBusy(id, shown)
+    if (why) throw new Error(why)
   }
 
   /** why a space's tasks keep its folder where it is, or nothing: any open, or any with a worktree that still holds work */
@@ -1470,7 +1468,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    *  they are; a card in its chat marks it. One launch at a time: a restart retried while the note is asked for is
    *  refused rather than starting a second coordinator */
   private async restartCoordinator(id: string, to: Harness) {
-    if (!this.places.coordinator(id)) throw new Error(`No place ${id}`)
+    const c = this.places.coordinator(id)
+    if (!c) throw new Error(`No place ${id}`)
     if (this.places.mode(id) === 'autopilot') {
       await this.switchPilot(id, 'autopilot', false, true, to)
       return harnessWords(to)
@@ -1487,16 +1486,21 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (handing) throw new Error(`${shown}'s coordinator is starting again already.`)
     this.handingOver.set(id, 'switch')
     try {
-      // another CLI: its last note, asked once while its pane still holds it; its own CLI resumes, nothing asked
-      const last = from && from !== h.kind ? await this.switchNote(id, words) : undefined
+      // a repository space on another CLI: its last note, asked once while its pane still holds it; its own CLI
+      // resumes its session, and a home space waits on no note, as before
+      const last = from && from !== h.kind && !c.home ? await this.switchNote(id, words) : undefined
       // read once its turn has stopped: what it said meanwhile counts. Its own reply is left out of the chat: the note
-      // says it once, redacted and within its cap, never the raw words a second time
+      // says it once, redacted and within its cap, never the raw words a second time; the chat's own credential is
+      // stripped too, since a note that missed the bound is no different from anything else it said
       const first = async () => {
         await this.agents.stopTurn(id)
         if (!from) return undefined
         return from === h.kind
           ? hidden(resumedLine(words), 'restart')
-          : hidden(restartLine({ from: them, to: words, note: last?.text, chat: recentChat(this.chats.chat(id).messages, them, [last?.raw, last?.text]) }), 'restart')
+          : hidden(
+              restartLine({ from: them, to: words, note: last?.text, chat: redact(recentChat(this.chats.chat(id).messages, them, [last?.raw, last?.text])).text }),
+              'restart',
+            )
       }
       await this.coordinator(id, { as: h, restart: first })
       const card = `restart:${id}:${Date.now()}`
@@ -1517,19 +1521,21 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     return this.askedNote(id, moveNoteAsk(to), { kind: 'move', wait: this.moveWait })
   }
 
-  /** the note a coordinator leaves once before another CLI takes its chat over, chat alone when there is none */
+  /** the note a coordinator leaves once before another CLI takes its chat over, chat alone when there is none: marked
+   *  with a code of its own, so nothing else its turn says can pass for it */
   private switchNote(id: string, to: string) {
-    return this.askedNote(id, switchNoteAsk(to), { kind: 'switch', wait: this.switchWait, dropUnsent: true, note: switchNoteIn, settled: true })
+    const code = randomUUID().slice(0, 4).toUpperCase()
+    return this.askedNote(id, switchNoteAsk(to, code), { kind: 'switch', wait: this.switchWait, dropUnsent: true, note: (reply) => switchNoteIn(reply, code), settled: true })
   }
 
   /**
    * What a leaving coordinator writes for whoever takes over: asked once, while its pane still holds it (never a
-   * shell), and given `wait` for its reply; a fresh reply that is not the ask itself, never another reply already in
-   * the chat. `dropUnsent`: a request herdr only queued (a menu is open, or the agent is starting) is taken back and
-   * counts as nothing at all, so it is neither read as the note nor left to reach the agent that takes over. `note`
-   * reads the note out of a reply (`switchNoteIn`: a reply that isn't one is no note, however fresh), and `settled`
-   * waits for its turn to be over, so half a turn is never handed on. The reply as it stands (`raw`, to leave out of
-   * the chat that follows) and as it may be handed on (`text`).
+   * shell), and given `wait` for its reply, never read after it; a fresh reply that is not the ask itself, never
+   * another reply already in the chat. `dropUnsent`: a request herdr only queued (a menu is open, or the agent is
+   * starting) is taken back and counts as nothing at all, so it is neither read as the note nor left to reach the agent
+   * that takes over. `note` reads the note out of a reply (`switchNoteIn`: a reply that isn't one is no note, however
+   * fresh), and `settled` hands on nothing at the bound while its turn still runs, so half a turn goes nowhere. The
+   * reply as it stands (`raw`, to leave out of the chat that follows) and as it may be handed on (`text`).
    */
   private async askedNote(
     id: string,
@@ -1541,13 +1547,17 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const before = this.chats.lastReply(id)?.trim()
     const asked = Date.now()
     const told = await this.agents.send(id, hidden(ask, o.kind)).catch(() => undefined)
-    const over = () => !o.settled || this.agents.status(id) !== 'working'
+    const over = () => this.agents.status(id) !== 'working'
     const keep = (wrote: { raw: string; words: string }) => ({ raw: wrote.raw, text: cap(redact(wrote.words).text, HANDOFF_CAPS.final) })
     try {
       if (o.dropUnsent && (!told || told.waiting)) return undefined
       let wrote: { raw: string; words: string } | undefined
-      for (const end = asked + o.wait; Date.now() < end; ) {
-        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, end - Date.now()))))
+      for (const end = asked + o.wait; ; ) {
+        const left = end - Date.now()
+        if (left <= 0) break
+        await new Promise((r) => setTimeout(r, Math.min(1000, Math.max(20, left))))
+        // woken past the bound: what came then is not an answer to the ask
+        if (Date.now() >= end) break
         const now = this.chats.lastReply(id)?.trim()
         if (now && now !== before) {
           const words = (o.note ?? ((said: string) => said))(now)
@@ -1556,8 +1566,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         // its reply, then its turn over: a mid-turn agent gets the rest of the bound to finish it, never cut short
         if (wrote && over()) return keep(wrote)
       }
-      // still mid-turn at the bound: nothing of a half-written turn is handed on
-      return wrote && over() ? keep(wrote) : undefined
+      // at the bound its turn was still running: nothing of a half-written turn is handed on by a switch
+      return wrote && (!o.settled || over()) ? keep(wrote) : undefined
     } finally {
       // never typed into a pane that isn't the agent: it is taken back out, not handed to the next coordinator
       if (told?.waiting) this.agents.drop(id, told.item.id)
