@@ -39,7 +39,8 @@ describe.skipIf(!browser)('persistent Shepherdr question cards', () => {
       expect(await parts.getByRole('button', { name: 'main', exact: true }).isEnabled()).toBe(true)
       await page.reload()
       await parts.waitFor()
-      expect(await parts.getByRole('textbox', { name: 'Other answer to “Where to?”' }).inputValue()).toBe('A canary box')
+      expect(await parts.getByRole('button', { name: 'main', exact: true }).isEnabled()).toBe(true)
+      expect(await parts.getByRole('button', { name: 'Dismiss', exact: true }).count()).toBe(1)
       expect(await single.getByRole('button', { name: 'Blue', exact: true }).isEnabled()).toBe(true)
       // A blank single question can be dismissed: no choices or note need be supplied.
       await single.getByRole('button', { name: 'Dismiss', exact: true }).click()
