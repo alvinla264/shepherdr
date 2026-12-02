@@ -131,7 +131,7 @@ describe.skipIf(!browser)('chat agent choices', () => {
       const agents = settings.getByRole('region', { name: 'Agents' })
       await agents.waitFor()
       expect(await agents.textContent()).toContain('Chat choices need a chat log reader')
-      expect(await agents.textContent()).toContain('Headless review is separate')
+      expect(await agents.textContent()).toContain('Shepherdr launches no reviewer of its own')
       for (const group of ['Tasks', 'Coordinators', 'Backup']) {
         await agents.getByRole('heading', { name: group, exact: true }).locator('..').getByRole('button', { name: /^Agent: / }).click()
         const offered = (await page.getByRole('menuitemradio').allTextContents()).map((v) => v.trim())
