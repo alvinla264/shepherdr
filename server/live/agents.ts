@@ -1412,6 +1412,8 @@ export class Agents extends Emitter<Events> {
     } catch (e) {
       const pane = await this.readyPane(key, item, e)
       if (!pane) throw e
+      // a news line may not be said any more by the time that pane was looked at too: nothing has been typed yet
+      if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
       await this.typeIntoPane(key, pane, item)
     }
     const pane = item.command && this.info(key)?.pane_id

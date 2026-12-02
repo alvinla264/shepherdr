@@ -1756,14 +1756,22 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   /** is this news kept from `id`: another space's news, for a home space, while forwarding is off. A space's own news,
    *  any other space's news, a normal space's answer to a task it asked for, and machine health are never kept */
   private suppressed(id: string, from: string) {
-    return id !== from && this.isHome(id) && !this.settings.forwardedNews()
+    return id !== from && this.isHome(id) && !this.forwarded()
+  }
+
+  /** whether news is forwarded to a home space, as the main machine has it now: the setting is Everywhere's one value,
+   *  and a worker's own copy follows the main machine's within seconds, so a worker reads the main machine's file (it
+   *  has it, read only, at SHEPHERDR_SHARED_HOME) rather than decide from a value that may be a few seconds old */
+  private forwarded() {
+    const all = this.mirror ? sharedEverywhere() : null
+    return all ? all['home.forwardedNews'] !== 'off' : this.settings.forwardedNews()
   }
 
   /** a home space's news line already waiting to be typed is forwarded news too: while forwarding is off it is taken
    *  out of the outbox, not said the moment the human turns it on (a mailbox item goes in drain, and acceptInput checks
    *  again before one is typed) */
   private dropSuppressedNews() {
-    if (this.settings.forwardedNews()) return
+    if (this.forwarded()) return
     this.agents.dropWhere((o) => queuedNews(o.cid) && this.isHome(o.key))
   }
 
@@ -1774,7 +1782,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // this home's own requested task arrives through requested news, once; another home's still feeds the overview
     if (n.about?.requester === home && n.about.requester !== n.place) return
     // machine health always reaches the main home space; another space's news only while forwarding is on
-    if (n.kind !== 'health' && !this.settings.forwardedNews()) return
+    if (n.kind !== 'health' && !this.forwarded()) return
     if (n.kind === 'added' && this.places.mode(home) === 'regular') return
     const line = clip(n.line.split('\n')[0].replace(/\.$/, ''), OVERVIEW_MAX)
     if (!this.wakes(home, n.kind === 'health' ? { event: 'health' } : this.happened(n.kind, n.place, n.line, (n.about as { task?: string } | undefined)?.task), `${from}: ${line}`)) return
