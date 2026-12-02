@@ -738,14 +738,22 @@ describe('settings', () => {
   })
   test("the Settings screen shows what every new brief ends with, as it is now", () => {
     const s = new Settings()
-    const note = () => s.sections([], [], null).find((x) => x.name === 'How tasks work')!.note!
-    expect(note()).toContain('- Reviewer: a headless Codex or a Codex subagent (its default model and effort).')
-    // planning, what to fix and what proof to show are the agent's judgment, not settings
     const section = () => s.sections([], [], null).find((x) => x.name === 'How tasks work')!
-    expect(section().rows.map((r) => r.key)).toEqual(['brief.review', 'review.mustFix', 'review.rounds', 'brief.merge', 'reviewer.agent', 'reviewer.model', 'reviewer.effort'])
+    const agents = () => s.sections([], [], null).find((x) => x.name === 'Agents')!
+    const note = () => section().note!
+    // review policy alone stays under How tasks work; the whole block it adds still previews there, the Reviewer line too
+    expect(section().rows.map((r) => r.key)).toEqual(['brief.review', 'review.mustFix', 'review.rounds', 'brief.merge'])
+    expect(note()).toContain('- Reviewer: a headless Codex or a Codex subagent (its default model and effort).')
+    // the Reviewer's picks sit once, in Agents, beside the other agent choices, with the line they add to a brief
+    const picks = () => agents().rows.filter((r) => /^reviewer\.(agent|model|effort)$/.test(r.key))
+    expect(picks().map((r) => [r.group, r.label])).toEqual([['Reviewer', 'Agent'], ['Reviewer', 'Model'], ['Reviewer', 'Effort']])
+    expect(picks()[0]).toMatchObject({ value: 'Codex', line: 'Reviewer: a headless Codex or a Codex subagent (its default model and effort).' })
+    expect(picks()[0].hint).toContain('every new brief suggests')
+    // and nowhere else, at any level
+    expect(s.sections([], [], null).filter((x) => x.rows.some((r) => /^reviewer\.(agent|model|effort)$/.test(r.key))).map((x) => x.name)).toEqual(['Agents', 'Agents'])
     // only words in prompts: What agents are told, each row with the line it adds
     expect(section().told).toBe(true)
-    expect(s.sections([], [], null).find((x) => x.name === 'Agents')!.told).toBeUndefined()
+    expect(agents().told).toBeUndefined()
     expect(section().rows.find((r) => r.key === 'review.rounds')!.line).toBe('Review rounds: 3. Stop when a round finds none to fix, at most 3 rounds.')
     s.set('review.mustFix', 'minor')
     s.set('review.rounds', '1')
@@ -756,7 +764,12 @@ describe('settings', () => {
     s.set('brief.review', 'off')
     expect(note()).toContain("- Review: off. No review; the lines on reviewing below don't apply. (your setting for every machine)")
     s.set('brief.review', null)
-    expect(s.sections([], [], null).find((x) => x.name === 'Agents')!.rows.map((r) => r.group)).toEqual(['Tasks', 'Tasks', 'Tasks', 'Coordinators', 'Coordinators', 'Coordinators', 'Backup', 'Backup', 'Backup'])
+    expect(agents().rows.map((r) => r.group)).toEqual(['Tasks', 'Tasks', 'Tasks', 'Coordinators', 'Coordinators', 'Coordinators', 'Reviewer', 'Reviewer', 'Reviewer', 'Backup', 'Backup', 'Backup'])
+    // a Reviewer pick keeps its place and its words: the line the brief gets, and where it comes from
+    s.set('reviewer.effort', 'high')
+    expect(agents().rows.find((r) => r.key === 'reviewer.agent')!.line).toBe('Reviewer: a headless Codex or a Codex subagent (its default model, high effort). (your setting for every machine)')
+    expect(note()).toContain('- Reviewer: a headless Codex or a Codex subagent (its default model, high effort). (your setting for every machine)')
+    s.set('reviewer.effort', null)
   })
 
   test('Settings → Web: no proxy until one is named, by its address, and an address links may use', () => {
@@ -928,6 +941,8 @@ describe('the brief\'s default way of working', () => {
     expect(setForTask('reviewer.effort=high')).toEqual({ flag: 'reviewer-effort', value: 'high' })
     expect(setForTask('merge=whenever')).toMatchObject({ error: expect.stringContaining('Pick one of') })
     expect(setForTask('colour=blue')).toMatchObject({ error: expect.stringContaining('--set takes key=value') })
+    // a role's private rules are never a task's own, beside the Reviewer's picks
+    expect(setForTask('reviewer.instructions=look harder')).toMatchObject({ error: expect.stringContaining('--set takes key=value') })
   })
 })
 
