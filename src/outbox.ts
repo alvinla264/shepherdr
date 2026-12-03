@@ -8,6 +8,8 @@ export interface Outgoing {
   cid: string
   chat: string
   text: string
+  /** the task agent picked in a coordinator's message box for this one: Retry sends it again, and never without it */
+  target?: { agent: string; model?: string }
   files: { name: string; path: string }[]
   /** the message it answers, and its quote to show at once */
   reply?: ReplyQuote & { id: string }

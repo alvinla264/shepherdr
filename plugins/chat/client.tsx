@@ -3,12 +3,12 @@
 // or is starting does it wait, and the bubble says why.
 import clsx from 'clsx'
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentType, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { act, chatName, definePlugin, getDraft, getState, goChat, has, holdReload, openTask, registry, setDraft, setOutbox, setUI, taskOf, useDraft, useSnap, useStore, useUI, type UI } from '@client/kernel.ts'
+import { act, chatName, definePlugin, getDraft, getState, goChat, has, holdReload, openTask, registry, setDraft, setOutbox, setUI, taskOf, useDraft, useSnap, useSnapIn, useStore, useUI, type UI } from '@client/kernel.ts'
 import { keyOf, partsOf, priorOf, reasonOf, SEND_TIMEOUT, type Outgoing } from '@client/outbox.ts'
 import { AlertIcon, BackIcon, CameraIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
 import { canDictate, dictate, dictSample, type Dictation } from '@client/dictation.ts'
 import { extOf, isImage } from '@shared/files.ts'
-import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type UpdateCard } from '@shared/types.ts'
+import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type TaskAgentChoice, type UpdateCard } from '@shared/types.ts'
 import { buzz, mine, openBar, openPicker, quick, react } from '@plugins/reactions/client.tsx'
 import { EDGE } from '@client/gestures.ts'
 import { still } from '@client/motion.ts'
@@ -1802,7 +1802,7 @@ async function deliver(o: Outgoing) {
   // a reload now would cut it off on its way
   const release = holdReload()
   try {
-    const r = (await act({ type: 'send', chat: o.chat, text: o.text, attachments: o.files.map((f) => f.path), cid: o.cid, reply: o.reply?.id }, AbortSignal.timeout(SEND_TIMEOUT))) as {
+    const r = (await act({ type: 'send', chat: o.chat, text: o.text, attachments: o.files.map((f) => f.path), cid: o.cid, reply: o.reply?.id, target: o.target }, AbortSignal.timeout(SEND_TIMEOUT))) as {
       waiting?: boolean
       waitsFor?: Outgoing['waitsFor']
       at?: number
@@ -1831,6 +1831,102 @@ function retry(cid: string) {
   deliver(again)
 }
 
+/* ---------- the task agent a coordinator's message box offers ---------- */
+
+/**
+ * Where the caret types an @ mention, if it is in one: the @'s place in the words and what follows it, up to the first
+ * space or @ (so ordinary words after it are the human's). Nothing when the @ is a pasted or literal one with words
+ * after it: only what is typed at the caret counts.
+ */
+export function mentionAt(text: string, caret: number): { start: number; q: string } | null {
+  const upTo = text.slice(0, Math.max(0, caret))
+  const m = /(^|\s)@([^\s@]*)$/.exec(upTo)
+  return m ? { start: upTo.length - m[2].length - 1, q: m[2] } : null
+}
+
+/** the pairs a query matches: its CLI, model name or id, any case, spaces and dashes ignored (6.1-luna finds GPT-6.1-Luna) */
+export function mentionMatches(all: TaskAgentChoice[], q: string): TaskAgentChoice[] {
+  const raw = q.trim().toLowerCase()
+  if (!raw) return all
+  const flat = raw.replace(/[^a-z0-9]+/g, '')
+  return all.filter((c) => {
+    const words = [c.name, c.agent, c.provider ?? '', c.label, c.model ?? ''].join(' ').toLowerCase()
+    return words.includes(raw) || (!!flat && words.replace(/[^a-z0-9]+/g, '').includes(flat))
+  })
+}
+
+/** what @ offers in this chat: a pair a tap or Enter picks, with its provider where the model's name may repeat */
+function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey: string; found: TaskAgentChoice[]; cur: number; picked?: TaskAgentChoice; onPick: (c: TaskAgentChoice) => void; onHover: (i: number) => void }) {
+  const chosen = (c: TaskAgentChoice) => !!picked && picked.agent === c.agent && picked.model === c.model
+  return (
+    <ul
+      id={`mention-${chatKey}`}
+      role="listbox"
+      aria-label="Task agent"
+      data-mention
+      // a tap on a row picks it and leaves the box focused: a phone's keyboard stays up
+      onPointerDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      className="mb-2 max-h-[min(17rem,40vh)] overflow-y-auto overscroll-contain rounded-box bg-bg p-1 shadow-menu"
+    >
+      {found.length ? (
+        found.map((c, i) => (
+          <li
+            key={`${c.agent}:${c.model ?? ''}`}
+            id={`mention-${chatKey}-${i}`}
+            role="option"
+            aria-selected={i === cur || chosen(c)}
+            onClick={() => onPick(c)}
+            onMouseMove={() => onHover(i)}
+            className={clsx(
+              'press flex min-h-10 cursor-pointer items-center gap-2 rounded-row px-2.5 text-[0.875rem] text-fg2 coarse:min-h-11 phone:min-h-12 phone:text-[1rem]',
+              i === cur && 'bg-hover text-fg',
+            )}
+          >
+            <span className="shrink-0 font-medium text-fg">{c.name}</span>
+            <span className="min-w-0 flex-1 truncate">{c.label}</span>
+            {c.provider ? <span className="shrink-0 text-[0.75rem] text-fg3 phone:text-[0.8125rem]">{c.provider}</span> : null}
+            {chosen(c) ? <CheckIcon className={clsx(ic, 'shrink-0 text-fg3')} /> : null}
+          </li>
+        ))
+      ) : (
+        <li role="presentation" className="px-2.5 py-2 text-[0.8125rem] text-fg2 phone:text-[0.9375rem]">
+          No agent or model matches.
+        </li>
+      )}
+    </ul>
+  )
+}
+
+/** whom the task being asked for would run on: one quiet line inside the box, which its x takes away */
+function MentionStrip({ chatKey, c }: { chatKey: string; c: TaskAgentChoice }) {
+  const remove = () =>
+    setUI((u) => {
+      const { [chatKey]: _, ...rest } = u.mention
+      return { mention: rest }
+    })
+  return (
+    <div data-mention-strip className="flex h-7 items-center gap-2 pr-0.75 pl-2.25 text-[0.8125rem] phone:h-8 phone:pr-2 phone:pl-3.5 phone:text-[0.875rem]">
+      <div className="min-w-0 flex-1 truncate text-fg2">
+        <span className="text-fg3">Task agent</span>{' '}
+        <span className="font-medium text-fg">{c.name}</span> {c.label}
+        {c.provider ? <span className="text-fg3"> · {c.provider}</span> : null}
+      </div>
+      {/* taking the pick away keeps the keyboard up */}
+      <button
+        type="button"
+        aria-label="Remove task agent"
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={remove}
+        className="hit grid size-7 shrink-0 place-items-center rounded-full text-fg3 hover:bg-hover hover:text-fg2"
+      >
+        <XIcon className={ic} />
+      </button>
+    </div>
+  )
+}
+
 /* ---------- composer ---------- */
 
 export function useChat(key: string) {
@@ -1844,6 +1940,18 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const focused = useUI((u) => u.focus === chatKey)
   const keyboard = useUI((u) => u.keyboard)
   const plus = useUI((u) => u.plus === chatKey)
+  const picked = useUI((u) => u.mention[chatKey])
+  // the spaces are all this needs of the snapshot: a snapshot's other parts don't redraw the box
+  const snap = useSnapIn(['places'])
+  // a task agent is picked in a regular repository space's coordinator chat only: Home, task chats and Autopilot keep
+  // the box they had
+  const place = snap?.places.find((p) => p.chat === chatKey)
+  const offers = !!place && !place.home && place.level === 2 && place.mode === 'regular'
+  /** the @ the caret types in, and what follows it: the words are the human's, the pick is not part of them */
+  const [at, setAt] = useState<{ open: number; start: number; q: string; cur: number } | null>(null)
+  /** what this space's machine offers, as the catalog says now; null until asked */
+  const [choices, setChoices] = useState<TaskAgentChoice[] | null>(null)
+  const asked = useRef(0)
   const ref = useRef<HTMLTextAreaElement>(null)
   const live = useUI((u) => registry.composerLive.find((l) => l.when(u, chatKey)))
   const Idle = registry.composerIdle
@@ -1851,6 +1959,34 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   useEffect(() => {
     if (focused && device === 'desktop') ref.current?.focus()
   }, [focused, device])
+  // asked when the picker opens, and again once its answer is old: Send checks the pick itself, against the catalog now
+  useEffect(() => {
+    if (!at || !offers) return
+    if (choices && Date.now() - asked.current < 30_000) return
+    let on = true
+    act({ type: 'agent-choices', chat: chatKey })
+      .then((r) => {
+        if (!on) return
+        asked.current = Date.now()
+        const list = (r as { choices?: TaskAgentChoice[] } | null)?.choices
+        setChoices(Array.isArray(list) ? list : [])
+      })
+      .catch(() => on && setChoices([]))
+    return () => {
+      on = false
+    }
+  }, [at?.open, offers])
+  // a pick the chat no longer offers (its space turned Autopilot, it is Home or a task's chat now) goes with it: never
+  // sent from a chat that doesn't take one
+  useEffect(() => {
+    if (offers || !picked) return
+    setUI((u) => {
+      const { [chatKey]: _, ...rest } = u.mention
+      return { mention: rest }
+    })
+  }, [offers, !!picked])
+  const found = at ? mentionMatches(choices ?? [], at.q) : []
+  const cur = found.length ? Math.min(at?.cur ?? 0, found.length - 1) : -1
   // a narrower box wraps the words too; a shorter one (a phone's keyboard coming up) keeps where you type in view
   const [width, setWidth] = useState(0)
   useEffect(() => {
@@ -1903,17 +2039,22 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const send = () => {
     const t = text.trim()
     if (!t && !files.length) return
+    // a task agent picked for what is asked goes with it (words only: a file alone asks for nothing), then out of the box
+    const pick = offers && t ? getState().ui.mention[chatKey] : undefined
+    setAt(null)
     const reply = getState().ui.reply[chatKey]
     setText('')
     setUI((u) => {
       const { [chatKey]: _, ...replies } = u.reply
+      const { [chatKey]: __, ...mentions } = u.mention
       // the + menu goes too (on a desktop Enter can send with it open)
-      return { files: { ...u.files, [chatKey]: [] }, reply: replies, plus: u.plus === chatKey ? null : u.plus }
+      return { files: { ...u.files, [chatKey]: [] }, reply: replies, plus: u.plus === chatKey ? null : u.plus, ...(pick ? { mention: mentions } : {}) }
     })
     const out: Outgoing = {
       cid: newCid(),
       chat: chatKey,
       text: t,
+      target: pick ? { agent: pick.agent, ...(pick.model ? { model: pick.model } : {}) } : undefined,
       files: files.map((f) => ({ name: f.name, path: f.path ?? f.name })),
       reply,
       at: Date.now(),
@@ -1923,12 +2064,36 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     setOutbox((all) => [...all, out])
     deliver(out)
   }
+  /** the typed @ and its query come out of the words; the pick shows above them, and the caret stays where it was */
+  const pick = (c: TaskAgentChoice) => {
+    const value = getDraft(chatKey) ?? ''
+    const caret = ref.current?.selectionStart ?? value.length
+    const start = at?.start ?? value.length
+    const next = start <= caret ? value.slice(0, start) + value.slice(caret) : value
+    setAt(null)
+    setText(next)
+    setUI((u) => ({ mention: { ...u.mention, [chatKey]: c } }))
+    requestAnimationFrame(() => {
+      const box = ref.current
+      if (!box) return
+      box.focus()
+      box.setSelectionRange(start, start)
+    })
+  }
+  /** follows what the caret types: opens on an @, narrows with the query after it, closes when it leaves it */
+  const follow = (value: string, caret: number) => {
+    const token = offers ? mentionAt(value, caret) : null
+    if (!token) return setAt(null)
+    setAt((m) => ({ open: m?.open ?? Date.now(), start: token.start, q: token.q, cur: 0 }))
+  }
   return (
     // what goes with the box (send, +, a file's x, its menu) leaves the box the focus: a phone's keyboard stays up
     <div data-kb data-keep-box className={clsx('mx-auto w-full max-w-read shrink-0 px-4 pt-2', keyboard && device === 'phone' ? 'pb-1.5' : 'pb-4')}>
       {registry.composerAbove.map(({ View }, i) => (
         <View key={i} chatKey={chatKey} cli={cli} />
       ))}
+      {/* what @ offers here: the task agents of this space's machine, from its own catalog; a pick never starts one */}
+      {at && offers ? <MentionList chatKey={chatKey} found={found} cur={cur} picked={picked} onPick={pick} onHover={(i) => setAt((m) => (m && m.cur !== i ? { ...m, cur: i } : m))} /> : null}
       {/* a pill: the corners are half its one-line height, so one line has round ends; taller, the buttons keep their
           size and spot in the bottom corners, with the same curve around them (like iMessage) */}
       <div
@@ -1946,6 +2111,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       >
         {/* what it replies to: one quiet line inside the box, over the words (like WhatsApp and Telegram) */}
         <ReplyStrip chatKey={chatKey} />
+        {/* whom the task being asked for would run on: one quiet line, taken away with its x */}
+        {picked ? <MentionStrip chatKey={chatKey} c={picked} /> : null}
         <div data-btns className={live ? 'flex items-center gap-1' : 'grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-1'}>
           {live ? (
             <live.View chatKey={chatKey} />
@@ -1969,10 +2136,18 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                   data-kept
                   data-quiet
                   aria-label={placeholder}
+                  role={at ? 'combobox' : undefined}
+                  aria-expanded={at ? true : undefined}
+                  aria-controls={at ? `mention-${chatKey}` : undefined}
+                  aria-activedescendant={at && cur >= 0 ? `mention-${chatKey}-${cur}` : undefined}
+                  aria-autocomplete={at ? 'list' : undefined}
                   rows={1}
                   value={text}
                   placeholder=""
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => {
+                    setText(e.target.value)
+                    follow(e.target.value, e.target.selectionStart ?? e.target.value.length)
+                  }}
                   onPaste={(e) => {
                     // a screenshot or a copied file attaches, as + does; text pastes as text
                     const list = pasted(e.clipboardData)
@@ -1986,10 +2161,42 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                   onSelect={(e) => {
                     reveal(e.currentTarget)
                     fades(e.currentTarget)
+                    // typing follows the @ it is in, and a caret moved out of it leaves the picker
+                    if (at) follow(getDraft(chatKey) ?? '', e.currentTarget.selectionStart)
                   }}
                   onFocus={() => setUI({ focus: chatKey })}
-                  onBlur={() => getState().ui.focus === chatKey && setUI({ focus: null })}
+                  onBlur={() => {
+                    // the picker goes with the keyboard (a tap on one of its rows never blurs the box)
+                    setAt(null)
+                    if (getState().ui.focus === chatKey) setUI({ focus: null })
+                  }}
                   onKeyDown={(e) => {
+                    if (at) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        if (found.length) setAt((m) => (m ? { ...m, cur: (Math.min(m.cur, found.length - 1) + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length } : m))
+                        return
+                      }
+                      if (e.key === 'Tab' || (e.key === 'Enter' && !e.nativeEvent.isComposing)) {
+                        // a tap on a row in the list, or Enter/Tab on the one highlighted: the pair is picked, never launched
+                        if (cur >= 0) {
+                          e.preventDefault()
+                          pick(found[cur])
+                          return
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey && device === 'desktop') {
+                          e.preventDefault()
+                          setAt(null)
+                          send()
+                        }
+                        if (e.key === 'Tab') return
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        setAt(null)
+                        return
+                      }
+                    }
                     if (e.key === 'Enter' && !e.shiftKey && device === 'desktop' && !e.nativeEvent.isComposing) {
                       e.preventDefault()
                       send()

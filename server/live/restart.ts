@@ -2,7 +2,7 @@
 // another one takes over from it with the role's prompt and what was said and done so far (prompts.ts restartLine).
 // What the restart sheet offers (restartInfo) and the calm hint a chat shows once Settings say something else than
 // what its agent runs on (restartHint) come from here.
-import type { Message, RestartCli, RestartHint, RestartInfo } from '../../shared/types.ts'
+import type { Message, RestartCli, RestartHint, RestartInfo, TaskAgentChoice } from '../../shared/types.ts'
 import { effortFor, effortsOf, findModel, modelArg, modelsOf } from './models.ts'
 import { redact } from './handoff.ts'
 import { chatProblem } from './readers/index.ts'
@@ -82,6 +82,24 @@ export function restartClis(kinds: string[]): RestartCli[] {
       ...(c ? { models: c.models.map((m) => ({ id: m.id, label: m.label, efforts: m.efforts, defaultEffort: m.effort })), efforts: effortsOf(kind), defaultModel: c.default, defaultEffort: findModel(kind, c.default)?.effort } : {}),
     }
   })
+}
+
+/** its provider, where the id names one (pi: cliproxy-group/gpt-6.1-terra); nothing for Claude Code and Codex, whose ids
+ *  are the model's own */
+const providerOf = (id: string) => (id.includes('/') ? id.slice(0, id.indexOf('/')) : undefined)
+
+/**
+ * What a coordinator's message box offers as the agent of the task the human asks for: each pair this machine can run
+ * now, one row per model from the same catalog the restart sheet and `shepherdr task add` use. A CLI that takes no
+ * model from Shepherdr is one row on its own; a CLI whose models can't be read yet (pi before it was asked) offers
+ * none rather than a name nobody checked.
+ */
+export function taskAgentChoices(kinds: string[]): TaskAgentChoice[] {
+  return restartClis(kinds).flatMap((c) =>
+    c.models === undefined
+      ? [{ agent: c.kind, name: c.name, label: 'Its own model' }]
+      : c.models.map((m) => ({ agent: c.kind, name: c.name, model: m.id, label: m.label, ...(providerOf(m.id) ? { provider: providerOf(m.id) } : {}) })),
+  )
 }
 
 /** what the restart sheet shows: what it runs on now, what Settings say (what it restarts with unless changed), the
