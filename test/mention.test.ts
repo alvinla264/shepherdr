@@ -155,6 +155,14 @@ describe("sending the pick to the coordinator", () => {
       } finally {
         setModels('codex', undefined)
       }
+      // a model that moved out of the list it offered (still known by id, as an older one is) is not offered any more
+      const luna = TABLE.codex!.models.find((m) => m.id === 'gpt-6-luna')!
+      setModels('codex', { ...TABLE.codex!, models: TABLE.codex!.models.filter((m) => m.id !== 'gpt-6-luna'), others: [luna] })
+      try {
+        await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a4b' })).rejects.toThrow(/has no model gpt-6-luna any more/)
+      } finally {
+        setModels('codex', undefined)
+      }
       // one the catalog can't vouch for at all (pi before it says, or while it can't be read)
       setModels('pi', { models: [], efforts: ['low', 'medium', 'high'] })
       try {

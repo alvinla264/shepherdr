@@ -2595,13 +2595,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (!catalog) throw new Error(`${label} runs on its own: it takes no model from Shepherdr.`)
     const junk = refuse('task.model', asked)
     if (junk) throw new Error(junk)
-    const found = findModel(kind, asked)
-    // the exact model it offered, never one an alias happens to name now, and never one the catalog can't vouch for
-    if (!found || found.id !== asked)
+    // the exact model its box offered now, from the same list taskAgentChoices offers, never an alias that happens to
+    // name one (findModel's older ones included), and never one the catalog can't vouch for
+    const offered = catalog.models.find((m) => m.id === asked)
+    if (!offered)
       throw new Error(knowsModels(kind) ? `${label} has no model ${asked} any more: pick the task agent again.` : `${label} isn't saying which models it has right now: pick the task agent again in a moment.`)
-    const bad = harnessProblem({ kind, model: found.id })
+    const bad = harnessProblem({ kind, model: offered.id })
     if (bad) throw new Error(bad)
-    return line.mention({ agent: kind, model: found.id, label: found.label })
+    return line.mention({ agent: kind, model: offered.id, label: offered.label })
   }
 
   /** what you write: a coordinator wakes for it (resumed with its memory); a task agent is resumed if it finished */

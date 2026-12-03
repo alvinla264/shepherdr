@@ -2187,8 +2187,9 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       }
                       // a tap on a row, Tab on the one highlighted, or Enter once the arrows moved it: the pair is picked,
                       // never launched. Enter with nothing moved sends the words as they are, so a typed or pasted @word
-                      // stays ordinary chat; Shift+Enter is a newline and picks nothing.
-                      const picks = e.key === 'Tab' ? cur >= 0 : !e.shiftKey && !e.nativeEvent.isComposing && cur >= 0 && at.moved
+                      // stays ordinary chat; Shift+Enter is a newline and picks nothing; every other key types on.
+                      const goes = e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
+                      const picks = goes && cur >= 0 && (e.key === 'Tab' || at.moved)
                       if (picks) {
                         e.preventDefault()
                         pick(found[cur])

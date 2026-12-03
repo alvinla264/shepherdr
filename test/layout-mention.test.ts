@@ -146,12 +146,24 @@ describe.skipIf(!browser)('picking a task agent with @', () => {
     // it picked the pair, it did not send the message
     expect(sent).toHaveLength(0)
     expect(await el.inputValue()).toBe('Fix the flaky test ')
-    // Escape closes it and leaves the words as they were typed: an @ that is not picked is ordinary text
+    await page.getByRole('button', { name: 'Remove task agent' }).click()
+    await strip(page).waitFor({ state: 'detached' })
+    // Escape still closes the list and picks nothing, even after the arrows moved the highlight
     await el.fill('Fix the flaky test @cod')
     await list(page).getByRole('option').first().waitFor()
+    await el.press('ArrowDown')
     await el.press('Escape')
     await list(page).waitFor({ state: 'detached' })
+    expect(await strip(page).count()).toBe(0)
     expect(await el.inputValue()).toBe('Fix the flaky test @cod')
+    // and a letter after moving the highlight narrows the list instead of picking a pair
+    await el.fill('Fix the flaky test @co')
+    await list(page).getByRole('option').first().waitFor()
+    await el.press('ArrowDown')
+    await el.press('d')
+    await until(() => list(page).getByRole('option').count(), (n) => n > 0)
+    expect(await el.inputValue()).toBe('Fix the flaky test @cod')
+    expect(await strip(page).count()).toBe(0)
     await page.close()
   }, 30_000)
 
