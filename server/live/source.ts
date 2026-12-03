@@ -2245,7 +2245,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (space) return this.replyHere(space, a)
         const text = this.replying(a.chat, a.text, a.reply)
         // the task agent picked in its message box: checked here, at the one seam it goes in by, and never swapped for another
-        const picked = a.target ? this.pickedTaskAgent(a.chat, a.target) : undefined
+        const picked = a.target ? await this.pickedTaskAgent(a.chat, a.target) : undefined
         return this.send(a.chat, [text, picked].filter(Boolean).join('\n'), a.attachments ?? [], false, a.cid)
       }
       /** what a repository space's coordinator chat offers as a task's agent now: a read of the catalog, starting nothing */
@@ -2574,7 +2574,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    * on, the CLI isn't installed) is refused with why, never swapped for another; nothing is launched: only the
    * coordinator adds a task, with these as `shepherdr task add`'s --agent and --model.
    */
-  private pickedTaskAgent(key: string, t: { agent?: string; model?: string }): string {
+  private async pickedTaskAgent(key: string, t: { agent?: string; model?: string }): Promise<string> {
     const name = this.places.nameOf(key) ?? key
     if (key.includes('/') || !this.places.space(key)) throw new Error(`Only a repository space's coordinator takes a task agent: pick one in its chat, or ask ${name} for the task without one.`)
     if (this.places.mode(key) !== 'regular') throw new Error(`${name} is on Autopilot: pick a task's agent in a regular chat.`)
@@ -2585,6 +2585,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const problem = harnessProblem({ kind })
     if (problem) throw new Error(problem)
     if (!this.engine.installed(kind)) throw new Error(`${label} isn't installed on this machine: pick another task agent.`)
+    // the catalog as it is now: a read on its way is waited for, so a model that just went is refused, not typed in
+    await modelsOnceKnown(kind)
     const catalog = modelsOf(kind)
     const asked = typeof t.model === 'string' ? t.model.trim() : ''
     // a CLI Shepherdr passes no model to is a pair on its own; one with a catalog is only ever the model it offered

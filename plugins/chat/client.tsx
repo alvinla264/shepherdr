@@ -1838,10 +1838,13 @@ function retry(cid: string) {
  * space or @ (so ordinary words after it are the human's). Nothing when the @ is a pasted or literal one with words
  * after it: only what is typed at the caret counts.
  */
-export function mentionAt(text: string, caret: number): { start: number; q: string } | null {
-  const upTo = text.slice(0, Math.max(0, caret))
-  const m = /(^|\s)@([^\s@]*)$/.exec(upTo)
-  return m ? { start: upTo.length - m[2].length - 1, q: m[2] } : null
+export function mentionAt(text: string, caret: number): { start: number; end: number; q: string } | null {
+  const at = Math.max(0, caret)
+  const m = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, at))
+  if (!m) return null
+  const start = at - m[2].length - 1
+  // the query runs on past the caret too (a caret moved into the middle of it): picking takes the whole token out
+  return { start, end: at + (/^[^\s@]*/.exec(text.slice(at))?.[0].length ?? 0), q: m[2] }
 }
 
 /** the pairs a query matches: its CLI, model name or id, any case, spaces and dashes ignored (6.1-luna finds GPT-6.1-Luna) */
@@ -1958,7 +1961,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const place = snap?.places.find((p) => p.chat === chatKey)
   const offers = !!place && !place.home && place.level === 2 && place.mode === 'regular'
   /** the @ the caret types in, and what follows it: the words are the human's, the pick is not part of them */
-  const [at, setAt] = useState<{ open: number; start: number; q: string; cur: number; moved: boolean } | null>(null)
+  const [at, setAt] = useState<{ open: number; start: number; end: number; q: string; cur: number; moved: boolean } | null>(null)
   /** what this space's machine offers, as the catalog says now; null until asked */
   const [choices, setChoices] = useState<TaskAgentChoice[] | null>(null)
   const asked = useRef(0)
@@ -1969,6 +1972,12 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   useEffect(() => {
     if (focused && device === 'desktop') ref.current?.focus()
   }, [focused, device])
+  // another chat in the same place (another pane, a space on another machine): nothing of the last one's catalog stays
+  useEffect(() => {
+    setChoices(null)
+    asked.current = 0
+    setAt(null)
+  }, [chatKey])
   // asked when the picker opens, and again once its answer is old: Send checks the pick itself, against the catalog now
   useEffect(() => {
     if (!at || !offers) return
@@ -2073,7 +2082,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     const value = getDraft(chatKey) ?? ''
     const caret = ref.current?.selectionStart ?? value.length
     const start = at?.start ?? value.length
-    const next = start <= caret ? value.slice(0, start) + value.slice(caret) : value
+    const end = Math.max(at?.end ?? caret, caret)
+    const next = start <= end ? value.slice(0, start) + value.slice(end) : value
     setAt(null)
     setText(next)
     setUI((u) => ({ mention: { ...u.mention, [chatKey]: c } }))
@@ -2091,7 +2101,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     if (!token) return setAt(null)
     setAt((m) => {
       const same = !!m && m.start === token.start && m.q === token.q
-      return { open: m?.open ?? Date.now(), start: token.start, q: token.q, cur: same ? m.cur : 0, moved: same ? m.moved : false }
+      return { open: m?.open ?? Date.now(), start: token.start, end: token.end, q: token.q, cur: same ? m.cur : 0, moved: same ? m.moved : false }
     })
   }
   return (
@@ -2188,8 +2198,9 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       // a tap on a row, Tab on the one highlighted, or Enter once the arrows moved it: the pair is picked,
                       // never launched. Enter with nothing moved sends the words as they are, so a typed or pasted @word
                       // stays ordinary chat; Shift+Enter is a newline and picks nothing; every other key types on.
-                      const goes = e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
-                      const picks = goes && cur >= 0 && (e.key === 'Tab' || at.moved)
+                      const tab = e.key === 'Tab' && !e.shiftKey
+                      const goes = tab || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
+                      const picks = goes && cur >= 0 && (tab || at.moved)
                       if (picks) {
                         e.preventDefault()
                         pick(found[cur])

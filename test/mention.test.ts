@@ -185,4 +185,54 @@ describe("sending the pick to the coordinator", () => {
     // nothing of any of that went in, and no task was added
     expect(waiting(place)).toEqual([])
   })
+
+  test('a picked task agent wakes a sleeping coordinator once, and the words and pair go in once', async () => {
+    const { place } = await space('sleepy')
+    const installed = src.engine.installed
+    src.engine.installed = () => true
+    // its coordinator starting is not this test's: only that Send asks for it, and clears the sleeping state as it does
+    const host = src as unknown as { startCoordinator(key: string): Promise<void> }
+    const real = host.startCoordinator
+    const starts: string[] = []
+    host.startCoordinator = async (key) => {
+      starts.push(key)
+      src.places.setAsleep(key, false)
+    }
+    try {
+      src.places.setAsleep(place, true)
+      const r = (await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'wake-1' }))) as { waiting?: boolean }
+      expect(r.waiting).toBe(true)
+      // woken before its words were typed, then typed with the pair beside them
+      expect(starts).toEqual([place])
+      expect(waiting(place).find((o) => o.cid === 'wake-1')?.text).toBe('Add a small task\n<shepherdr><mention agent="codex" model="gpt-6-luna" label="GPT-6-Luna"/></shepherdr>')
+      // the same send again (a screen heard no answer) wakes nothing again, and stays one message
+      await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'wake-1' }))
+      expect(starts).toEqual([place])
+      expect(waiting(place).filter((o) => o.cid === 'wake-1')).toHaveLength(1)
+    } finally {
+      host.startCoordinator = real
+      src.places.setAsleep(place, false)
+      src.engine.installed = installed
+      forget(place)
+    }
+  })
+
+  test('a refusal on the machine that owns the space is this send\'s refusal, not a send that looks fine', async () => {
+    const { Machines } = await import('../server/live/machines.ts')
+    const machines = new Machines(null)
+    const peer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Response(JSON.stringify({ error: 'Codex has no model gpt-6-luna any more: pick the task agent again.' }), { status: 500, headers: { 'content-type': 'application/json' } }),
+    })
+    try {
+      const link = { rec: { machine: 'other', url: `http://127.0.0.1:${peer.port}` }, reachable: true, waiting: [], chats: new Map() }
+      // its own links are the rest of the machines shepherdr knows, put in as a peer would be
+      ;(machines as unknown as { links: Map<string, unknown> }).links.set('other', link)
+      await expect(machines.act(link as never, { type: 'send', chat: 'p:other:repo', text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' } })).rejects.toThrow(/has no model gpt-6-luna any more/)
+    } finally {
+      peer.stop(true)
+      machines.stop()
+    }
+  })
 })

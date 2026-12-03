@@ -572,6 +572,12 @@ export class Machines extends Emitter<Events> {
     // a restart asks the outgoing coordinator for a last note first (30 seconds at most) before it launches: its answer
     // is waited for that long, never cut at the patience of a plain action and then reported as failed while it lands
     const r = await fetch(`${l.rec.url}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a), signal: AbortSignal.timeout(a.type === 'restart' ? 60_000 : 20_000) })
+    // its refusal is a refusal here too: a body read past a failed status would look like the send went in, and the
+    // screen would wait on it instead of showing why (a pick its catalog no longer offers, a switched mode)
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { error?: string } | null
+      throw new Error(body?.error?.trim() || `The machine answered ${r.status}.`)
+    }
     return r.json()
   }
 

@@ -164,6 +164,13 @@ describe.skipIf(!browser)('picking a task agent with @', () => {
     await until(() => list(page).getByRole('option').count(), (n) => n > 0)
     expect(await el.inputValue()).toBe('Fix the flaky test @cod')
     expect(await strip(page).count()).toBe(0)
+    // Shift+Tab leaves the box backwards, as it always did, and picks nothing
+    await el.fill('Fix the flaky test @cod')
+    await list(page).getByRole('option').first().waitFor()
+    await el.press('Shift+Tab')
+    await list(page).waitFor({ state: 'detached' })
+    expect(await strip(page).count()).toBe(0)
+    expect(await el.inputValue()).toBe('Fix the flaky test @cod')
     await page.close()
   }, 30_000)
 
