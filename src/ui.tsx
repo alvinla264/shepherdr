@@ -60,6 +60,7 @@ export {
   MicrophoneIcon as MicIcon,
   MinusCircleIcon,
   MinusIcon,
+  MoonIcon,
   PauseIcon,
   PencilIcon as RenameIcon,
   PhoneXMarkIcon as EndCallIcon,

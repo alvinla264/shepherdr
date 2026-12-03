@@ -3104,3 +3104,122 @@ describe("shepherdr doctor's web line", () => {
     }
   })
 })
+
+describe('a sleeping coordinator', () => {
+  /** a repository space of this test's own: no herdr is here, so nothing of it can run */
+  async function sleepingSpace(name: string) {
+    const dir = mkdtempSync(join(tmpdir(), `shep-sleep-${name}-`))
+    execSync('git init -q -b main && git config user.email t@t && git config user.name T && echo hi > README.md && git add -A && git commit -qm init', { cwd: dir, shell: '/bin/sh' })
+    const p = await src.places.add(dir, name)
+    return { p, id: placeId.space(p.name), dir }
+  }
+
+  test("task news still shows as its card, and starts nothing nor queues a word for it", async () => {
+    const { id, p } = await sleepingSpace('sleep-news')
+    src.places.setAsleep(id, true)
+    const news = (src as unknown as { news(project: string, text: string, kind: string, about: unknown, card?: unknown): void }).news.bind(src)
+    news(id, 'SHEP-9 is ready to merge', 'ready', { task: 'SHEP-9', event: 'ready' }, { task: 'SHEP-9', status: 'ready', text: 'is ready to merge' })
+    // the human sees the card in the space's chat
+    expect(src.chats.chat(id).messages.some((m) => m.card?.task === 'SHEP-9')).toBe(true)
+    // and its coordinator heard nothing: nothing typed, nothing waiting to be replayed on wake
+    expect(src.agents.waiting(id)).toEqual([])
+    // the same for a space opted into sleeping whose coordinator is not running, before the look marks it asleep: never a
+    // cold start from news
+    src.places.setAsleep(id, false)
+    expect(src.settings.set('coordinator.sleepAfter', '30 min', { space: p.name })).toEqual({ ok: true })
+    src.places.setAsleep(id, false)
+    news(id, 'SHEP-10 is ready to merge', 'ready', { task: 'SHEP-10', event: 'ready' }, { task: 'SHEP-10', status: 'ready', text: 'is ready to merge' })
+    expect(src.chats.chat(id).messages.some((m) => m.card?.task === 'SHEP-10')).toBe(true)
+    expect(src.agents.waiting(id)).toEqual([])
+    expect(src.settings.set('coordinator.sleepAfter', null, { space: p.name })).toEqual({ ok: true })
+  })
+
+  test('Shepherdr never starts it by itself: not while asleep, and not once its space opted into sleeping', async () => {
+    const { id, p } = await sleepingSpace('sleep-keeps')
+    const record = { key: id, name: `shep-${p.name}`, kind: 'pi', cwd: p.path, workspace: p.name, logs: [], started: 1 }
+    src.agents.records[id] = record
+    try {
+      const keeps = () => (src as unknown as { keepsRunning(key: string): boolean }).keepsRunning(id)
+      src.places.setAsleep(id, true)
+      expect(keeps()).toBe(false)
+      src.places.setAsleep(id, false)
+      // awake and off: as before, a stopped coordinator is started again
+      expect(keeps()).toBe(true)
+      // opted in: only you start it (its row says asleep when it isn't running)
+      expect(src.settings.set('coordinator.sleepAfter', '30 min', { space: p.name })).toEqual({ ok: true })
+      expect(keeps()).toBe(false)
+      expect(src.settings.set('coordinator.sleepAfter', null, { space: p.name })).toEqual({ ok: true })
+    } finally {
+      delete src.agents.records[id]
+    }
+  })
+
+  test('with herdr out of reach Sleep refuses with why, and a kept sleeping state shows in its row and its chat', async () => {
+    const { id } = await sleepingSpace('sleep-manual')
+    // herdr isn't here: whether it runs or is idle can't be seen, so nothing is called asleep
+    await src.agents.refresh()
+    expect(src.agents.reachable).toBe(false)
+    const refused = (await src.act({ type: 'sleep', place: id })) as { ok?: boolean; error?: string }
+    expect(refused.ok).toBe(false)
+    expect(refused.error).toContain("herdr isn’t answering")
+    expect(src.places.asleep(id)).toBe(false)
+    // a state kept from before (a reboot) shows in its row, and is read back by a new Places over the same home
+    src.places.setAsleep(id, true)
+    expect(new Places().asleep(id)).toBe(true)
+    expect(src.snapshot().places.find((x) => x.id === id)?.asleep).toBe(true)
+    // a home space and an Autopilot space explain why they never sleep, before herdr is even looked at
+    const home = (await src.act({ type: 'sleep', place: placeId.home() })) as { ok?: boolean; error?: string }
+    expect(home.ok).toBe(false)
+    expect(home.error).toContain('home space')
+    src.places.setMode(id, 'autopilot')
+    try {
+      src.places.setAsleep(id, false)
+      expect(((await src.act({ type: 'sleep', place: id })) as { error?: string }).error).toContain('Autopilot')
+      expect(src.places.asleep(id)).toBe(false)
+    } finally {
+      src.places.setMode(id, 'regular')
+      src.places.setAsleep(id, false)
+    }
+  })
+
+  test('its space’s timeout never touches Autopilot: an Autopilot coordinator is started and revived as it always was', async () => {
+    const { id, p } = await sleepingSpace('sleep-autopilot-timeout')
+    expect(src.settings.set('coordinator.sleepAfter', '30 min', { space: p.name })).toEqual({ ok: true })
+    // opted in, awake and not running: not its to start now
+    expect(src.sleep.mayStartOnItsOwn(id)).toBe(false)
+    expect(src.sleep.mayTake(id)).toBe(false)
+    src.places.setMode(id, 'autopilot')
+    try {
+      // Autopilot keeps its own heartbeat and revival, whatever the timeout says
+      expect(src.sleep.mayStartOnItsOwn(id)).toBe(true)
+      expect(src.sleep.mayTake(id)).toBe(true)
+    } finally {
+      src.places.setMode(id, 'regular')
+    }
+  })
+
+  test('Autopilot is never turned on a sleeping space: Wake first, and the mode stays as it was', async () => {
+    const { id } = await sleepingSpace('sleep-autopilot')
+    src.places.setAsleep(id, true)
+    try {
+      const switched = (await src.act({ type: 'mode', place: id, mode: 'autopilot' })) as { ok?: boolean; error?: string }
+      expect(switched.ok).toBe(false)
+      expect(switched.error).toContain('asleep: choose Wake first')
+      expect(src.places.mode(id)).toBe('regular')
+    } finally {
+      src.places.setAsleep(id, false)
+    }
+  })
+
+  test("writing to a sleeping coordinator wakes it once, exactly once before its words go in, and says why when that failed", async () => {
+    const { id } = await sleepingSpace('sleep-send')
+    src.places.setAsleep(id, true)
+    // herdr isn't here: the wake cannot start it, so nothing is typed and nothing is queued to be said twice later
+    const failed = (await src.act({ type: 'send', chat: id, text: 'Are you there?', cid: 'sleep-send-1' }).catch((e: Error) => ({ ok: false, error: e.message }))) as { ok?: boolean; error?: string }
+    expect(failed.ok).toBe(false)
+    expect(failed.error).toContain('still asleep')
+    expect(src.agents.waiting(id)).toEqual([])
+    expect(src.places.asleep(id)).toBe(true)
+    expect(src.chats.chat(id).messages.some((m) => m.card?.text?.includes("Couldn't start its coordinator"))).toBe(true)
+  })
+})

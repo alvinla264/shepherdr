@@ -68,6 +68,9 @@ export interface Place {
   level: 0 | 1 | 2
   status: Status
   mode: Mode
+  /** its coordinator sleeps: stopped with its session and chat kept, until you write to it or choose Wake (source.ts,
+   *  sleep.ts). Only a repository space's regular coordinator ever is */
+  asleep?: boolean
   /** chat key of this space's coordinator */
   chat: string
   /** its machine can't be reached: when it went quiet, as shown ("14:02") */
@@ -715,7 +718,7 @@ export interface SettingRow {
   options?: string[]
   /** a number from min to max (step: what it goes up by, 1 when none), with its unit (plural, and one: singular);
    *  off: it may be left empty for off, zero: 0 is off */
-  num?: { min: number; max: number; step?: number; unit?: string; one?: string; off?: boolean; zero?: boolean }
+  num?: { min: number; max: number; step?: number; unit?: string; one?: string; off?: boolean; zero?: boolean; start?: number }
   /** the small heading it sits under (Tasks, Coordinators) */
   group?: string
   /** not set at this level: where its value comes from (All machines, a machine's name) */
@@ -952,6 +955,9 @@ export type Action =
   /** Mark up's notes from the shared browser, sent together into the task's chat */
   | { type: 'browser-notes'; chat: string; url: string; title?: string; viewport?: { w: number; h: number }; notes: BrowserNote[] }
   | { type: 'mode'; place: string; mode: Mode; keepWorkers?: boolean }
+  /** put a repository space's coordinator to sleep, or wake it: only when it is safely idle, and said why when it isn't */
+  | { type: 'sleep'; place: string }
+  | { type: 'wake'; place: string }
   | { type: 'autopilot-run'; place: string }
   /** a project's automation: pause or go on, run now, remove. Only agents add or change one, through the command. By
       its place, so another machine's goes there */

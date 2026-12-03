@@ -63,6 +63,17 @@ also has a side panel: its live herdr terminal, its files, its diff against main
   far, so it never leaves two coordinators. A card in the space's chat says `Moved to …`. Nothing is written until the
   new coordinator is up and live: if it doesn't start, its old record (its session too) comes back in the old folder and
   the old coordinator is started again. Kept work in a worktree is never moved; remove it first.
+- A repository space's coordinator can **sleep**: its row menu's Sleep stops it, and Wake (there, or the chat header's
+  **Asleep** pill's menu) starts it again on the session it left, its chat, history, tasks and settings as they were.
+  Asleep it costs nothing and its row shows a moon, while its task cards and your alerts still reach you. Only you start
+  it: writing in its chat wakes it first, and that message goes in once; reading history, task news, machine health, a
+  revive or a reboot never starts it. Sleep is refused, with the reason, unless it is safely idle: no turn, no question
+  waiting in its terminal, nothing it started still running in the background, no message waiting to go in, and no
+  restart, folder move or mode change under way. A failed close or start changes nothing and says why in its chat, so
+  it can be tried again. Sleep and Wake are yours to choose: an agent or a command has no way to do either.
+  Settings → Coordinators can sleep it by itself after a timeout (off by default, 30 minutes suggested when turned on):
+  from then on it runs only while you use it, and a reboot or a Shepherdr restart leaves it asleep until you write to it
+  or choose Wake. A home space and an Autopilot space never sleep.
 - Restart a space's coordinator on another CLI from its chat's restart sheet (or `shepherdr restart <space> --agent
   <CLI>`): for a repository space that isn't on Autopilot, it is a handoff too. The coordinator that leaves is asked once
   for a note, while the terminal still holds it, and given up to 30 seconds for it; the one that starts takes over in the

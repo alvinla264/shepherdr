@@ -45,6 +45,7 @@ import { privatePrompt, coordinatorPrompt, movedLine, moveNoteAsk, relaunchedLin
 import { fitHarness, harnessProblem, harnessWords, recentChat, restartHint, restartInfo, type Harness } from './restart.ts'
 import { cap, HANDOFF_CAPS, redact } from './handoff.ts'
 import { Revivals, type Wrong } from './revive.ts'
+import { Sleep } from './sleep.ts'
 import { missingWords, type PaneState } from './pane.ts'
 import { carryOn, Retries, type Retry } from './retry.ts'
 import { CATALOG, CLI_NAME, CLIS, kindOf, refuse, setForTask, repositorySection, Settings, type Level } from './settings.ts'
@@ -103,7 +104,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     nudge: (key, text) => {
       // a task stopped, paused or finished meanwhile is left as it is
       if (key.includes('/') && !this.engine.mayRetry(key)) return this.retries.clear(key)
-      this.agents.send(key, text, { ensure: key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key) }).catch(() => undefined)
+      // a sleeping coordinator, or one whose space opted into sleeping and isn't running: no retry starts it (sleep.ts)
+      if (!key.includes('/') && !this.sleep.mayTake(key)) return this.retries.clear(key)
+      this.agents.send(key, text, { ensure: key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.startCoordinator(key) }).catch(() => undefined)
     },
     over: (key, r) => this.cannotGoOn(key, r),
     changed: (key) => {
@@ -147,6 +150,32 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   /** agents that stopped or run on outdated files, started again by Shepherdr (revive.ts) */
   revivals = new Revivals()
   private reviving = new Set<string>()
+  /** a human's words on their way to a coordinator, by place: Sleep waits for them, and never cuts their answer */
+  private arriving = new Map<string, number>()
+  /** when a human's words last went in to a coordinator, by place: its answer has a moment to start before it can sleep */
+  private arrived = new Map<string, number>()
+  /** how long that moment is: herdr sees a turn start within two seconds; this only bridges that */
+  answerGrace = 15_000
+  /** coordinators that sleep: by hand in their space menu, or after their space's own timeout (sleep.ts) */
+  sleep = new Sleep({
+    places: () => this.places.shown().map((p) => p.id),
+    ready: () => this.agents.reachable && Date.now() - this.agents.lastReach < 10_000,
+    refused: (id) => this.sleepRefusal(id),
+    busy: (id) => this.sleepBusy(id),
+    // a space's own timeout, and never for a home space or one on Autopilot: Autopilot keeps its own heartbeat and
+    // revival, as it always did
+    timeout: (id) => (this.places.space(id) && this.places.mode(id) !== 'autopilot' ? this.settings.sleepAfter(this.levelOf(id)) : null),
+    asleep: (id) => this.places.asleep(id),
+    setAsleep: (id, on) => this.places.setAsleep(id, on),
+    running: (id) => !!this.agents.info(id),
+    stop: (id) => this.agents.sleepStop(id),
+    start: (id) => this.coordinator(id, { wake: true }).then(() => undefined),
+    post: (id, text) => this.sleepSaid(id, text),
+    changed: (id) => {
+      this.emit('snapshot')
+      this.emit('chat', id)
+    },
+  })
   /** when each chat last said that its agent wasn't in its terminal, so one line says it, not one a message */
   private missingAt = new Map<string, number>()
   /** when a busy machine last had its finished tasks' browsers closed */
@@ -220,6 +249,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.agents.on('routed', (key) => this.engine.routeRecovered(key))
     this.agents.on('status', (key, st) => {
       if (key === '*') return this.emit('snapshot')
+      // a coordinator that did anything (a turn, a prompt, a stop) is not idle since before it: its timeout counts from now
+      if (!key.includes('/')) this.sleep.reset(key)
       this.revivals.status(key, st)
       this.engine.agentStatus(key)
       this.fresh(key)
@@ -234,6 +265,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     })
     this.agents.on('logs', (key) => this.watched.includes(key) && this.emit('chat', key))
     this.agents.on('sent', (item) => {
+      // words went in: its idle count starts again, even if its turn starts and ends between two looks
+      if (!item.key.includes('/')) this.sleep.reset(item.key)
       if (item.command) void followCommand(this.agents, this.chats, item, (key) => this.emit('chat', key))
       // anything else that goes in wakes it: the count of tries starts again
       if (item.text !== carryOn(this.retries.get(item.key)?.reason ?? '')) this.retries.clear(item.key)
@@ -295,6 +328,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.timers.push(setInterval(() => this.emit('snapshot'), 30_000))
     if (process.env.NODE_ENV !== 'test') this.timers.push(setInterval(() => this.healthTick(), 5000))
     if (process.env.NODE_ENV !== 'test') this.timers.push(setInterval(() => void this.revive().catch(() => undefined), 15_000))
+    // a coordinator whose space opted into sleeping, or one you put to sleep: looked at twice a minute
+    if (process.env.NODE_ENV !== 'test') this.timers.push(setInterval(() => void this.sleep.tick().catch(() => undefined), 30_000))
   }
 
   /** once, after Shepherdr replaced herdr-projects here (scripts/take-over.ts): what it did, in the home space's chat */
@@ -433,6 +468,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       level: space ? 2 : peers.length ? 0 : 1,
       status: space ? status([id], [id]) : status(this.places.spaces.map((p) => placeId.space(p.name)), [id]),
       mode: this.places.mode(id),
+      // its coordinator sleeps: stopped, its chat and history kept, until you write to it or choose Wake
+      ...(this.places.asleep(id) ? { asleep: true } : {}),
       chat: id,
       ...(space ? { githubRemote: !!space.github } : {}),
       // herdr gone: this machine's chats say so plainly
@@ -660,7 +697,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     }
     const task = key.split('/')[0]
     const words = `The human answered ${task}'s question from its card in this chat (“${excerpt(title, 120)}”: ${excerpt(text, 200)}). It went to ${task}'s agent as their answer: don't answer it too. Nothing else to say: reply with only <no-reply>answered by the human</no-reply>.`
-    this.agents.send(space, hidden(words, 'news', { task, event: 'answered' })).catch(() => undefined)
+    // an automatic task update, not your words to the coordinator: a sleeping one hears nothing, nothing is kept for it
+    if (this.sleep.mayTake(space)) this.agents.send(space, hidden(words, 'news', { task, event: 'answered' })).catch(() => undefined)
     this.emit('chat', space)
   }
 
@@ -1182,6 +1220,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private settingChanged(key: string) {
     if (key === 'tasks.archiveAfter') this.engine.autoArchive()
     if (key.startsWith('machine.')) this.engine.release()
+    // a space's sleep timeout starts counting from now, as it is set
+    if (key === 'coordinator.sleepAfter') this.sleep.reset()
     // an agent's CLI, model or effort: the restart hint of the chats open now
     if (/^(task|coordinator)\.(agent|model|effort)$/.test(key)) for (const k of this.watched) this.emit('chat', k)
     this.emit('snapshot')
@@ -1200,9 +1240,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    * (its chat's pickers change those) until it is restarted on others (`as`; `restart` stops its turn and says what
    * it is told first). `path` starts it in another folder before the space's own is changed (a folder move).
    */
-  private coordinator(id: string, o: { as?: Harness; restart?: () => Promise<string | undefined>; fresh?: boolean; first?: string; path?: string; move?: boolean } = {}) {
+  private coordinator(id: string, o: { as?: Harness; restart?: () => Promise<string | undefined>; fresh?: boolean; first?: string; path?: string; move?: boolean; wake?: boolean } = {}) {
     // a folder move stops and starts its coordinator itself: another launch in between would run it in the old folder
     if (this.moving.has(id) && !o.move) throw new Error(`${this.places.nameOf(id) ?? id} is moving to another folder: its messages wait until its new coordinator starts.`)
+    // only you start a sleeping coordinator: Wake, or writing in its chat (sleep.ts wakes it first, so what you sent goes
+    // in once, on the session it left)
+    if (this.places.asleep(id) && !o.wake) throw new Error(`${this.places.nameOf(id) ?? id} is asleep: choose Wake, or write to it, to start it again.`)
     const c = this.places.coordinator(id)
     if (!c) throw new Error(`No place ${id}`)
     const pilot = this.pilots.current(id)
@@ -1225,6 +1268,59 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       ...(o.first ? { first: o.first } : {}),
     }
     return o.restart ? this.agents.restart({ ...spec, fresh: o.fresh || this.pilots.busy(id) }, o.restart) : this.agents.ensure({ ...spec, fresh: o.fresh || this.pilots.busy(id) })
+  }
+
+  /** start (or resume) its coordinator for you: a sleeping one wakes, once, on the session it left (sleep.ts) */
+  private startCoordinator(key: string): Promise<void> {
+    return this.sleep.isAsleep(key) ? this.sleep.wake(key, { quiet: true }) : this.coordinator(key).then(() => undefined)
+  }
+
+  /** Wake from its space menu: its sleeping state cleared and its coordinator started again, whatever the flag said now */
+  private async wakeCoordinator(id: string, quiet = false): Promise<void> {
+    if (this.sleep.isAsleep(id)) return this.sleep.wake(id, { quiet })
+    await this.coordinator(id, { wake: true })
+  }
+
+  /** why this place's coordinator never sleeps here, in the human's words (sleep.ts) */
+  private sleepRefusal(id: string): string | undefined {
+    const name = this.places.nameOf(id) ?? id
+    if (this.isHome(id)) return `${name} is a home space: its coordinator keeps the machine, so it never sleeps.`
+    if (!this.places.space(id)) return 'Only a repository space has a coordinator that can sleep.'
+    if (this.places.mode(id) === 'autopilot') return `${name} is on Autopilot: turn it off before its coordinator sleeps.`
+    if (this.peers?.owner(id)) return `${name} runs on another machine: sleep it from there.`
+    return undefined
+  }
+
+  /** why it can't sleep right now, or nothing: no turn, no prompt in its terminal, nothing it started still running, no
+   *  message waiting to go in, and no start, stop, switch or handover under way */
+  private sleepBusy(id: string): string | undefined {
+    if (this.moving.has(id) || this.handingOver.has(id) || this.pilots.busy(id) || this.reseating.has(id) || this.reviving.has(id) || this.agents.busy(id))
+      return 'Its coordinator is changing: try again in a moment.'
+    // a human's words are on their way to it: they go in first
+    if (this.arriving.has(id)) return 'A message of yours is still going in: it goes in first, then it can sleep.'
+    // they just went in: its answer has a moment to start, which herdr reports within two seconds
+    if (Date.now() - (this.arrived.get(id) ?? 0) < this.answerGrace) return 'Your message just went in: let its answer start, then sleep it.'
+    // herdr out of reach: whether it is running, at work or waiting cannot be seen, so nothing is called idle
+    if (!this.agents.reachable || Date.now() - this.agents.lastReach > 10_000) return 'herdr isn’t answering, so Shepherdr can’t tell whether it is idle: try again when it does.'
+    // what waits goes in first, whether or not its pane is there right now
+    if (this.agents.waiting(id).length) return 'A message is still waiting to go in: it goes in first, then it can sleep.'
+    // not running at all: nothing is at work, and putting it to sleep keeps it from starting by itself
+    if (!this.agents.info(id)) return undefined
+    const st = this.agents.status(id)
+    if (st === 'working') return 'It is working: wait for its turn to end, then sleep it.'
+    if (st === 'blocked') return 'It is waiting for an answer in its terminal: answer it, then sleep it.'
+    if (st === 'unknown') return 'Its terminal is doing something Shepherdr can’t read: try again in a moment.'
+    // however long it has run: a job it started is still its work (background() leaves a long one out after a while)
+    if (this.agents.stillRuns(id)) return 'Something it started is still running in the background: wait for it to end, then sleep it.'
+    return undefined
+  }
+
+  /** what happened to a coordinator's sleep, in its chat, where you see it */
+  private sleepSaid(id: string, text: string) {
+    const card = `sleep:${id}:${Date.now()}`
+    this.chats.post(id, { id: card, card: { id: card, text } })
+    if (this.watched.includes(id)) this.emit('chat', id)
+    this.emit('snapshot')
   }
 
   private pilotSection(section: import('../../shared/types.ts').SettingSection) {
@@ -1397,6 +1493,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private async switchPilot(place: string, mode: 'autopilot' | 'regular', keepWorkers = false, replace = false, harness?: Harness) {
     if (!this.places.coordinator(place)) throw new Error('No such place.')
     if (!replace && this.places.mode(place) === mode) return
+    // Autopilot replaces the coordinator: a sleeping one is woken by you first, never by a mode change, and a failure
+    // halfway leaves neither a half-on Autopilot nor one with no coordinator
+    if (this.places.asleep(place)) throw new Error(`${this.places.nameOf(place) ?? place} is asleep: choose Wake first, then turn Autopilot on.`)
     await this.pilots.transition(place, async () => {
       this.agents.pauseDelivery(place, true)
       try {
@@ -1636,6 +1735,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const r = this.agents.record(key)
     const st = this.agents.status(key)
     if (!c || !c.home || !r || r.cwd === c.cwd || this.reseating.has(key) || (st !== 'idle' && st !== 'done') || this.agents.background(key)) return
+    // a sleeping coordinator stays asleep: nothing starts it but you
+    if (this.places.asleep(key)) return
     this.reseating.add(key)
     this.agents
       .finish(key)
@@ -1648,6 +1749,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private keepsRunning(key: string) {
     const r = this.agents.record(key)
     if (!r || r.finished || this.agents.busy(key) || this.reseating.has(key) || this.peers?.owner(key)) return false
+    // a coordinator Shepherdr never starts by itself: one that sleeps, and one whose space opted into sleeping
+    if (!key.includes('/') && !this.sleep.mayStartOnItsOwn(key)) return false
     if (!key.includes('/')) return !!this.places.coordinator(key)
     return this.engine.mayRetry(key) && !!this.engine.task(key.split('/')[0])?.worktree
   }
@@ -1779,6 +1882,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     for (const id of project === home ? [home] : [project, home]) {
       // a space always hears its own news; a home space another space's only while news is forwarded to it
       if (this.suppressed(id, project)) continue
+      // a sleeping coordinator hears none of it, and neither does one whose space opted into sleeping while it is not
+      // running: its task cards still show in its chat, and nothing is replayed on wake
+      if (!this.sleep.mayTake(id)) continue
       // a home space that asked hears it through its mailbox instead, once
       if (askedByHome && id === requester) continue
       const mode = this.places.mode(id)
@@ -1835,6 +1941,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         async (n) => {
           // Removed spaces and invented identities must not start a coordinator or receive task details.
           if (!this.places.find(n.to) || !this.agents.record(n.to) || this.agents.record(n.to)?.finished) return
+          // a sleeping coordinator's copy is taken with the drain, never kept to be replayed on wake
+          if (!this.sleep.mayTake(n.to)) return
           // A home space that asked hears it here, on any machine, while news is forwarded to it: the overview skips
           // these, so this is its one copy. Off, the drain takes its copy with it, rather than keeping it for later.
           if (this.suppressed(n.to, n.from)) return
@@ -2208,6 +2316,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         try { await this.wakePilot(a.place, 'Run now'); return { ok: true } }
         catch (e) { return { ok: false, error: (e as Error).message } }
       }
+      case 'sleep': {
+        try { await this.sleep.sleep(a.place, true); return { ok: true } }
+        catch (e) { return { ok: false, error: (e as Error).message } }
+      }
+      case 'wake': {
+        try { await this.wakeCoordinator(a.place); return { ok: true } }
+        catch (e) { return { ok: false, error: (e as Error).message } }
+      }
       case 'model':
       case 'effort':
         return { ok: false, error: 'Use the + menu agent controls and Restart to apply model or effort changes. Chat and work are preserved.' }
@@ -2417,27 +2533,59 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     }
   }
 
+  /**
+   * A human's line for a coordinator is on its way, until the returned function is called: Sleep never closes its pane
+   * meanwhile, and waits a moment after it for the answer it starts. A task's agent is nobody's to sleep.
+   */
+  private humanTo(key: string): (in_?: boolean) => void {
+    if (key.includes('/')) return () => undefined
+    this.arriving.set(key, (this.arriving.get(key) ?? 0) + 1)
+    let done = false
+    // it went in (or is queued for it): its answer gets the grace, and its idle count starts again. One that never went
+    // in (a wake that failed) is the screen's to retry, and says nothing about it being idle
+    return (went = true) => {
+      if (done) return
+      done = true
+      const n = (this.arriving.get(key) ?? 1) - 1
+      if (n > 0) this.arriving.set(key, n)
+      else this.arriving.delete(key)
+      if (!went) return
+      this.arrived.set(key, Date.now())
+      this.sleep.reset(key)
+    }
+  }
+
   /** what you write: a coordinator wakes for it (resumed with its memory); a task agent is resumed if it finished */
   private async send(key: string, text: string, files: string[], fromScreen = false, cid?: string) {
     const at = Date.now()
     const lines = files.map((p) => line.attach(this.user, p.split('/').pop()!.replace(/^[a-z0-9]+-/, ''), p))
     const full = [text, ...lines].filter(Boolean).join('\n')
     if (!full) return {}
-    // a task held before it ever started has no agent: what you write starts it now, on its brief and your words
-    if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) {
-      await this.engine.tell(key.split('/')[0], full)
+    // taken before the first await: a sleep that looks meanwhile sees these words on their way
+    const done = this.humanTo(key)
+    let went = false
+    try {
+      // a task held before it ever started has no agent: what you write starts it now, on its brief and your words
+      if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) {
+        await this.engine.tell(key.split('/')[0], full)
+        this.emit('chat', key)
+        return { waiting: true, at }
+      }
+      const ensure = key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.startCoordinator(key)
+      // you wrote in its chat: a sleeping coordinator wakes for it, once, before the words go in, so they are typed one time
+      if (!key.includes('/') && this.sleep.isAsleep(key)) await this.startCoordinator(key)
+      else if (!key.includes('/') && this.agents.status(key) === 'gone') await this.coordinator(key).catch(() => undefined)
+      const r = await this.agents.send(key, full, { ensure, cid })
+      went = true
+      if (key.includes('/')) this.engine.youWrote(key)
+      void fromScreen
       this.emit('chat', key)
-      return { waiting: true, at }
+      // at: when it began to go in, by this machine's clock: the log has it after that (a screen matching what it sent
+      // without the id goes by it)
+      return { waiting: r.waiting, waitsFor: r.waitsFor, at }
+    } finally {
+      done(went)
     }
-    const ensure = key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key)
-    if (!key.includes('/') && this.agents.status(key) === 'gone') await this.coordinator(key).catch(() => undefined)
-    const r = await this.agents.send(key, full, { ensure, cid })
-    if (key.includes('/')) this.engine.youWrote(key)
-    void fromScreen
-    this.emit('chat', key)
-    // at: when it began to go in, by this machine's clock: the log has it after that (a screen matching what it sent
-    // without the id goes by it)
-    return { waiting: r.waiting, waitsFor: r.waitsFor, at }
   }
 
   /** a slash command you typed: into the CLI as typed, once its turn is over, and no answer to a card or go for a
@@ -2446,13 +2594,21 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // a task held before it ever started has no CLI yet: your words start it
     if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) return this.send(key, text, files, false, cid)
     const at = Date.now()
-    const ensure = key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key)
-    if (!key.includes('/') && this.agents.status(key) === 'gone') await this.coordinator(key).catch(() => undefined)
-    const r = await this.agents.send(key, text, { ensure, cid, idle: true, command: true })
-    if (key.includes('/')) this.engine.youWrote(key, { go: false })
-    if (files.length) await this.send(key, '', files)
-    this.emit('chat', key)
-    return { waiting: r.waiting, waitsFor: r.waitsFor, at }
+    const done = this.humanTo(key)
+    let went = false
+    try {
+      const ensure = key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.startCoordinator(key)
+      if (!key.includes('/') && this.sleep.isAsleep(key)) await this.startCoordinator(key)
+      else if (!key.includes('/') && this.agents.status(key) === 'gone') await this.coordinator(key).catch(() => undefined)
+      const r = await this.agents.send(key, text, { ensure, cid, idle: true, command: true })
+      went = true
+      if (key.includes('/')) this.engine.youWrote(key, { go: false })
+      if (files.length) await this.send(key, '', files)
+      this.emit('chat', key)
+      return { waiting: r.waiting, waitsFor: r.waitsFor, at }
+    } finally {
+      done(went)
+    }
   }
 
   /** your words as a reply to a message, quoting its start (a file by its name); plain words when it is gone */
@@ -2486,7 +2642,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       : f
         ? (mine ? line.unreactFile : line.reactFile)(this.user, emoji, f.name, f.path)
         : (mine ? line.unreact : line.react)(this.user, emoji, m.text!)
-    await this.agents.send(key, text, { reaction: { message: messageId, emoji }, ensure: key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key) })
+    const done = this.humanTo(key)
+    try {
+      await this.agents.send(key, text, { reaction: { message: messageId, emoji }, ensure: key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.coordinator(key) })
+      done()
+    } catch (e) {
+      done(false)
+      throw e
+    }
     this.emit('chat', key)
     return {}
   }
@@ -2890,7 +3053,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (a1 === 'list' || !a1)
           return this.places
             .shown()
-            .map((x) => (x.space ? `${x.name}  ${x.space.key}  ${x.space.path}${x.space.github ? `  github:${x.space.github}` : ''}` : `${x.name}  (home space)  ${boxHome()}`))
+            .map((x) => (x.space ? `${x.name}  ${x.space.key}  ${x.space.path}${x.space.github ? `  github:${x.space.github}` : ''}` : `${x.name}  (home space)  ${boxHome()}`) + (this.places.asleep(x.id) ? '  (asleep)' : ''))
             .join('\n')
         if (a1 === 'rename') {
           const x = rest[0] ? this.places.find(rest[0]) : undefined

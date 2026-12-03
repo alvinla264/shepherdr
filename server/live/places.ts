@@ -95,6 +95,9 @@ export class Places {
   modes: Record<string, Mode> = Object.fromEntries(Object.entries(readJson<Record<string, unknown>>('modes.json', {})).flatMap(([id, m]) => (asMode(m) ? [[id, asMode(m)!]] : [])))
   /** the sidebar's order the human dragged, of every machine's places (see shared/order.ts) */
   order: PlaceOrder = readJson('order.json', {})
+  /** spaces whose coordinator sleeps, and since when: only that it sleeps and since when is kept (sleep.json), so a
+   *  manual Sleep outlasts a reboot. A home space, or a space on Autopilot, is never in it */
+  sleeping: Record<string, number> = readJson('sleep.json', {})
   /** the names the human gave machines and spaces in the sidebar, by id, every machine's: only what shows changes,
    *  never a folder, repo, herdr space or task id */
   names: Record<string, string> = readJson('names.json', {})
@@ -145,6 +148,19 @@ export class Places {
   save() {
     writeJson('spaces.json', this.spaces)
     writeJson('modes.json', this.modes)
+  }
+
+  /** whether its coordinator sleeps now */
+  asleep(id: string) {
+    return this.sleeping[id] !== undefined
+  }
+
+  /** its coordinator sleeps (on) or is awake again, kept across a restart */
+  setAsleep(id: string, on: boolean) {
+    if (on === this.asleep(id)) return
+    if (on) this.sleeping[id] = Date.now()
+    else delete this.sleeping[id]
+    writeJson('sleep.json', this.sleeping)
   }
 
   /** the name each of this machine's spaces shows, the home space first: as given, by the space rules, each its own */
@@ -275,6 +291,8 @@ export class Places {
 
   remove(name: string) {
     this.spaces = this.spaces.filter((p) => p.name !== name)
+    // a forgotten space's coordinator is not kept asleep for when it comes back: it starts when it is added again
+    if (this.asleep(placeId.space(name))) this.setAsleep(placeId.space(name), false)
     this.save()
   }
 

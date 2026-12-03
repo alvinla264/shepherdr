@@ -26,7 +26,7 @@ import clsx from 'clsx'
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type LiHTMLAttributes, type ReactNode } from 'react'
 import { act, counts, definePlugin, getState, goPlace, manyMachines, openSplit, placeOf, removeSpace, setUI, splitClick, useSnap, useSnapIn, useUI, type Pane, type UI } from '@client/kernel.ts'
 import { and, Dialog, RowMenu, RowMenuButton, useRowMenu } from '@client/rowmenu.tsx'
-import { BackIcon, BellIcon, BellSlashIcon, AttentionBadge, DeleteIcon, DownIcon, HashIcon, ic, IconButton, List, MenuItem, MenuLabel, MenuSeparator, MenuSetting, Meta, NextIcon, PinnedIcon, PinTaskIcon, PlusIcon, Primary, ReadIcon, RemoveProjectIcon, RenameIcon, rowClass, RowText, SectionIcon, ServerIcon, SplitIcon, TasksIcon, UnpinIcon } from '@client/ui.tsx'
+import { BackIcon, BellIcon, BellSlashIcon, AttentionBadge, DeleteIcon, DownIcon, HashIcon, ic, IconButton, List, MenuItem, MenuLabel, MenuSeparator, MenuSetting, Meta, MoonIcon, NextIcon, PinnedIcon, PinTaskIcon, PlusIcon, Primary, ReadIcon, RemoveProjectIcon, RenameIcon, rowClass, RowText, SectionIcon, ServerIcon, SplitIcon, TasksIcon, UnpinIcon } from '@client/ui.tsx'
 import { MarkRead, markPlaceRead, muted, placeUnread } from '@client/unread.ts'
 import { RestartItem } from '@client/restart.tsx'
 import { NOTIFY, NOTIFY_KEY, notifyOf, notifyRow } from '@shared/alerts.ts'
@@ -255,27 +255,30 @@ function usePlaceRow({ p, snap, where }: { p: Place; snap: Snapshot; where?: str
   const quiet = muted(snap, p.id)
   const off = p.status === 'off' && !p.connecting
   const pilot = p.mode === 'autopilot' && !off
+  // its coordinator sleeps: the row says so quietly, with a moon where its count goes, its chat and history still there
+  const asleep = !!p.asleep && !off
   return {
     sel,
     // what the row says aloud, its count and offline too
-    said: `${p.name}${where ? ` on ${where}` : ''}${p.home ? ', home space' : ''}${p.connecting ? ', connecting' : off ? ", can't reach" : n ? `, ${c.ownNeed} need you, ${c.ownReady} ready here` : ''}${fresh && !off ? ', unread' : ''}${pilot ? ', on Autopilot' : ''}${quiet ? ', muted' : ''}`,
+    said: `${p.name}${where ? ` on ${where}` : ''}${p.home ? ', home space' : ''}${p.connecting ? ', connecting' : off ? ", can't reach" : n ? `, ${c.ownNeed} need you, ${c.ownReady} ready here` : ''}${fresh && !off ? ', unread' : ''}${pilot ? ', on Autopilot' : ''}${asleep ? ', asleep' : ''}${quiet ? ', muted' : ''}`,
     fresh,
     // the Autopilot mark, then the space's # before the name, as Slack's channels have: grey, lit with the name where
     // it is open or something is new
     mark: (
       <>
         <span aria-hidden data-autopilot={pilot || undefined} className={clsx('mode-pill mark', !pilot && 'invisible')} />
-        <HashIcon className={clsx(icon, off || quiet ? 'text-fg3' : sel || n || fresh ? 'text-fg' : 'text-fg2')} />
+        <HashIcon className={clsx(icon, off || quiet || asleep ? 'text-fg3' : sel || n || fresh ? 'text-fg' : 'text-fg2')} />
       </>
     ),
     name: (
-      <RowText className={off || quiet ? 'text-fg3' : n || fresh ? 'font-semibold text-fg' : sel ? 'text-fg' : 'text-fg2'}>
+      <RowText className={off || quiet || asleep ? 'text-fg3' : n || fresh ? 'font-semibold text-fg' : sel ? 'text-fg' : 'text-fg2'}>
         {p.name}
         {where ? <span className="font-normal text-fg3"> · {where}</span> : null}
       </RowText>
     ),
     end: (
       <>
+        {asleep ? <MoonIcon aria-hidden className={clsx(ic, 'text-fg3')} /> : null}
         {quiet ? <BellSlashIcon aria-hidden className={clsx(ic, 'text-fg3')} /> : null}
         {p.connecting || off ? null : <AttentionBadge need={c.ownNeed} ready={c.ownReady} scope="here" />}
       </>
@@ -325,8 +328,8 @@ const NOTIFY_HINT: Record<(typeof NOTIFY)[number], string> = {
 }
 
 /** A space's menu: its coordinator's Notify (a choice that is what it would get anyway goes back to following it), Mark
- *  as read (its own chat, as its row shows it), Pin, Restart agent (its coordinator), Move to section (the menu turns into where it may go), Rename, and
- *  what the row adds (Remove, but for a home space) */
+ *  as read (its own chat, as its row shows it), Pin, Sleep or Wake its coordinator, Restart agent, Move to section (the
+ *  menu turns into where it may go), Rename, and what the row adds (Remove, but for a home space) */
 function PlaceMenu({ p, snap, menu, unread, onRename, children }: { p: Place; snap: Snapshot; menu: ReturnType<typeof useRowMenu>; unread: boolean; onRename?: () => void; children?: ReactNode }) {
   const [moving, setMoving] = useState(false)
   const now = notifyOf(snap, p.id)
@@ -374,6 +377,7 @@ function PlaceMenu({ p, snap, menu, unread, onRename, children }: { p: Place; sn
         Mark as read
       </MenuItem>
       <PinItem p={p} snap={snap} menu={menu} />
+      <SleepItem p={p} menu={menu} />
       <RestartItem chat={p.chat} name={p.name} onPick={menu.close} />
       <MenuItem icon={<SectionIcon className={ic} />} hint={<NextIcon className={ic} />} aria-haspopup="menu" onClick={() => setMoving(true)}>
         Move to section
@@ -461,6 +465,35 @@ function PinItem({ p, snap, menu }: { p: Place; snap: Snapshot; menu: ReturnType
     >
       {on ? 'Unpin' : 'Pin'}
     </MenuItem>
+  )
+}
+
+/**
+ * Sleep or Wake its coordinator: a repository space's regular coordinator, never a home space's or an Autopilot one.
+ * Sleep is refused while it isn't safely idle (a turn, a prompt in its terminal, background work, a message waiting, a
+ * change under way) and says why in the menu; Wake starts it again on the session it left and says if that failed.
+ */
+function SleepItem({ p, menu }: { p: Place; menu: ReturnType<typeof useRowMenu> }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (p.home || p.mode === 'autopilot' || p.status === 'off') return null
+  const asleep = !!p.asleep
+  const go = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    const r = (await act({ type: asleep ? 'wake' : 'sleep', place: p.id }).catch((e: Error) => ({ ok: false, error: e.message }))) as { ok?: boolean; error?: string }
+    setBusy(false)
+    if (r.ok === false) return setError(r.error || (asleep ? "Couldn't wake it." : "Couldn't put it to sleep."))
+    menu.close()
+  }
+  return (
+    <>
+      <MenuItem icon={<MoonIcon className={ic} />} disabled={busy} hint={busy ? (asleep ? 'Waking…' : 'Sleeping…') : asleep ? 'On the session it left' : undefined} onClick={() => void go()}>
+        {asleep ? 'Wake' : 'Sleep'}
+      </MenuItem>
+      {error ? <p role="alert" className="max-w-72 px-3 py-2 text-sm text-pretty text-need [overflow-wrap:anywhere]">{error}</p> : null}
+    </>
   )
 }
 

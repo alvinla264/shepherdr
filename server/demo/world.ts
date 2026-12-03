@@ -442,6 +442,13 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
     switch (a.type) {
       case 'send': {
         const at = Date.now()
+        // writing in a sleeping space's chat wakes its coordinator, as it does live: the words go in once it is awake
+        const sleeping = this.places.find((p) => p.chat === a.chat && p.asleep)
+        if (sleeping) {
+          sleeping.asleep = false
+          this.push(a.chat, cardMessage({ id: `sleep-${id()}`, text: 'Its coordinator is awake.' }, Date.now() + seq))
+          this.emit('snapshot')
+        }
         const waiting = this.held(a.chat) || undefined
         const waitsFor = waiting && a.chat.includes('/') ? ('menu' as const) : undefined
         const cid = a.cid
@@ -559,6 +566,25 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       }
       case 'autopilot-run':
         this.emit('snapshot'); return { ok: true }
+      case 'sleep': {
+        const p = this.places.find((x) => x.id === a.place)
+        if (!p || p.home) return { ok: false, error: 'A home space\'s coordinator never sleeps.' }
+        if (p.mode === 'autopilot') return { ok: false, error: `${p.name} is on Autopilot: turn it off before its coordinator sleeps.` }
+        p.asleep = true
+        this.push(p.chat, cardMessage({ id: `sleep-${id()}`, text: 'Its coordinator is asleep. It starts again when you write to it, or with Wake.' }, Date.now() + seq))
+        this.emit('snapshot')
+        return { ok: true }
+      }
+      case 'wake': {
+        const p = this.places.find((x) => x.id === a.place)
+        if (!p) return { ok: false, error: 'No such space.' }
+        if (p.asleep) {
+          p.asleep = false
+          this.push(p.chat, cardMessage({ id: `sleep-${id()}`, text: 'Its coordinator is awake.' }, Date.now() + seq))
+        }
+        this.emit('snapshot')
+        return { ok: true }
+      }
       case 'mode': {
         const p = this.places.find((x) => x.id === a.place)
         if (!p || p.mode === a.mode) return {}

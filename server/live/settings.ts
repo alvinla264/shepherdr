@@ -102,6 +102,8 @@ export interface Num {
   one?: string
   off?: boolean
   zero?: boolean
+  /** the number turning it on from off shows first (30 for a timeout suggested at 30 minutes); the least when none */
+  start?: number
 }
 
 type Row = { label: string; key: string; value: string; options?: string[]; text?: boolean; multiline?: boolean; fixed?: boolean; group?: string; num?: Num; told?: boolean; hint?: string }
@@ -209,6 +211,16 @@ export const CATALOG: Section[] = [
     name: 'Tasks',
     about: 'Done tasks move to their place\'s Archived list after this long.',
     rows: [{ label: 'Archive Done after', key: 'tasks.archiveAfter', value: '7 days', num: { min: 1, max: 3650, unit: 'days', one: 'day', off: true } }],
+  },
+  {
+    // a repository space's own: its regular coordinator sleeps after this long idle, or by hand from its space menu
+    // (sleep.ts). Off by default, and a space keeps its own; turning it on suggests 30 minutes. A home space, and an
+    // Autopilot space, never sleep
+    name: 'Coordinators',
+    levels: ['space'],
+    about:
+      "Put a repository space's coordinator to sleep when you are not using that space: it costs nothing while asleep, and its chat, history and tasks stay. Off by default. Asleep, it starts again only when you write to it or choose Wake, and nothing else starts it, a reboot included. A home space never sleeps, and neither does an Autopilot space: while Autopilot is on this timeout is not used.",
+    rows: [{ label: 'Sleep when idle for', key: 'coordinator.sleepAfter', value: 'off', num: { min: 5, max: 1440, unit: 'min', off: true, start: 30 } }],
   },
   {
     name: AUTOPILOT,
@@ -403,7 +415,13 @@ export class Settings {
   /** set (or with null, unset) a value at a level (Everywhere when none); refused values say why */
   set(key: string, value: string | null, l: Level = 'all'): { ok: boolean; error?: string } {
     if (!KEYS.includes(key)) return { ok: false, error: `No setting ${key}` }
-    if (!levelsOf(key).includes(kindOfLevel(l))) return { ok: false, error: levelsOf(key).includes('machine') ? `${key} is set Everywhere or for one machine, not a space.` : `${key} is set Everywhere only.` }
+    if (!levelsOf(key).includes(kindOfLevel(l))) {
+      const ok = levelsOf(key)
+      return {
+        ok: false,
+        error: ok.length === 1 && ok[0] === 'space' ? `${key} is set for one space only: choose the space (--space NAME).` : ok.includes('machine') ? `${key} is set Everywhere or for one machine, not a space.` : `${key} is set Everywhere only.`,
+      }
+    }
     if (value !== null) {
       const chat = key === 'task.agent' || key === 'coordinator.agent' || key === 'autopilot.agent' && value !== 'inherit' || (key === 'task.fallback' && value.trim().toLowerCase() !== 'off')
       const err = refuse(key, value) ?? (chat ? chatProblem(kindOf(value) ?? value) : undefined) ?? this.unfit(key, value, l)
@@ -548,6 +566,12 @@ export class Settings {
     return Number.isFinite(n) && n > 0 ? n * 60_000 : null
   }
 
+  /** how long a space's coordinator may sit idle before it sleeps, in ms, at a level; null: only by hand */
+  sleepAfter(l: Level = 'machine'): number | null {
+    const n = Number.parseFloat(this.pick('coordinator.sleepAfter', l).value)
+    return Number.isFinite(n) && n > 0 ? n * 60_000 : null
+  }
+
   /** when this machine's tasks may start, and when its coordinator is told it struggles, as numbers */
   machine(l: 'all' | 'machine' = 'machine'): MachineLimits {
     const get = (key: string) => this.pick(key, l).value
@@ -633,6 +657,10 @@ export class Settings {
       ...spaces.map((space) => ({ l: { space } as Level, id: `p:${host}:${space}` })),
     ]
     const fromName = (f: LevelKind | 'default') => (f === 'machine' ? name : 'Everywhere')
+    /** where a row's value comes from at a level that isn't Everywhere: a key with no Everywhere or machine level of its
+     *  own has no such value to inherit, so it says Default */
+    const fromSource = (key: string, from: LevelKind | 'default') =>
+      from === 'default' && !levelsOf(key).includes('all') && !levelsOf(key).includes('machine') ? 'Default' : fromName(from)
     const above = (l: Level): Level | null => (l === 'all' ? null : l === 'machine' ? 'all' : 'machine')
     const rows = (s: Section, l: Level) => {
       // the words each row that is told adds to a brief, as its Settings block has them at this level: the Reviewer's
@@ -656,7 +684,7 @@ export class Settings {
           ...agentRow({ ...row, value: p.value }, (k) => this.pick(k, l).value),
           ...(lines[r.key] ? { line: lines[r.key] } : {}),
           ...this.triggerRow(r.key, p.value),
-          ...(here ? { inherits: { value: back.value, from: back.from === 'default' && l === 'all' ? 'Default' : fromName(back.from) } } : l === 'all' ? {} : { from: fromName(p.from) }),
+          ...(here ? { inherits: { value: back.value, from: back.from === 'default' && l === 'all' ? 'Default' : fromName(back.from) } } : l === 'all' ? {} : { from: fromSource(r.key, p.from) }),
         }
       })
     }
@@ -675,13 +703,13 @@ export class Settings {
       s.name === AUTOPILOT && checklist && id.startsWith('p:') ? [{ label: 'Heartbeat', key: 'heartbeat.md', value: checklist(id), doc: true }, ...list] : list
     return [
       ...levels.flatMap(({ l, id }) =>
-        CATALOG.filter((s) => (s.levels ?? ['all', 'machine', 'space']).includes(kindOfLevel(l))).map((s) => ({
+        CATALOG.filter((s) => (s.levels ?? ['all', 'machine', 'space']).includes(kindOfLevel(l)) && !(s.name === 'Coordinators' && id.endsWith(':~'))).map((s) => ({
           name: s.name,
           about: s.about,
           rows: withChecklist(s, rows(s, l), id),
           ...note(s, l),
           level: id,
-          ...(s.levels?.length === 1 ? { global: true } : {}),
+          ...(s.levels?.length === 1 && s.levels[0] === 'all' ? { global: true } : {}),
           ...(s.told || s.prompt ? { told: true } : {}),
           ...(l === 'all' ? {} : { machine: host }),
         })),
