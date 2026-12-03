@@ -784,6 +784,14 @@
       background: color-mix(in srgb, var(--m) 20%, transparent);
     }
   }
+  /* a sleeping coordinator: the same pill in grey with its moon, and no dot (the dot means it is on Autopilot) */
+  .mode-pill[data-asleep] {
+    --m: var(--fg3);
+    padding-left: 6px;
+  }
+  .mode-pill[data-asleep]::before {
+    display: none;
+  }
   /* on a phone it ends the subtitle line, as tall as that line */
   [data-device="phone"] .mode-pill {
     height: 18px;

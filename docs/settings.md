@@ -7,7 +7,7 @@
   an id or alias, or default for the CLI's own; effort: default, lowest, low, medium, high, xhigh or max, each CLI
   taking it its own way), the Reviewer's picks being only the reviewer line every new brief suggests, not an agent
   Shepherdr launches itself: the task's agent runs that review, and Settings → Agents says so, its roles being Tasks,
-  Coordinators, Reviewer and Backup; then tasks' backup agent, when Done tasks archive themselves, Autopilot's heartbeat (its trigger) and checklist, the time zone of every schedule, each machine's limits, the idle browser, Web, Notifications and Voice. Web names the proxy whose forwarded headers are
+  Coordinators, Reviewer and Backup; then tasks' backup agent, when Done tasks archive themselves, whether a space's coordinator sleeps after its own idle timeout (Settings → Coordinators, off by default, 30 minutes suggested when turned on), Autopilot's heartbeat (its trigger) and checklist, the time zone of every schedule, each machine's limits, the idle browser, Web, Notifications and Voice. Web names the proxy whose forwarded headers are
   believed (off by default: a header alone never counts) and the address links use; see
   [Behind nginx and Authelia](proxy.md). Notifications gathers scoped delivery rules and device enrolment; device delivery is Everywhere. Space menus still offer Notify. A Home space hears news forwarded from other spaces, an answer to a task it asked for included, only when Home → Forwarded news is on (off by default, for existing installations too); its own space's news and its machine's health always reach it. Its
   defaults are set Everywhere, for a machine or for a space (`shepherdr set <key> <value> [--machine | --space NAME]`, from any machine);

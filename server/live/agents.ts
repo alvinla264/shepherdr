@@ -457,6 +457,10 @@ export class Agents extends Emitter<Events> {
    *  runs, and for as long as it runs where the CLI reports no state at all */
   turnOver?: (key: string) => boolean
   private relaunching = new Set<string>()
+  /** a plain shell tab reserved in a sleeping coordinator's workspace, by chat key: herdr refuses to close the last pane
+   *  of a workspace that holds a worktree group, so one is reserved first and the agent's pane closed alone. Waking reuses
+   *  it while this server runs */
+  private spares = new Map<string, string>()
   pauseDelivery(key: string, on: boolean) { if (on) this.deliveryPaused.add(key); else { this.deliveryPaused.delete(key); void this.deliver(key) } }
   acceptInput?: (item: OutItem) => boolean
   prepare?: (spec: Spec) => Promise<Spec>
@@ -1099,7 +1103,7 @@ export class Agents extends Emitter<Events> {
       const log = carryClaudeSession(id, r.cwd)
       if (log) r.logs = [...r.logs.filter((f) => !f.endsWith(`/${id}.jsonl`)), log]
     }
-    const pane = replacement ?? (place && !r.isolation ? await place() : await this.paneFor(r, was))
+    const pane = replacement ?? (await this.spareFor(spec.key)) ?? (place && !r.isolation ? await place() : await this.paneFor(r, was))
     const args = this.args(r, !!resume)
     this.save()
     if (r.isolation) {
@@ -1678,6 +1682,59 @@ export class Agents extends Emitter<Events> {
     if (!strict) await herdr.closePane(a.pane_id).catch(() => undefined)
     // gone from what herdr runs at once: starting it again (a backup agent taking over) starts a new one
     await this.refresh()
+  }
+
+  /**
+   * Stop this chat's coordinator for sleep: its own pane alone, its session, chat and record kept, and never a workspace,
+   * a worktree group or another pane. Herdr refuses to close the last pane of a workspace that holds a linked worktree
+   * group: a plain shell tab is reserved in that same workspace first (as a restart does), so only the agent's pane goes.
+   * What you send waits for the agent that starts next. Throws with herdr's words when it couldn't be stopped, having
+   * changed nothing.
+   */
+  async sleepStop(key: string): Promise<void> {
+    const a = this.info(key)
+    this.stopping.add(key)
+    try {
+      if (a) {
+        const pane = a.pane_id
+        try {
+          await herdr.closePane(pane)
+        } catch (e) {
+          const code = (e as HerdrError).code
+          // already gone: nothing left to stop
+          if (code === 'pane_not_found' || code === 'stale_pane_target') {
+            /* it went by itself */
+          } else if (code === 'confirmation_required') {
+            const r = this.records[key]
+            // a tab already reserved for it (a sleep that failed after reserving one) counts: no second empty tab
+            let spare = this.spares.get(key)
+            if (spare) await this.panes.info(spare).catch(() => ((spare = undefined), undefined))
+            spare ??= (await herdr.createTab(a.workspace_id, r?.tab ?? r?.name ?? key, r?.cwd ?? a.cwd ?? '', r?.env ?? {})).root_pane.pane_id
+            this.spares.set(key, spare)
+            // the group and its other panes stay: only the agent's own pane goes
+            await herdr.closePane(pane)
+          } else throw e
+        }
+      }
+      this.secretAccess.revoke(key)
+      this.routes.delete(key)
+      await this.refresh()
+    } finally {
+      this.stopping.delete(key)
+    }
+  }
+
+  /** the pane a launch starts in: the one a sleep reserved (still there, still a shell), else the usual one */
+  private async spareFor(key: string): Promise<string | undefined> {
+    const pane = this.spares.get(key)
+    if (!pane) return undefined
+    this.spares.delete(key)
+    try {
+      await this.panes.info(pane)
+      return pane
+    } catch {
+      return undefined
+    }
   }
 
   /** a deleted task's agent, forgotten: its record (so its chat no longer reads its CLI's log) and what waited for it */

@@ -314,7 +314,7 @@ function NumberValue({ value, num, onSave, onEdit, label }: { value: string; num
     const s = num.step ?? 1
     const x = Number.parseFloat(v)
     let next: string
-    if (!Number.isFinite(x)) next = by > 0 ? String(num.min) : v
+    if (!Number.isFinite(x)) next = by > 0 ? String(num.start ?? num.min) : v
     else {
       const to = Math.round((x + by * s) / s) * s
       next = to < num.min - 1e-9 ? (offable ? '' : String(num.min)) : String(+Math.min(num.max, to).toFixed(4))
