@@ -63,6 +63,8 @@ const TEST = process.env.NODE_ENV === 'test'
 let cache: Record<string, CliModels> = TEST ? {} : readJson('cli-models.json', {})
 const asking = new Set<string>()
 const looked = new Map<string, number>()
+/** what each CLI is being asked right now, so a menu that needs its models can wait a moment for them */
+const pending = new Map<string, Promise<void>>()
 
 /** what this CLI takes; nothing for a CLI Shepherdr passes no model or effort to */
 export function modelsOf(kind: string): CliModels | undefined {
@@ -127,14 +129,31 @@ function ask(kind: string) {
   if (c && (kind === 'claude' ? c.from === from : Date.now() - (c.at ?? 0) < STALE)) return
   if (asking.has(kind)) return
   asking.add(kind)
-  read(kind, from)
+  const p = read(kind, from)
     .then((got) => {
       if (!got?.models.length) return
       cache = { ...cache, [kind]: { ...got, from, at: Date.now() } }
       writeJson('cli-models.json', cache)
     })
     .catch(() => {})
-    .finally(() => asking.delete(kind))
+    .finally(() => {
+      asking.delete(kind)
+      pending.delete(kind)
+    })
+  pending.set(kind, p)
+}
+
+/** a CLI's models are being read right now: what it last said is not what it says now until that settles */
+export const modelsPending = (kind: string) => pending.has(kind)
+
+/** its models once the CLI has said them, waiting at most `ms` for a read on its way (nothing for a CLI that takes
+ *  none): a menu opening just after Shepherdr started still shows pi's models */
+export async function modelsOnceKnown(kind: string, ms = 2500): Promise<CliModels | undefined> {
+  // this call is what asks the CLI, when it is time: the read it starts is the one to wait for
+  modelsOf(kind)
+  const p = pending.get(kind)
+  if (p) await Promise.race([p, Bun.sleep(ms)])
+  return modelsOf(kind)
 }
 
 /** the Claude Code install that runs, by its path and when it changed: a new version is read again */
@@ -244,6 +263,13 @@ export function parsePi(list: string, help: string): CliModels | undefined {
     efforts: think < 0 || r[think] === 'yes' ? efforts : [],
   }))
   return models.length ? { models, efforts } : undefined
+}
+
+/** for tests: a read of this CLI held as if it were on its way, so a caller that must not trust an old list can be tried
+ *  (true: never settles, as a slow CLI's; false: settles nothing, so the next look asks afresh) */
+export function setPending(kind: string, on: boolean) {
+  if (on) pending.set(kind, new Promise<void>(() => undefined))
+  else pending.delete(kind)
 }
 
 /** for tests: what the CLIs said */

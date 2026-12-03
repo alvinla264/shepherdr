@@ -12,7 +12,7 @@ import { hush } from './motion.ts'
 import { closed, loadPanes, MAX_PANES, NO_PANES, normal, only, opened, PANE_MIN, replaced, samePane, savePanes, type Pane, type Panes } from './panes.ts'
 import { setupGuarded } from './guard.tsx'
 import { decide, screenOf, screenOfUrl, stepKey, stepsTo, systemSwipe, urlOf, type Entry } from './nav.ts'
-import { machineName, type Action, type Chat, type Message, type Place, type ReplyQuote, type ServerEvent, type Snapshot, type Task, type TermScreen, type UpdateStatus } from '@shared/types.ts'
+import { machineName, type Action, type Chat, type Message, type Place, type ReplyQuote, type ServerEvent, type Snapshot, type Task, type TaskAgentChoice, type TermScreen, type UpdateStatus } from '@shared/types.ts'
 
 /* ---------- slots ---------- */
 
@@ -287,6 +287,9 @@ export interface UI {
   find: { chat: string; q: string; id: string | null } | null
   /** the message each chat's box replies to, with its quote */
   reply: Record<string, ReplyQuote & { id: string }>
+  /** the task agent picked in each chat's message box, before Send: a repository space's coordinator chat only, on this
+   *  screen alone (nothing stored), and gone once its message is sent */
+  mention: Record<string, TaskAgentChoice>
   offline: number | null
   /** the page answers but the live link never opened, since when: the proxy in front is not passing the WebSocket */
   liveDown: number | null
@@ -423,6 +426,7 @@ let state: State = {
     dictDone: false,
     files: {},
     reply: {},
+    mention: {},
     find: null,
     offline: null,
     liveDown: null,

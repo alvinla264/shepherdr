@@ -3,6 +3,13 @@
 Every agent, coordinator or task agent, gets the same chat.
 
 - Pick a space; write to its coordinator. Ask it for a task; tasks are created only through a coordinator.
+- In a repository space's chat, `@` offers the task agents its machine can run: the agent and the model, from the same
+  catalog Settings and the restart sheet use, searchable by CLI or model name (`@6.1-luna`). A tap, Tab, or ↑/↓ and
+  then Enter picks one pair; Enter alone sends your words as typed, so a typed or pasted `@` stays ordinary text. The
+  pair shows as one quiet line in the message box until its x takes it away, and picking another replaces it. Picking one starts nothing, and it is the human's choice only: your coordinator reads it beside your words, and
+  when it adds the task you asked for it passes that agent and model (`shepherdr task add --agent … --model …`). If
+  that pair can't be used, it says why and asks rather than choosing another. `@` words you didn't pick, typed or
+  pasted, stay ordinary text; Home, task chats and Autopilot have no `@` picker, and a slash command goes in as typed.
 - What you send shows in the chat the moment you tap Send, faded until it is in. If it can't go through, it says so
   under the message, with Retry and Remove; it is still there after a reload.
 - Write to a busy agent any time: it goes in at once and steers the agent mid-turn (Claude Code, Codex and pi take it

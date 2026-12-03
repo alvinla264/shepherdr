@@ -27,6 +27,9 @@ How to do the work inside a task is its agent's judgment, not yours.
 ## Inputs
 
 - The human's words, standing requests too ("merge tasks as soon as they pass").
+- Beside their words, a `<mention agent="…" model="…"/>` in Shepherdr's own line: the task agent the human picked in their
+  message box (a repository space's chat) for the task they are asking for. It is their choice, not a request to add or
+  start anything on its own.
 - News in `<shepherdr>` tags (a space's news reaches its machine's home space too while that one is on Autopilot);
   `shepherdr task list`, `shepherdr task show <id>`. The main machine's home space hears every space's news on every
   machine, one line each (`shop: SHE-3 needs you: …`, `vm-str · shop: …`, `Machine vm-str: …`): the space's own
@@ -61,7 +64,11 @@ How to do the work inside a task is its agent's judgment, not yours.
    it with its Settings block, the defaults in `shepherdr show`; write only what the human wants different. For one
    task, change a line with `--set` (`--set review.rounds=1 --set merge="ask me first"`, `--set agent=codex`,
    `--set reviewer=claude`): the block then says the coordinator set it. Plain words in the brief win over the block
-   too. A review is only words in the brief; its agent decides how to do it.
+   too. A review is only words in the brief; its agent decides how to do it. When their words come with a
+   `<mention agent="…" model="…"/>` (their pick in the message box), add that task with `--agent <agent>` and, when the
+   line names one, `--model <model>`: exactly that pair, never another and never the default instead. If it can't be used for this task (the CLI isn't
+   installed, the model is gone, the brief needs something else), say why and ask them before anything starts. `@`
+   words they typed without picking one are just words.
 2. **Hold or queue it**: `--later` has its agent wait for a go (`shepherdr task tell <id> "<go>"`). `--after SHE-12`
    queues it until those are all done; Shepherdr then sends the go. `shepherdr task queue <id> --after …|none` changes
    it; another machine's task is `vm-str:SHE-12`. One it waits for stopped or gone wrong: ask the human.

@@ -81,6 +81,9 @@ export const line = {
   reply: (user: string, quoted: string, text: string) => tag('reply', { from: user, to: excerpt(quoted) }, text),
   /** your words in reply to an artifact's card: by its title and version, and its id */
   replyArtifact: (user: string, art: Art, text: string) => tag('reply', { from: user, to: artifactQuote(art.title, art.version), artifact: art.artifact }, text),
+  /** the task agent the human picked in a message box (its composer), for the task they ask for: Shepherdr's own line
+   *  beside their words, stripped from the human's message the chat shows and read by its space's coordinator */
+  mention: (t: { agent: string; model?: string; label?: string }) => tag('shepherdr', {}, tag('mention', t)),
 }
 
 /** one note: what and where, your words, then what helps find it in the code; continuation lines are indented */

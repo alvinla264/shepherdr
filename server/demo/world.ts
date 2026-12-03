@@ -10,14 +10,14 @@ import { DEMO_PORTS, DEMO_PRS, demoSpaceFiles, demoSpacePorts, demoWorktree } fr
 import { demoActivity } from './activity.ts'
 import { settingsBlock } from '../live/prompts.ts'
 import { CLI_NAME, repositorySection, defaultOf, kindOf } from '../live/settings.ts'
-import { harnessProblem, harnessWords, restartClis } from '../live/restart.ts'
+import { harnessProblem, harnessWords, restartClis, taskAgentChoices } from '../live/restart.ts'
 import { nextWords } from '../live/trigger.ts'
 import { secretPages, Vault } from '../live/secrets.ts'
 
 const DEFAULT_WAYS = { review: defaultOf('brief.review') !== 'off', mustFix: defaultOf('review.mustFix')!, rounds: Number.parseInt(defaultOf('review.rounds')!, 10), merge: defaultOf('brief.merge')!, waitChecks: defaultOf('brief.merge') === 'after GitHub checks' }
 const DEFAULT_REVIEWER = { kind: kindOf(defaultOf('reviewer.agent')!)! }
 import { excerpt } from '../live/chatlines.ts'
-import { TABLE } from '../live/models.ts'
+import { modelsOnceKnown, TABLE } from '../live/models.ts'
 import { Browsers, spaceSession } from '../live/browser.ts'
 import { shortUrl } from '../../shared/browser.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, setOrder, sortPlaces, type PlaceOrder, type SectionDefs } from '../../shared/order.ts'
@@ -686,6 +686,14 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
         t.pinned = a.on && !t.archived ? Date.now() : undefined
         this.emit('snapshot')
         return { ok: true }
+      }
+      case 'agent-choices': {
+        const p = this.places.find((x) => x.chat === a.chat)
+        // the message box offers them in a regular repository space's chat, as live does
+        if (!p || p.home || p.level !== 2 || p.mode !== 'regular') return { ok: true, choices: [] }
+        // pi's models are the ones it lists here, as live has them: none before it was asked, never an invented name
+        await modelsOnceKnown('pi')
+        return { ok: true, choices: taskAgentChoices(['claude', 'codex', 'pi']) }
       }
       case 'restart-info': {
         const c = this.chat(a.chat)

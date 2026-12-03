@@ -659,6 +659,22 @@ export interface RestartCli {
   defaultEffort?: string
 }
 
+/** one task agent a coordinator's message box offers: a CLI of its space's machine and one of its models, from the
+ *  same catalog the restart sheet and `shepherdr task add` use. Picking one only says whom the task the human asks for
+ *  would run on; nothing starts until it is sent and its coordinator adds the task */
+export interface TaskAgentChoice {
+  /** what `shepherdr task add --agent` takes: the CLI's herdr kind */
+  agent: string
+  /** what the screen says: Codex */
+  name: string
+  /** what `shepherdr task add --model` takes: the exact model id; none for a CLI Shepherdr passes no model to */
+  model?: string
+  /** what the screen says: GPT-6.1-Luna */
+  label: string
+  /** its provider (pi reaches many), to tell two models of the same name apart */
+  provider?: string
+}
+
 /** what the restart sheet shows: what its agent runs on now and what Settings say for its role (what it restarts with
  *  unless changed), each a CLI kind with a model id and level (none: the CLI's own) */
 /** CLI-reported state, kept separate from the selected next-launch policy. */
@@ -931,8 +947,12 @@ export interface AnswerPart {
 export type Action =
   /** cid: the screen's own id for what it sent, which comes back on the message (Message.cid); reply: the id of the
       message it answers */
-  /** space: sent from a needs-you card in that space's chat (CardAsk) */
-  | { type: 'send'; chat: string; text: string; attachments?: string[]; cid?: string; reply?: string; space?: string }
+  /** space: sent from a needs-you card in that space's chat (CardAsk); target: the task agent the human picked in a
+      coordinator's message box, which its coordinator reads as a mention (never launched by this) */
+  | { type: 'send'; chat: string; text: string; attachments?: string[]; cid?: string; reply?: string; space?: string; target?: { agent: string; model?: string } }
+  /** what a repository space's coordinator chat offers as a task's agent and model now (source.ts, restart.ts): a
+      read of the catalog, starting nothing */
+  | { type: 'agent-choices'; chat: string }
   | { type: 'react'; chat: string; message: string; emoji: string }
   /** a secret kept at a level (all, m:<machine>, p:<machine>:<space>), or removed (null); kept on the main machine, so
       it names no chat or place to be passed on by. card: the agent's ask it answers, told once it is kept */

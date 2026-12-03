@@ -8,6 +8,12 @@ export interface Outgoing {
   cid: string
   chat: string
   text: string
+  /**
+   * The task agent picked in a coordinator's message box for this one: Retry sends it again, and never without it. It
+   * is the one field of this screen's own pending queue the human approved adding (it is screen-local, optional, and
+   * nothing of the server's stored data changes): a failed send kept across a reload still knows its pair.
+   */
+  target?: { agent: string; model?: string }
   files: { name: string; path: string }[]
   /** the message it answers, and its quote to show at once */
   reply?: ReplyQuote & { id: string }
