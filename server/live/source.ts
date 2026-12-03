@@ -20,7 +20,7 @@ import { killSandbox, prepareSandbox, sandboxAvailable, type SandboxLaunch } fro
 import { Agents, hidden, queuedNews, type Spec } from './agents.ts'
 import { herdr } from './herdr.ts'
 import { followCommand, isCommand } from './commands.ts'
-import { effortsOf, findModel, knowsModels, modelsOf, modelsOnceKnown, nearest } from './models.ts'
+import { effortsOf, findModel, knowsModels, modelsOf, modelsOnceKnown, modelsPending, nearest } from './models.ts'
 import { askQuestions, HELP, one, parseArgs, summaryOpts, type Parsed } from './args.ts'
 import { Automations, type Automation, type Template } from './automations.ts'
 import { Heartbeats, heartbeatFile } from './heartbeat.ts'
@@ -2576,17 +2576,20 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    */
   private async pickedTaskAgent(key: string, t: { agent?: string; model?: string }): Promise<string> {
     const name = this.places.nameOf(key) ?? key
-    if (key.includes('/') || !this.places.space(key)) throw new Error(`Only a repository space's coordinator takes a task agent: pick one in its chat, or ask ${name} for the task without one.`)
-    if (this.places.mode(key) !== 'regular') throw new Error(`${name} is on Autopilot: pick a task's agent in a regular chat.`)
+    this.taskAgentHere(key, name)
     const cli = typeof t.agent === 'string' ? t.agent.trim() : ''
     const kind = kindOf(cli)
     if (!kind) throw new Error(`No agent called ${cli || 'that'}: herdr starts ${CLIS.join(', ')}.`)
     const label = CLI_NAME[kind] ?? kind
+    // the catalog as it is now: a read on its way is waited for, and one still running refuses rather than vouching for
+    // a list that may have moved on (up to 20 s of reading, against this 2.5 s wait)
+    await modelsOnceKnown(kind)
+    // its space may have changed while that was read: checked again against what is true as it goes in
+    this.taskAgentHere(key, name)
+    if (modelsPending(kind)) throw new Error(`${label} is still saying which models it has: try again in a moment.`)
     const problem = harnessProblem({ kind })
     if (problem) throw new Error(problem)
     if (!this.engine.installed(kind)) throw new Error(`${label} isn't installed on this machine: pick another task agent.`)
-    // the catalog as it is now: a read on its way is waited for, so a model that just went is refused, not typed in
-    await modelsOnceKnown(kind)
     const catalog = modelsOf(kind)
     const asked = typeof t.model === 'string' ? t.model.trim() : ''
     // a CLI Shepherdr passes no model to is a pair on its own; one with a catalog is only ever the model it offered
@@ -2605,6 +2608,13 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const bad = harnessProblem({ kind, model: offered.id })
     if (bad) throw new Error(bad)
     return line.mention({ agent: kind, model: offered.id, label: offered.label })
+  }
+
+  /** whether a picked task agent is taken here at all: a regular repository space's coordinator chat (checked again
+   *  after any wait, so a mode or space change while validating is not missed) */
+  private taskAgentHere(key: string, name: string) {
+    if (key.includes('/') || !this.places.space(key)) throw new Error(`Only a repository space's coordinator takes a task agent: pick one in its chat, or ask ${name} for the task without one.`)
+    if (this.places.mode(key) !== 'regular') throw new Error(`${name} is on Autopilot: pick a task's agent in a regular chat.`)
   }
 
   /** what you write: a coordinator wakes for it (resumed with its memory); a task agent is resumed if it finished */

@@ -15,7 +15,7 @@ delete process.env.SHEPHERDR_MAIN
 const { LiveSource } = await import('../server/live/source.ts')
 const { placeId } = await import('../server/live/places.ts')
 const { stripHidden } = await import('../server/live/agents.ts')
-const { setModels, TABLE } = await import('../server/live/models.ts')
+const { setModels, setPending, TABLE } = await import('../server/live/models.ts')
 const { Worktrees } = await import('../server/live/engine/worktrees.ts')
 const { fakeHerdr } = await import('./fake-herdr.ts')
 
@@ -212,6 +212,28 @@ describe("sending the pick to the coordinator", () => {
     } finally {
       host.startCoordinator = real
       src.places.setAsleep(place, false)
+      src.engine.installed = installed
+      forget(place)
+    }
+  })
+
+  test('a catalog still being read refuses the pick rather than vouching for an old list, and a change during the read is checked after it', async () => {
+    const { place } = await space('refreshing')
+    const installed = src.engine.installed
+    src.engine.installed = () => true
+    try {
+      // a read that never settles: what it last said is not what it says now
+      setPending('codex', true)
+      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'r1' })).rejects.toThrow(/still saying which models/)
+      expect(waiting(place)).toEqual([])
+      // its space turning Autopilot while the read runs is refused too, not sent on the mode it had when it began
+      const onItsWay = src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'r2' })
+      src.places.setMode(place, 'autopilot')
+      await expect(onItsWay).rejects.toThrow(/Autopilot/)
+      expect(waiting(place)).toEqual([])
+    } finally {
+      setPending('codex', false)
+      src.places.setMode(place, 'regular')
       src.engine.installed = installed
       forget(place)
     }

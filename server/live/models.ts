@@ -143,6 +143,9 @@ function ask(kind: string) {
   pending.set(kind, p)
 }
 
+/** a CLI's models are being read right now: what it last said is not what it says now until that settles */
+export const modelsPending = (kind: string) => pending.has(kind)
+
 /** its models once the CLI has said them, waiting at most `ms` for a read on its way (nothing for a CLI that takes
  *  none): a menu opening just after Shepherdr started still shows pi's models */
 export async function modelsOnceKnown(kind: string, ms = 2500): Promise<CliModels | undefined> {
@@ -260,6 +263,13 @@ export function parsePi(list: string, help: string): CliModels | undefined {
     efforts: think < 0 || r[think] === 'yes' ? efforts : [],
   }))
   return models.length ? { models, efforts } : undefined
+}
+
+/** for tests: a read of this CLI held as if it were on its way, so a caller that must not trust an old list can be tried
+ *  (true: never settles, as a slow CLI's; false: settles nothing, so the next look asks afresh) */
+export function setPending(kind: string, on: boolean) {
+  if (on) pending.set(kind, new Promise<void>(() => undefined))
+  else pending.delete(kind)
 }
 
 /** for tests: what the CLIs said */
