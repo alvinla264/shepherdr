@@ -88,6 +88,7 @@ describe.skipIf(!browser)('picking a task agent with @', () => {
       expect(names.some((n) => n.includes('gpt-6.1-terra') && n.includes('azure'))).toBe(true)
       // a tap picks one: it shows above the words, and the @ and its query are not part of them; nothing started
       const tasks = world.tasks.length
+      await el.fill('Add a task @6.1-luna')
       await pick(page, /^pi .*gpt-6\.1-luna/)
       await strip(page).waitFor()
       expect(await strip(page).textContent()).toContain('gpt-6.1-luna')
@@ -135,6 +136,8 @@ describe.skipIf(!browser)('picking a task agent with @', () => {
     const el = box(page)
     await el.fill('Fix the flaky test @cod')
     await list(page).getByRole('option').first().waitFor()
+    // one pair is highlighted, and only it: the picked one says so with its check
+    expect(await list(page).locator('[role=option][aria-selected=true]').count()).toBe(1)
     await el.press('ArrowDown')
     const second = await list(page).locator('[role=option]').nth(1).getAttribute('id')
     expect(await el.getAttribute('aria-activedescendant')).toBe(second)
@@ -163,18 +166,25 @@ describe.skipIf(!browser)('picking a task agent with @', () => {
     expect(sent[0].text).toBe('Add a dark mode toggle')
     expect(sent[0].target).toEqual({ agent: 'pi', model: 'cliproxy-group/gpt-6.1-luna' })
     expect(await strip(page).count()).toBe(0)
-    // a tapped @ mention that was never picked is just words, and no pair rides along
+    // a typed @ mention that was never picked is just words, and no pair rides along
     await el.fill('Ping @elias about the release')
     await el.press('Enter')
     await until(async () => sent.length, (n) => n === 2)
     expect(sent[1].text).toBe('Ping @elias about the release')
     expect(sent[1].target).toBeUndefined()
+    // the same with the picker open on a token: Enter alone sends the words as typed, it does not pick a pair
+    await el.fill('Ping @cod')
+    await list(page).getByRole('option').first().waitFor()
+    await el.press('Enter')
+    await until(async () => sent.length, (n) => n === 3)
+    expect(sent[2].text).toBe('Ping @cod')
+    expect(sent[2].target).toBeUndefined()
     // the same words again are a new message, not the first one twice
     await el.fill('Ping @elias about the release')
     await el.press('Enter')
-    await until(async () => sent.length, (n) => n === 3)
-    expect(sent.map((a) => a.cid)).toHaveLength(3)
-    expect(new Set(sent.map((a) => a.cid)).size).toBe(3)
+    await until(async () => sent.length, (n) => n === 4)
+    expect(sent.map((a) => a.cid)).toHaveLength(4)
+    expect(new Set(sent.map((a) => a.cid)).size).toBe(4)
     await page.close()
   }, 30_000)
 

@@ -102,6 +102,18 @@ describe('the task agents a coordinator chat offers', () => {
 describe("sending the pick to the coordinator", () => {
   test("the human's words and the exact pair go in once, as shepherdr task add's flags beside them", async () => {
     const { place } = await space('handoff')
+    // whether these CLIs are installed here is not what this tests: the pair is the one its box offers
+    const installed = src.engine.installed
+    src.engine.installed = () => true
+    try {
+      await sends(place)
+    } finally {
+      src.engine.installed = installed
+      forget(place)
+    }
+  })
+
+  async function sends(place: string) {
     const r = (await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'pick-1' }))) as { waiting?: boolean }
     expect(r.waiting).toBe(true)
     expect(waiting(place).find((o) => o.cid === 'pick-1')?.text).toBe(
@@ -115,46 +127,52 @@ describe("sending the pick to the coordinator", () => {
     // without a pick those words are ordinary chat, and an @ typed in them stays a word
     await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Ask @codex about it', cid: 'plain-1' }))
     expect(waiting(place).find((o) => o.cid === 'plain-1')?.text).toBe('Ask @codex about it')
-    // a CLI whose models Shepherdr isn't told about is still a pair, with no model
-    const installed = src.engine.installed
-    src.engine.installed = () => true
-    try {
-      await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add another', target: { agent: 'pi' }, cid: 'pick-2' }))
-      expect(waiting(place).find((o) => o.cid === 'pick-2')?.text).toBe('Add another\n<shepherdr><mention agent="pi"/></shepherdr>')
-    } finally {
-      src.engine.installed = installed
-    }
-    forget(place)
-  })
+    // a CLI that lists models is only ever a pair with one: no model is not a pair its box offered
+    await expect(src.act({ type: 'send', chat: place, text: 'Add another', target: { agent: 'codex' }, cid: 'pick-2' })).rejects.toThrow(/takes one of its models/)
+    expect(waiting(place).some((o) => o.cid === 'pick-2')).toBe(false)
+  }
 
   test('a pick that no longer fits is refused at Send, with why, and never swapped for another', async () => {
     const { place } = await space('stale')
-    // the exact model id, never an alias that happens to name one now
-    await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'claude', model: 'sonnet' }, cid: 'a1' })).rejects.toThrow(/has no model sonnet any more/)
-    await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'gemini' }, cid: 'a2' })).rejects.toThrow(/No agent called gemini/)
-    // the CLI isn't installed on this machine
+    // whether these CLIs are installed here is not what this tests
     const installed = src.engine.installed
-    src.engine.installed = () => false
+    src.engine.installed = () => true
     try {
-      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a3' })).rejects.toThrow(/isn't installed on this machine/)
+      // the exact model id, never an alias that happens to name one now
+      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'claude', model: 'sonnet' }, cid: 'a1' })).rejects.toThrow(/has no model sonnet any more/)
+      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'gemini' }, cid: 'a2' })).rejects.toThrow(/No agent called gemini/)
+      // a CLI that isn't installed here
+      src.engine.installed = () => false
+      try {
+        await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a3' })).rejects.toThrow(/isn't installed on this machine/)
+      } finally {
+        src.engine.installed = () => true
+      }
+      // the catalog moved on since the box offered it
+      setModels('codex', { ...TABLE.codex!, models: TABLE.codex!.models.filter((m) => m.id !== 'gpt-6-luna') })
+      try {
+        await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a4' })).rejects.toThrow(/has no model gpt-6-luna any more/)
+      } finally {
+        setModels('codex', undefined)
+      }
+      // one the catalog can't vouch for at all (pi before it says, or while it can't be read)
+      setModels('pi', { models: [], efforts: ['low', 'medium', 'high'] })
+      try {
+        await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'pi', model: 'openai/gpt-6.1-terra' }, cid: 'a5' })).rejects.toThrow(/isn't saying which models/)
+      } finally {
+        setModels('pi', undefined)
+      }
+      // only a regular repository space takes one: Home and a task's own chat take plain words
+      await expect(src.act({ type: 'send', chat: placeId.home(), text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a6' })).rejects.toThrow(/Only a repository space/)
+      await expect(src.act({ type: 'send', chat: 'HP-1/Agent', text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a7' })).rejects.toThrow(/Only a repository space/)
+      src.places.setMode(place, 'autopilot')
+      try {
+        await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a8' })).rejects.toThrow(/Autopilot/)
+      } finally {
+        src.places.setMode(place, 'regular')
+      }
     } finally {
       src.engine.installed = installed
-    }
-    // the catalog moved on since the box offered it
-    setModels('codex', { ...TABLE.codex!, models: TABLE.codex!.models.filter((m) => m.id !== 'gpt-6-luna') })
-    try {
-      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a4' })).rejects.toThrow(/has no model gpt-6-luna any more/)
-    } finally {
-      setModels('codex', undefined)
-    }
-    // only a regular repository space takes one: Home, and a task's own chat, take plain words
-    await expect(src.act({ type: 'send', chat: placeId.home(), text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a5' })).rejects.toThrow(/Only a repository space/)
-    await expect(src.act({ type: 'send', chat: 'HP-1/Agent', text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a6' })).rejects.toThrow(/Only a repository space/)
-    src.places.setMode(place, 'autopilot')
-    try {
-      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'a7' })).rejects.toThrow(/Autopilot/)
-    } finally {
-      src.places.setMode(place, 'regular')
     }
     // nothing of any of that went in, and no task was added
     expect(waiting(place)).toEqual([])

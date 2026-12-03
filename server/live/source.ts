@@ -2238,7 +2238,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private async actLocal(a: Action): Promise<unknown> {
     switch (a.type) {
       case 'send': {
-        // a slash command goes into the CLI as you typed it, for the CLI to run
+        // a slash command goes into the CLI as you typed it, for the CLI to run: no picked task agent rides on it (a
+        // screen keeps its pick in the box for the next message instead)
         if (isCommand(a.text) && !a.reply) return this.slashCommand(a.chat, a.text.trim(), a.attachments ?? [], a.cid)
         const space = this.spaceOf(a.chat, a.space)
         if (space) return this.replyHere(space, a)
@@ -2584,17 +2585,23 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const problem = harnessProblem({ kind })
     if (problem) throw new Error(problem)
     if (!this.engine.installed(kind)) throw new Error(`${label} isn't installed on this machine: pick another task agent.`)
+    const catalog = modelsOf(kind)
     const asked = typeof t.model === 'string' ? t.model.trim() : ''
-    if (!asked) return line.mention({ agent: kind })
+    // a CLI Shepherdr passes no model to is a pair on its own; one with a catalog is only ever the model it offered
+    if (!asked) {
+      if (catalog) throw new Error(`${label} takes one of its models: pick the task agent again.`)
+      return line.mention({ agent: kind })
+    }
+    if (!catalog) throw new Error(`${label} runs on its own: it takes no model from Shepherdr.`)
     const junk = refuse('task.model', asked)
     if (junk) throw new Error(junk)
     const found = findModel(kind, asked)
-    // the exact model it offered, never one an alias happens to name now
-    if (knowsModels(kind) && (!found || found.id !== asked)) throw new Error(`${label} has no model ${asked} any more: pick the task agent again.`)
-    const model = found?.id ?? asked
-    const bad = harnessProblem({ kind, model })
+    // the exact model it offered, never one an alias happens to name now, and never one the catalog can't vouch for
+    if (!found || found.id !== asked)
+      throw new Error(knowsModels(kind) ? `${label} has no model ${asked} any more: pick the task agent again.` : `${label} isn't saying which models it has right now: pick the task agent again in a moment.`)
+    const bad = harnessProblem({ kind, model: found.id })
     if (bad) throw new Error(bad)
-    return line.mention({ agent: kind, model, label: found?.label ?? model })
+    return line.mention({ agent: kind, model: found.id, label: found.label })
   }
 
   /** what you write: a coordinator wakes for it (resumed with its memory); a task agent is resumed if it finished */

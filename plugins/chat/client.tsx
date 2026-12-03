@@ -1855,9 +1855,15 @@ export function mentionMatches(all: TaskAgentChoice[], q: string): TaskAgentChoi
   })
 }
 
-/** what @ offers in this chat: a pair a tap or Enter picks, with its provider where the model's name may repeat */
+/** what @ offers in this chat: a pair a tap, Tab, or the arrows and Enter pick, with its provider where the model's
+ *  name may repeat */
 function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey: string; found: TaskAgentChoice[]; cur: number; picked?: TaskAgentChoice; onPick: (c: TaskAgentChoice) => void; onHover: (i: number) => void }) {
   const chosen = (c: TaskAgentChoice) => !!picked && picked.agent === c.agent && picked.model === c.model
+  const rows = useRef<(HTMLLIElement | null)[]>([])
+  // the row the arrows moved to comes into view, as a menu's does
+  useEffect(() => {
+    if (cur >= 0) rows.current[cur]?.scrollIntoView({ block: 'nearest' })
+  }, [cur])
   return (
     <ul
       id={`mention-${chatKey}`}
@@ -1873,9 +1879,13 @@ function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey
         found.map((c, i) => (
           <li
             key={`${c.agent}:${c.model ?? ''}`}
+            ref={(el) => {
+              rows.current[i] = el
+            }}
             id={`mention-${chatKey}-${i}`}
+            // one pair is highlighted at a time; the one already picked says so with its check, not a second selection
             role="option"
-            aria-selected={i === cur || chosen(c)}
+            aria-selected={i === cur}
             onClick={() => onPick(c)}
             onMouseMove={() => onHover(i)}
             className={clsx(
@@ -1948,7 +1958,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const place = snap?.places.find((p) => p.chat === chatKey)
   const offers = !!place && !place.home && place.level === 2 && place.mode === 'regular'
   /** the @ the caret types in, and what follows it: the words are the human's, the pick is not part of them */
-  const [at, setAt] = useState<{ open: number; start: number; q: string; cur: number } | null>(null)
+  const [at, setAt] = useState<{ open: number; start: number; q: string; cur: number; moved: boolean } | null>(null)
   /** what this space's machine offers, as the catalog says now; null until asked */
   const [choices, setChoices] = useState<TaskAgentChoice[] | null>(null)
   const asked = useRef(0)
@@ -1976,15 +1986,6 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       on = false
     }
   }, [at?.open, offers])
-  // a pick the chat no longer offers (its space turned Autopilot, it is Home or a task's chat now) goes with it: never
-  // sent from a chat that doesn't take one
-  useEffect(() => {
-    if (offers || !picked) return
-    setUI((u) => {
-      const { [chatKey]: _, ...rest } = u.mention
-      return { mention: rest }
-    })
-  }, [offers, !!picked])
   const found = at ? mentionMatches(choices ?? [], at.q) : []
   const cur = found.length ? Math.min(at?.cur ?? 0, found.length - 1) : -1
   // a narrower box wraps the words too; a shorter one (a phone's keyboard coming up) keeps where you type in view
@@ -2039,15 +2040,18 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const send = () => {
     const t = text.trim()
     if (!t && !files.length) return
-    // a task agent picked for what is asked goes with it (words only: a file alone asks for nothing), then out of the box
-    const pick = offers && t ? getState().ui.mention[chatKey] : undefined
+    // a task agent picked for what is asked goes with it (words only: a file alone asks for nothing), then out of the
+    // box. A pick the chat no longer offers (its space turned Autopilot meanwhile) still goes, so Send says why instead
+    // of quietly asking for a task on the default. A slash command is typed into the CLI as it is: the pick stays.
+    const pick = t && !t.startsWith('/') ? getState().ui.mention[chatKey] : undefined
     setAt(null)
     const reply = getState().ui.reply[chatKey]
     setText('')
     setUI((u) => {
       const { [chatKey]: _, ...replies } = u.reply
       const { [chatKey]: __, ...mentions } = u.mention
-      // the + menu goes too (on a desktop Enter can send with it open)
+      // the + menu goes too (on a desktop Enter can send with it open); a slash command sent with a pick keeps it in the
+      // box, its chip still showing, for the next message
       return { files: { ...u.files, [chatKey]: [] }, reply: replies, plus: u.plus === chatKey ? null : u.plus, ...(pick ? { mention: mentions } : {}) }
     })
     const out: Outgoing = {
@@ -2080,11 +2084,15 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       box.setSelectionRange(start, start)
     })
   }
-  /** follows what the caret types: opens on an @, narrows with the query after it, closes when it leaves it */
+  /** follows what the caret types: opens on an @, narrows with the query after it, closes when it leaves it. The same
+   *  token keeps its highlight: moving the caret with the arrow keys is a selection move, not another query */
   const follow = (value: string, caret: number) => {
     const token = offers ? mentionAt(value, caret) : null
     if (!token) return setAt(null)
-    setAt((m) => ({ open: m?.open ?? Date.now(), start: token.start, q: token.q, cur: 0 }))
+    setAt((m) => {
+      const same = !!m && m.start === token.start && m.q === token.q
+      return { open: m?.open ?? Date.now(), start: token.start, q: token.q, cur: same ? m.cur : 0, moved: same ? m.moved : false }
+    })
   }
   return (
     // what goes with the box (send, +, a file's x, its menu) leaves the box the focus: a phone's keyboard stays up
@@ -2174,22 +2182,17 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                     if (at) {
                       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                         e.preventDefault()
-                        if (found.length) setAt((m) => (m ? { ...m, cur: (Math.min(m.cur, found.length - 1) + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length } : m))
+                        if (found.length) setAt((m) => (m ? { ...m, moved: true, cur: (Math.min(m.cur, found.length - 1) + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length } : m))
                         return
                       }
-                      if (e.key === 'Tab' || (e.key === 'Enter' && !e.nativeEvent.isComposing)) {
-                        // a tap on a row in the list, or Enter/Tab on the one highlighted: the pair is picked, never launched
-                        if (cur >= 0) {
-                          e.preventDefault()
-                          pick(found[cur])
-                          return
-                        }
-                        if (e.key === 'Enter' && !e.shiftKey && device === 'desktop') {
-                          e.preventDefault()
-                          setAt(null)
-                          send()
-                        }
-                        if (e.key === 'Tab') return
+                      // a tap on a row, Tab on the one highlighted, or Enter once the arrows moved it: the pair is picked,
+                      // never launched. Enter with nothing moved sends the words as they are, so a typed or pasted @word
+                      // stays ordinary chat; Shift+Enter is a newline and picks nothing.
+                      const picks = e.key === 'Tab' ? cur >= 0 : !e.shiftKey && !e.nativeEvent.isComposing && cur >= 0 && at.moved
+                      if (picks) {
+                        e.preventDefault()
+                        pick(found[cur])
+                        return
                       }
                       if (e.key === 'Escape') {
                         e.preventDefault()
