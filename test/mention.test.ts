@@ -140,7 +140,7 @@ describe("sending the pick to the coordinator", () => {
     try {
       // the exact model id, never an alias that happens to name one now
       await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'claude', model: 'sonnet' }, cid: 'a1' })).rejects.toThrow(/has no model sonnet any more/)
-      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'gemini' }, cid: 'a2' })).rejects.toThrow(/No agent called gemini/)
+      await expect(src.act({ type: 'send', chat: place, text: 'Add a task', target: { agent: 'nope-cli' }, cid: 'a2' })).rejects.toThrow(/No agent called nope-cli/)
       // a CLI that isn't installed here
       src.engine.installed = () => false
       try {
