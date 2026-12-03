@@ -242,13 +242,15 @@ describe("sending the pick to the coordinator", () => {
   test('a refusal on the machine that owns the space is this send\'s refusal, not a send that looks fine', async () => {
     const { Machines } = await import('../server/live/machines.ts')
     const machines = new Machines(null)
+    // this link is only a doorway to my own little server: the machine pollers are stopped before it is put in
+    machines.stop()
     const peer = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
       fetch: () => new Response(JSON.stringify({ error: 'Codex has no model gpt-6-luna any more: pick the task agent again.' }), { status: 500, headers: { 'content-type': 'application/json' } }),
     })
     try {
-      const link = { rec: { machine: 'other', url: `http://127.0.0.1:${peer.port}` }, reachable: true, waiting: [], chats: new Map() }
+      const link = { saved: { label: 'other', target: '', session: 'other', enabled: true }, rec: { machine: 'other', url: `http://127.0.0.1:${peer.port}` }, reachable: true, waiting: [], chats: new Map() }
       // its own links are the rest of the machines shepherdr knows, put in as a peer would be
       ;(machines as unknown as { links: Map<string, unknown> }).links.set('other', link)
       await expect(machines.act(link as never, { type: 'send', chat: 'p:other:repo', text: 'Add a task', target: { agent: 'codex', model: 'gpt-6-luna' } })).rejects.toThrow(/has no model gpt-6-luna any more/)
