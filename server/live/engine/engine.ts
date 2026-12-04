@@ -378,7 +378,7 @@ export class Engine extends Emitter<Events> {
   /** Group sleep checks transitions even when a task has no live pane yet. */
   sleepBusy(project: string): string | undefined {
     const t = this.tasks.find((t) => t.project === project &&
-      (this.starting.has(t.id) || this.briefing.has(t.id) || this.handing.has(t.id) || this.landings.has(t.id) || t.landing))
+      (this.starting.has(t.id) || this.briefing.has(t.id) || this.handing.has(t.id) || this.cleaning.has(t.id) || this.landings.has(t.id) || t.landing || (t.stopped && this.agents.info(this.key(t)))))
     return t ? `${t.id} is starting, merging or changing: try again when it is idle.` : undefined
   }
 

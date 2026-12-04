@@ -32,6 +32,21 @@ describe('task eligibility while its repository space sleeps', () => {
     } finally { w.engine.stop() }
   })
 
+  test('an explicit task stop in flight blocks group sleep before its pane closes', async () => {
+    const w = world(undefined, { plainWorktrees: true })
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    try {
+      const { t, key } = await started(w, repo(), 'sleep-stop-transition')
+      w.brief(key)
+      w.agents.interrupt = async () => { await gate; return undefined }
+      const stopping = w.engine.stopTask(t.id)
+      expect(w.engine.sleepBusy(t.project)).toContain(t.id)
+      release()
+      await stopping
+    } finally { release(); w.engine.stop() }
+  })
+
   test('resuming sleep ownership leaves paused, stopped, queued, archived and done task policy intact', async () => {
     const w = world(undefined, { plainWorktrees: true })
     try {
