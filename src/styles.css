@@ -109,10 +109,13 @@
   /* Corners, one rule everywhere. A one-line control (a button, an icon button, a field, a tab, a chip) is a pill
      (rounded-full). A container has one of two corners: a box (a card, a menu or popover, a sheet, a dialog, a
      settings group) or a chat bubble. Something nested close inside a rounded thing takes its corner less the padding
-     between them (row-pop, round-box), and a row is shaped like a menu's row, in a menu or not */
+     between them (row-pop, round-box), and a row is shaped like a menu's row, in a menu or not. A wash inside a line of
+     words (inline code, a picked @ task agent) is neither: it takes the one small inline corner, its own size in the
+     line rather than a box's */
   --box-radius: 14px;
   --bubble-radius: 20px;
   --row-radius: calc(var(--box-radius) - 6px);
+  --inline-radius: 5px;
   --sheet-shadow: -8px 0 32px rgb(0 0 0 / 0.12);
   --drawer-shadow: 8px 0 32px rgb(0 0 0 / 0.18);
   /* the left edge of a screen pushed over another, as it slides */
@@ -219,6 +222,7 @@
   --radius-box: var(--box-radius);
   --radius-bubble: var(--bubble-radius);
   --radius-row: var(--row-radius);
+  --radius-inline: var(--inline-radius);
   --shadow-box-focus: var(--box-focus-shadow);
   --animate-wave: wave 1s ease-in-out infinite;
   @keyframes wave {
@@ -430,7 +434,7 @@
     /* a see-through tint, so it shows on either bubble's shade */
     background: var(--sel);
     padding: 1px 5px;
-    border-radius: 5px;
+    border-radius: var(--inline-radius);
   }
   & pre {
     margin: 6px 0;
