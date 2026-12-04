@@ -13,9 +13,9 @@ import { layout, until } from './layout.ts'
 const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 setModels('pi', {
   models: [
-    { id: 'cliproxy-group/gpt-6.1-luna', label: 'gpt-6.1-luna', efforts: EFFORTS },
-    { id: 'openai/gpt-6.1-terra', label: 'gpt-6.1-terra', efforts: EFFORTS },
-    { id: 'azure/gpt-6.1-terra', label: 'gpt-6.1-terra', efforts: EFFORTS },
+    { id: 'cliproxy-group/gpt-6.1-luna', label: 'GPT-6.1-Luna', efforts: EFFORTS },
+    { id: 'openai/gpt-6.1-terra', label: 'GPT-6.1-Terra', efforts: EFFORTS },
+    { id: 'azure/gpt-6.1-terra', label: 'GPT-6.1-Terra', efforts: EFFORTS },
   ],
   efforts: EFFORTS,
 })
@@ -96,16 +96,16 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
       // what is typed after the @ narrows it, by CLI or model name, and tells providers apart when a name repeats
       await el.fill('Add a task @6.1-luna')
       await until(() => list(page).getByRole('option').count(), (n) => n === 1)
-      expect(await list(page).getByRole('option').first().textContent()).toContain('gpt-6.1-luna')
+      expect(await list(page).getByRole('option').first().textContent()).toContain('GPT-6.1-Luna')
       await el.fill('Add a task @gpt-6.1-terra')
       await until(() => list(page).getByRole('option').count(), (n) => n === 2)
       const names = await list(page).getByRole('option').allTextContents()
-      expect(names.some((n) => n.includes('gpt-6.1-terra') && n.includes('openai'))).toBe(true)
-      expect(names.some((n) => n.includes('gpt-6.1-terra') && n.includes('azure'))).toBe(true)
+      expect(names.some((n) => n.includes('GPT-6.1-Terra') && n.includes('openai'))).toBe(true)
+      expect(names.some((n) => n.includes('GPT-6.1-Terra') && n.includes('azure'))).toBe(true)
       // a tap puts the pair's label where the @ was typed, inline, with the caret just after it; nothing started
       const tasks = world.tasks.length
       await el.fill('Add a task @6.1-luna')
-      await pick(page, /^pi .*gpt-6\.1-luna/)
+      await pick(page, /^pi .*GPT-6\.1-Luna/)
       await inline(page).waitFor()
       expect(await el.inputValue()).toBe('Add a task @GPT-6.1-Luna')
       // it is inside the words, at the place the @ held: the same characters drawn with the label marked, not a chip apart
@@ -145,16 +145,19 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     const el = box(page)
     await el.waitFor()
     await el.fill('Fix the flaky test @luna')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
     expect(await inline(page).textContent()).toBe('@GPT-6.1-Luna')
     // a phone's keyboard only takes a letter and says input changed: one letter of the label is never left behind
     await phoneBackspace(page)
     expect(await until(async () => el.inputValue(), (v) => v === 'Fix the flaky test @')).toBe('Fix the flaky test @')
     expect(await el.evaluate((x) => (x as HTMLTextAreaElement).selectionStart)).toBe('Fix the flaky test @'.length)
     await list(page).getByRole('option').first().waitFor()
-    // words either side of it keep their own spacing when a selection takes a whole label away
-    await el.fill('Fix @luna the bug')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    // words either side of it keep their own spacing when a selection takes a whole label away: the box offers only at a
+    // caret that ends the @token, so the words after the label are typed once it is in
+    await el.fill('Fix @luna')
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
+    await el.press('End')
+    await el.pressSequentially(' the bug')
     expect(await el.inputValue()).toBe('Fix @GPT-6.1-Luna the bug')
     await el.evaluate((x) => (x as HTMLTextAreaElement).setSelectionRange(4, 4 + '@GPT-6.1-Luna'.length))
     await page.keyboard.press('Backspace')
@@ -234,7 +237,7 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     const el = box(page)
     // typed, then picked: the words go to the coordinator with the pair, once, and its label's place with them
     await el.fill('Add a dark mode toggle @luna')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
     // what shows at once is the label inline in the words, exactly as the box has them
     expect(await el.inputValue()).toBe('Add a dark mode toggle @GPT-6.1-Luna')
     await el.press('Enter')
@@ -271,7 +274,7 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     // a picked label on its own is not a request: Send leaves it in the box, and asks for nothing
     const tasks = world.tasks.length
     await el.fill('@luna')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
     await el.press('Enter')
     await page.waitForTimeout(300)
     expect(sent).toHaveLength(3)
@@ -279,7 +282,7 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     expect(await el.inputValue()).toBe('@GPT-6.1-Luna')
     // a slash command goes into the CLI as it is: no pair beside it, and no model's label inside it
     await el.fill('/model @luna')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
     expect(await el.inputValue()).toBe('/model @GPT-6.1-Luna')
     await el.press('Enter')
     await until(async () => sent.length, (n) => n === 4)
@@ -293,7 +296,7 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     const page = await open()
     const el = box(page)
     await el.fill('Add a small task @luna')
-    await pick(page, /^pi .*gpt-6\.1-luna/)
+    await pick(page, /^pi .*GPT-6\.1-Luna/)
     sending.fail = true
     try {
       await el.press('Enter')
