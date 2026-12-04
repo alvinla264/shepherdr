@@ -29,8 +29,8 @@ import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick,
 
 /** how a picked task agent shows inline, in the box and in what was sent with it: the accent, with a wash behind it, and
  *  only those: in the message box the words are the same characters drawn over it, so nothing of the caret or the wrap
- *  may move (no padding, no weight) */
-const mentionInk = 'rounded-[4px] bg-accent/10 text-accent'
+ *  may move (no padding, no weight). Its corner is the shared inline one, as inline code has */
+const mentionInk = 'rounded-inline bg-accent/10 text-accent'
 
 /** Human messages, including full task briefs and generated settings, exactly as written, with the task agent picked in
  *  the message box inline where it sat (a message sent with none reads as the plain words it was) */
