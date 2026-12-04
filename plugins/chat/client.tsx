@@ -23,7 +23,7 @@ import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } fro
 import { typing, working } from './typing.ts'
 import { JobsSheet, JobsTag, LiveLine, TurnLine } from './activity.tsx'
 import { AgentControls, PlaceRestartItem, RestartSheet, TaskRestartItem } from '@client/restart.tsx'
-import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Picked } from '@client/mention.ts'
+import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Edit, type Picked } from '@client/mention.ts'
 
 /* ---------- messages ---------- */
 
@@ -1931,6 +1931,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const mirror = useRef<HTMLDivElement>(null)
   /** the key the box last heard: a change made by Delete is not the Backspace that takes a whole label */
   const keyed = useRef<string | null>(null)
+  /** the range the box said it would change before it changed it, where its browser says so (a native beforeinput) */
+  const announced = useRef<Edit | null>(null)
   // a change that comes from outside the box's own events (dictation, a draft coming back) moves the words without moving
   // the pick: the words as they were say what changed, by the same rule as the box's own edits, and the pair goes where
   // that edit touched its label or cannot be told apart from one that did
@@ -2000,6 +2002,19 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     })
     ro.observe(el)
     return () => ro.disconnect()
+  }, [!!live])
+  // what the box is about to change, from its own browser: React's onBeforeInput is built from other events, so the
+  // native one is listened to here. It says exactly which words an edit replaces, which the words after it cannot
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const before = (e: Event) => {
+      const ie = e as InputEvent
+      const range = typeof ie.getTargetRanges === 'function' ? (ie.getTargetRanges()[0] as unknown as { startOffset: number; endOffset: number } | undefined) : undefined
+      announced.current = range ? { from: range.startOffset, to: range.endOffset, input: ie.inputType } : null
+    }
+    el.addEventListener('beforeinput', before)
+    return () => el.removeEventListener('beforeinput', before)
   }, [!!live])
   // its max height follows the screen's (a phone's keyboard coming or going): it fits it again at once, once the app
   // has taken the new height (viewport.ts)
@@ -2233,15 +2248,21 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       // the key that made the change, when the box heard one: Delete or a cut takes that letter only
                       const key = keyed.current
                       keyed.current = null
+                      const said = announced.current
+                      announced.current = null
                       if (was && before !== next && inWords(before, was)) {
-                        // Backspace right after the label, from a phone as from a keyboard: the whole label goes, its @ stays
-                        if (key !== 'Delete' && tookLastLetter(was, before, next)) {
+                        // Backspace right after the label, from a phone as from a keyboard: the whole label goes, its @ stays.
+                        // The box's own input type says which key it was where the browser tells; a key the box heard says it
+                        // otherwise, so Delete over the same letter stays the one-letter edit it is
+                        const end = was.start + tokenOf(was.pick.label).length
+                        const back = said ? said.input === 'deleteContentBackward' && said.from === end - 1 && said.to === end : key !== 'Delete' && tookLastLetter(was, before, next)
+                        if (back) {
                           unlabel(was, before)
                           return
                         }
                         // otherwise the label moves with the words before it, and an edit or a selection over any of it takes
                         // the pair away with it, so no stale pair is left beside words that no longer show it
-                        const moved = afterEdit(before, next, was.start, tokenOf(was.pick.label).length, e.target.selectionStart ?? undefined)
+                        const moved = afterEdit(before, next, was.start, tokenOf(was.pick.label).length, announced.current ?? undefined, e.target.selectionStart ?? undefined)
                         if (moved === null || !next.startsWith(tokenOf(was.pick.label), moved)) dropMention(chatKey)
                         else if (moved !== was.start) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...was, start: moved } } }))
                       }

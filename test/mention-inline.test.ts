@@ -72,11 +72,23 @@ describe('an edit moves the label or takes the pair with it', () => {
     const twice = `@GPT-6.1-Luna @GPT-6.1-Luna`
     const label = tokenOf(luna.label)
     // the first one deleted: the words still show a label where the pick was, and the pair is gone with the one taken
-    expect(afterEdit(twice, label, 0, label.length, 0)).toBeNull()
+    expect(afterEdit(twice, label, 0, label.length, undefined, 0)).toBeNull()
     // the second one deleted, the caret left after the first: the pick's own label is untouched, so the pair stays
-    expect(afterEdit(twice, label, 0, label.length, label.length)).toBe(0)
+    expect(afterEdit(twice, label, 0, label.length, undefined, label.length)).toBe(0)
     // and the same deletion of a shorter word before it still only moves it
-    expect(afterEdit(`Fix ${label} bug`, `${label} bug`, 4, label.length, 0)).toBe(0)
+    expect(afterEdit(`Fix ${label} bug`, `${label} bug`, 4, label.length, undefined, 0)).toBe(0)
+  })
+
+  test('what the box said it would change decides it, where the words alone read two ways', () => {
+    const label = tokenOf(luna.label)
+    // a paste of the same words over the picked label: the box says it replaced it, so the pair goes, though the words
+    // left read exactly as they did
+    expect(afterEdit(`Fix ${label} bug`, `Fix ${label} bug`, 4, label.length, { from: 4, to: 4 + label.length })).toBeNull()
+    // a look-alike pasted after it never touches it
+    expect(afterEdit(`${label} bug`, `${label} ${label} bug`, 0, label.length, { from: label.length, to: label.length })).toBe(0)
+    // words typed before it move it along, and one typed inside it takes the pair
+    expect(afterEdit(`Fix ${label} bug`, `Fix big ${label} bug`, 4, label.length, { from: 4, to: 4 })).toBe(8)
+    expect(afterEdit(`Fix ${label} bug`, `Fix ${label.slice(0, 6)}X${label.slice(6)} bug`, 4, label.length, { from: 10, to: 10 })).toBeNull()
   })
 
   test('a change the box never announced (dictation, a draft coming back) is read from the words as they were', () => {
@@ -119,6 +131,9 @@ describe('what Send hands over, and what the bubble draws back', () => {
     // punctuation needs no space: the bubble reads as the box does, whatever was typed against the label
     expect(mentionParts('!', { at: 0, label: 'GPT-6.1-Luna' })).toEqual({ before: '', label: '@GPT-6.1-Luna', after: '!' })
     expect(mentionParts('(see)', { at: 5, label: 'GPT-6.1-Luna' })).toEqual({ before: '(see)', label: '@GPT-6.1-Luna', after: '' })
+    // a space the human had before punctuation is kept in the words, and the bubble shows it as the box had it
+    expect(sentWords('Fix @GPT-6.1-Luna !', { pick: luna, start: 4 })).toEqual({ text: 'Fix  !', mention: { at: 4, label: 'GPT-6.1-Luna' } })
+    expect(mentionParts('Fix  !', { at: 4, label: 'GPT-6.1-Luna' })).toEqual({ before: 'Fix ', label: '@GPT-6.1-Luna', after: ' !' })
   })
 })
 

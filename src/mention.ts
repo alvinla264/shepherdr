@@ -39,6 +39,9 @@ export function mentionMatches(all: TaskAgentChoice[], q: string): TaskAgentChoi
   })
 }
 
+/** a word of its own (a letter, a digit, an underscore): what a label must not be run into, as punctuation needs no space */
+const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}_]/u.test(c)
+
 /** whether the words still hold this pick's label where it was put */
 export function inWords(text: string, picked: Picked): boolean {
   return text.startsWith(tokenOf(picked.pick.label), picked.start)
@@ -52,7 +55,8 @@ export function inWords(text: string, picked: Picked): boolean {
 export function tokenOut(text: string, start: number, length: number): { text: string; at: number; fix: (i: number) => number } {
   const before = text.slice(0, start)
   const after = text.slice(start + length)
-  const dropRight = before.endsWith(' ') && after.startsWith(' ')
+  // the space on its right goes only where the words either side would be two words meeting: punctuation keeps its own
+  const dropRight = before.endsWith(' ') && after.startsWith(' ') && wordy(after[1])
   const gone = length + (dropRight ? 1 : 0)
   return {
     text: before + (dropRight ? after.slice(1) : after),
@@ -82,15 +86,32 @@ export function placePick(text: string, query: { start: number; end: number }, l
 }
 
 /**
- * Where the pick sits after an edit: its label moves with the words before it, and an edit that touches any of it takes
- * the whole pick away (null), so no pair is ever sent beside words that no longer show its label. `caret` (where the box
- * left it) says which part of a repeated label a deletion took: `@Luna @Luna` → `@Luna` with the caret at 0 took the
- * first one, with it after the first one took the second, and the two texts alone cannot tell.
+ * The edit a box announced before it happened, where its browser says so: the range of the words it replaced (from === to
+ * when words went in) and what kind it was. Exact, where the words before and after alone can be read two ways.
  */
-export function afterEdit(before: string, after: string, start: number, length: number, caret?: number): number | null {
-  if (before === after) return start
+export interface Edit {
+  from: number
+  to: number
+  input?: string
+}
+
+/**
+ * Where the pick sits after an edit: its label moves with the words before it, and an edit that touches any of it takes
+ * the whole pick away (null), so no pair is ever sent beside words that no longer show its label. `edit` is the range the
+ * box said it would change; without it, `caret` (where the box left it) says which part of a repeated label a deletion
+ * took: `@Luna @Luna` → `@Luna` with the caret at 0 took the first one, with it after the first one took the second, and
+ * the two texts alone cannot tell.
+ */
+export function afterEdit(before: string, after: string, start: number, length: number, edit?: Edit, caret?: number): number | null {
   const end = start + length
   const delta = after.length - before.length
+  // what the box said it would replace, where it said it and the words agree: a paste over the label is over it, though
+  // the words it leaves read the same, and words put in beside it never touch it
+  if (edit) {
+    const put = delta + (edit.to - edit.from)
+    if (put >= 0 && before.slice(0, edit.from) + after.slice(edit.from, edit.from + put) + before.slice(edit.to) === after) return moved(start, end, delta, edit.from, edit.to)
+  }
+  if (before === after) return start
   // a deletion says where it began by where the caret is left; taken only when it rebuilds the words exactly, so a
   // selection replaced by shorter words is still read as the edit it is
   const cut = delta < 0 && caret !== undefined && before.slice(0, caret) + before.slice(caret - delta) === after ? ([caret, caret - delta] as const) : null
@@ -102,10 +123,15 @@ export function afterEdit(before: string, after: string, start: number, length: 
     while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++
   }
   const took = cut ?? [head, before.length - tail]
+  return moved(start, end, delta, took[0], took[1])
+}
+
+/** where the label sits once the words in [from, to) were replaced: moved along, left alone, or gone with them */
+function moved(start: number, end: number, delta: number, from: number, to: number): number | null {
   // the edit ended before the label: the label and its place move with the words before it
-  if (took[1] <= start) return start + delta
+  if (to <= start) return start + delta
   // it began after the label: nothing of the label moved
-  if (took[0] >= end) return start
+  if (from >= end) return start
   return null
 }
 
@@ -122,9 +148,6 @@ export function sentWords(text: string, picked?: Picked): { text: string; mentio
   const words = out.text.trim()
   return { text: words, mention: { at: Math.max(0, Math.min(out.at - lead, words.length)), label: picked.pick.label } }
 }
-
-/** a word of its own (a letter, a digit, an underscore): what a label must not be run into, as punctuation needs no space */
-const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}_]/u.test(c)
 
 /** a message's words with its picked mention put back inline: the label goes at its place, with the space that keeps it a
  *  word of its own (the words themselves were sent without it) */
