@@ -33,6 +33,8 @@ function setup() {
   }
   seed(id); seed(key); seed('OTHER-1/Agent')
   src.agents.reachable = true
+  // Successful fake launches include their process-route binding; no real helper process is contacted.
+  src.agents.routed = key => !!src.agents.info(key)
   src.agents.lastReach = Date.now()
   src.agents.refresh = async () => { src.agents.lastReach = Date.now() }
   src.agents.ensure = async (s: Spec) => {
@@ -93,6 +95,34 @@ describe('a human sending to a task suspended by its space', () => {
     } finally { w.cleanup() }
   })
 
+  test('an uncertain close with stale agent information keeps ownership until the real process can resume', async () => {
+    const w = setup()
+    const close = herdr.closePane, info = w.src.agents.panes.info
+    let gone = false
+    try {
+      herdr.closePane = async pane => {
+        if (pane === `pane-${w.key}`) { gone = true; throw Error('close response lost') }
+        await close(pane)
+      }
+      w.src.agents.panes.info = async pane => {
+        if (gone && pane === `pane-${w.key}`) throw Error('pane gone')
+        return info(pane)
+      }
+      const refused = await w.src.act({ type: 'sleep', place: w.id }) as { ok: boolean; error: string }
+      expect(refused.ok).toBe(false)
+      expect(refused.error).toContain('Resume failed')
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      // The stale agent list is not evidence that its process survived the close.
+      await w.src.sleep.tick()
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      w.src.agents.live.delete(`fake-${w.key}`)
+      gone = false
+      await w.src.act({ type: 'wake', place: w.id })
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([])
+      expect(w.started.filter(key => key === w.key)).toHaveLength(1)
+    } finally { herdr.closePane = close; w.cleanup() }
+  })
+
   test('a start acknowledgement without a live task agent retains resume ownership and the unsent message', async () => {
     const w = setup()
     try {
@@ -106,6 +136,36 @@ describe('a human sending to a task suspended by its space', () => {
       w.src.agents.ensure = ensure
       await w.src.act(send)
       expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Wait until ready' }])
+    } finally { w.cleanup() }
+  })
+
+  test('a present but unready task remains owned across ticks and resumes exactly once when ready', async () => {
+    const w = setup()
+    try {
+      await w.src.act({ type: 'sleep', place: w.id })
+      const ensure = w.src.agents.ensure
+      w.src.agents.ensure = async spec => {
+        const agent = await ensure(spec)
+        if (spec.key === w.key && agent) agent.interactive_ready = false
+        return agent
+      }
+      const send = { type: 'send' as const, chat: w.key, text: 'Try after readiness', cid: 'present-unready-task' }
+      await expect(w.src.act(send)).rejects.toThrow('did not become ready')
+      await w.src.sleep.tick()
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      expect(w.typed).toEqual([])
+      // A process alone also cannot prove its command route was bound successfully.
+      w.src.agents.info(w.key)!.interactive_ready = true
+      w.src.agents.routed = key => key !== w.key
+      await w.src.sleep.tick()
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      w.src.agents.routed = key => !!w.src.agents.info(key)
+      w.src.agents.ensure = ensure
+      await w.src.act(send)
+      await w.src.act(send)
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([])
+      expect(w.started.filter(key => key === w.key)).toHaveLength(1)
+      expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Try after readiness' }])
     } finally { w.cleanup() }
   })
 

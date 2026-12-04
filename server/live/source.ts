@@ -172,6 +172,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       owned: (id) => this.places.sleepingTasks(id),
       save: (id, keys) => this.places.setSleepingTasks(id, keys),
       running: (key) => !!this.agents.info(key),
+      resumed: (key) => this.agents.sleepResumed(key),
       stop: (key) => this.stopForSleep(this.engine.task(key.split('/')[0])!.project, key),
       resume: (key) => this.engine.resumeSleeping(key),
     },
@@ -181,11 +182,11 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     asleep: (id) => this.places.asleep(id),
     setAsleep: (id, on) => this.places.setAsleep(id, on),
     running: (id) => !!this.agents.info(id),
+    resumed: (id) => this.agents.sleepResumed(id),
     stop: (id) => this.stopForSleep(id, id),
     start: async (id) => {
       await this.coordinator(id, { wake: true })
-      const agent = this.agents.info(id)
-      if (!agent || this.agents.status(id) === 'gone' || agent.interactive_ready === false)
+      if (!await this.agents.sleepResumed(id))
         throw new Error('Its coordinator did not become ready; its session is kept for another Wake.')
     },
     post: (id, text) => this.sleepSaid(id, text),

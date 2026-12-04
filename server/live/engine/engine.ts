@@ -400,8 +400,7 @@ export class Engine extends Emitter<Events> {
     this.starting.add(t.id)
     try {
       await this.launch(t)
-      const agent = this.agents.info(key)
-      if (!agent || this.agents.status(key) === 'gone' || agent.interactive_ready === false)
+      if (!await this.agents.sleepResumed(key))
         throw new Error('Its agent did not become ready; its session is kept for another Wake.')
     } finally { this.starting.delete(t.id) }
   }

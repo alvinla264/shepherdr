@@ -1684,6 +1684,12 @@ export class Agents extends Emitter<Events> {
     await this.refresh()
   }
 
+  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot. */
+  async sleepResumed(key: string) {
+    const agent = this.info(key)
+    return !!agent && this.status(key) !== 'gone' && agent.interactive_ready !== false && this.routed(key) && (await this.paneOf(key))?.state === 'agent'
+  }
+
   /**
    * Stop this chat's coordinator for sleep: its own pane alone, its session, chat and record kept, and never a workspace,
    * a worktree group or another pane. Herdr refuses to close the last pane of a workspace that holds a linked worktree

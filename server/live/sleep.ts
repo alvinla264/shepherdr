@@ -18,6 +18,8 @@ export interface SleepTasks {
   owned(id: string): string[]
   save(id: string, keys: string[]): void
   running(key: string): boolean
+  /** Confirm the resumed session is ready, not merely present after an acknowledged start. */
+  resumed?(key: string): boolean | Promise<boolean>
   stop(key: string): Promise<void>
   /** Resume on the existing session, or relinquish ownership if task policy no longer permits it. */
   resume(key: string): Promise<void>
@@ -42,6 +44,7 @@ export interface SleepHost {
   setAsleep(id: string, on: boolean): void
   /** is its coordinator in its terminal now: nothing to stop when it isn't */
   running(id: string): boolean
+  resumed?(id: string): boolean | Promise<boolean>
   /** stop it, its own pane alone, its session kept: throws with why when it couldn't */
   stop(id: string): Promise<void>
   /** start it again on its session: throws with why when it didn't */
@@ -150,7 +153,8 @@ export class Sleep {
       this.idle.delete(id)
       const tasks = this.host.tasks
       const keys = tasks?.candidates(id) ?? []
-      const coordinatorWasRunning = this.host.running(id)
+      const attempted: string[] = []
+      let coordinatorAttempted = false
       // Durable intent before the first close: a reboot cannot forget a successfully suspended task.
       tasks?.save(id, keys)
       this.host.setAsleep(id, true)
@@ -160,20 +164,31 @@ export class Sleep {
           await this.host.recheck?.(id)
           const changed = this.host.busy(id)
           if (changed) throw new Error(changed)
-          if (tasks!.running(key)) await tasks!.stop(key)
+          if (tasks!.running(key)) {
+            attempted.push(key)
+            await tasks!.stop(key)
+          }
         }
         await this.host.recheck?.(id)
         const changed = this.host.busy(id)
         if (changed) throw new Error(changed)
-        if (this.host.running(id)) await this.host.stop(id)
+        if (this.host.running(id)) {
+          coordinatorAttempted = true
+          await this.host.stop(id)
+        }
       } catch (e) {
         // Roll back only this sleep's agents. A failed rollback keeps just its outstanding ownership for Wake.
         // Agents that never closed are not relaunched and never receive replayed work.
         await this.host.recheck?.(id).catch(() => undefined)
-        const outstanding = keys.filter((key) => !tasks!.running(key))
+        const outstanding: string[] = []
+        for (const key of attempted) {
+          const ready = await Promise.resolve(tasks!.resumed ? tasks!.resumed(key) : tasks!.running(key)).catch(() => false)
+          if (!ready) outstanding.push(key)
+        }
         tasks?.save(id, outstanding)
         const failures: string[] = []
-        if (coordinatorWasRunning && !this.host.running(id)) {
+        const coordinatorReady = await Promise.resolve(this.host.resumed ? this.host.resumed(id) : this.host.running(id)).catch(() => false)
+        if (coordinatorAttempted && !coordinatorReady) {
           try { await this.host.start(id) }
           catch (error) { failures.push(`coordinator: ${why(error)}`) }
         }
@@ -274,7 +289,11 @@ export class Sleep {
             if (this.host.asleep(id)) return
             const tasks = this.host.tasks
             const owned = tasks?.owned(id) ?? []
-            const pending = owned.filter(key => !tasks!.running(key))
+            const pending: string[] = []
+            for (const key of owned) {
+              const ready = tasks!.resumed ? await tasks!.resumed(key) : tasks!.running(key)
+              if (!ready) pending.push(key)
+            }
             if (pending.length !== owned.length) {
               tasks!.save(id, pending)
               this.host.changed(id)
