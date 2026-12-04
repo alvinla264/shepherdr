@@ -36,7 +36,15 @@ export function fakeAgentBrowser() {
         handshakes.delete(ws.data)
         streamSocks.add(ws)
         ws.send(JSON.stringify({ type: 'status', connected: true, screencasting: true, viewportWidth: 1280, viewportHeight: 720 }))
-        ws.send(JSON.stringify({ type: 'tabs', tabs: [{ active: true, targetId: 'T1', title: 'Settings', url: 'http://localhost:5173/settings' }] }))
+        // the page its session has: what a command opened it on, else the page a panel's own about:blank left
+        let page: string | undefined
+        try {
+          page = (JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as { page?: string }).page
+        } catch {
+          /* no state yet */
+        }
+        const url = page && page !== 'about:blank' ? page : 'http://localhost:5173/settings'
+        ws.send(JSON.stringify({ type: 'tabs', tabs: [{ active: true, targetId: 'T1', title: 'Settings', url }] }))
       },
       message(_, m) {
         fromPanel.push(JSON.parse(String(m)))
@@ -110,7 +118,7 @@ function cli() {
   if (process.argv[2] === '--version') return console.log('agent-browser 0.39.2')
   const dir = process.env.FAKE_AGENT_BROWSER!
   const file = join(dir, 'state.json')
-  const state = JSON.parse(readFileSync(file, 'utf8')) as { connected: boolean; port: number; cdp: string; sessions: string[]; fail?: string; clash?: number }
+  const state = JSON.parse(readFileSync(file, 'utf8')) as { connected: boolean; port: number; cdp: string; sessions: string[]; fail?: string; clash?: number; page?: string }
   const args = process.argv.slice(2).filter((a) => a !== '--json')
   const session = process.env.AGENT_BROWSER_SESSION ?? 'default'
   appendFileSync(join(dir, 'calls.log'), `${JSON.stringify({ args, session, namespace: process.env.AGENT_BROWSER_NAMESPACE, profile: process.env.AGENT_BROWSER_PROFILE })}\n`)
@@ -130,6 +138,7 @@ function cli() {
     if (state.fail) out(null, state.fail)
     else {
       state.connected = true
+      state.page = args[1]
       if (!state.sessions.includes(session)) state.sessions.push(session)
       save()
       out({ url: args[1] })

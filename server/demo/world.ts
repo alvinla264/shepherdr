@@ -80,11 +80,17 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
   /** files uploaded for a chat (chat, newline, path): each can be seen before it is sent */
   private uploaded = new Set<string>()
   /** a real shared browser for the demo's tasks, to review the Browser panel (SHEPHERDR_DEMO_BROWSER=1 and
-   *  agent-browser): in its own namespace, its profiles in a temporary folder */
+   *  agent-browser): in its own namespace, its profiles in a temporary folder. A space's browser belongs to its regular
+   *  coordinator, as live; one the demo put on Autopilot has nobody driving it */
   browsers = process.env.SHEPHERDR_DEMO_BROWSER
     ? new Browsers({
         host: D.DEMO_HOST,
         user: () => 'Elias',
+        owner: (session) => {
+          if (!session.startsWith('space_')) return 'agent'
+          const p = this.places.find((x) => spaceSession(x.id) === session)
+          return p && p.mode !== 'autopilot' ? 'coordinator' : 'none'
+        },
         working: () => false,
         tell: () => undefined,
         env: (task) => ({ AGENT_BROWSER_NAMESPACE: 'shepherdr-demo', AGENT_BROWSER_SESSION: task, AGENT_BROWSER_PROFILE: join(tmpdir(), 'shepherdr-demo', 'browser', task) }),
@@ -597,6 +603,8 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
         const p = this.places.find((x) => x.id === a.place)
         if (!p || p.mode === a.mode) return {}
         p.mode = a.mode
+        // its browser's panel says who drives it now, as live
+        this.browsers?.refresh(spaceSession(p.id))
         // a small card in its chat marks when the mode began
         const chat = this.chats[p.chat]
         if (chat) {

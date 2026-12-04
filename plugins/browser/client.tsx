@@ -1,8 +1,9 @@
 // Browser: a task's shared browser, an item of its side panel; and a space's own, an item of its own panel. The task's
 // agent drives its browser with agent-browser; you watch it live, and take over (your mouse, keys and touches go in) or
 // hand it back at any time. Mark up: tap elements, write a note on each (numbered pins mark them on the page), and send
-// the notes together into the chat. A space's browser is its own session, on the machine that runs the space, with no
-// agent of its own to hand back to.
+// the notes together into the chat. A space's browser is its own session, on the machine that runs the space, and a
+// space's regular coordinator drives it from its own chat (its commands may read the page but not move it while you
+// drive); a space with no regular coordinator driver has nobody to hand back to.
 import clsx from 'clsx'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { act, definePlugin, useUI } from '@client/kernel.ts'
@@ -531,7 +532,14 @@ function BrowserPanel({ scope, chatKey, space }: { scope: Scope; chatKey: string
   const fitPanel = () => link.send(fitted ? { type: 'viewport', ...DESKTOP } : { type: 'viewport', w: Math.round(cv.box.w), h: Math.round(cv.box.h) })
 
   const pins = [...notes.map((n) => n.pick), ...(draft?.pick ? [draft.pick] : [])]
-  const agent = space ? 'Nobody is driving' : 'Agent is driving'
+  // who drives it, honestly: a task's agent, a space's own regular coordinator, or nobody (a space with no regular
+  // coordinator driver keeps what it had). Taken over, the one that drives it waits.
+  const who = st?.who ?? (space ? 'none' : 'agent')
+  const agent = who === 'coordinator' ? 'Coordinator is driving' : who === 'agent' ? 'Agent is driving' : 'Nobody is driving'
+  const waits = who === 'coordinator' ? 'the coordinator waits' : who === 'agent' ? 'the agent waits' : ''
+  // the marker the coordinator's command path reads could not be written (or cleared): say so, never claim it
+  const status = busy ? 'at work' : who === 'none' ? '' : 'idle'
+  const tail = you ? (st?.holdFailed ? 'the coordinator couldn’t be held off' : waits) : st?.holdFailed ? 'its commands are still held' : status
   const showing = st?.connected && cv.hasFrame()
   const shown = st ? (address ?? (st.url && st.url !== 'about:blank' ? shortUrl(st.url) : '')) : ''
 
@@ -601,12 +609,12 @@ function BrowserPanel({ scope, chatKey, space }: { scope: Scope; chatKey: string
         <span className={clsx('size-2 shrink-0 rounded-full', you ? 'bg-accent' : busy ? 'bg-work motion-safe:animate-pulse' : 'bg-muted')} aria-hidden="true" />
         <div className="min-w-0 flex-1 truncate">
           <span className="font-medium text-fg">{you ? 'You’re driving' : agent}</span>
-          <span className="text-fg3">{you ? (space ? '' : ' · the agent waits') : busy ? ' · at work' : space ? '' : ' · idle'}</span>
+          <span className="text-fg3">{tail ? ` · ${tail}` : ''}</span>
         </div>
         <IconButton label={fitted ? `Back to ${DESKTOP.w}×${DESKTOP.h}` : 'Fit the page to this panel'} pressed={fitted} disabled={!you} onClick={fitPanel}>
           {fitted ? <UnfitIcon className={ic} /> : <FitIcon className={ic} />}
         </IconButton>
-        {you ? <Ghost onClick={() => link.send({ type: 'handback' })}>{space ? 'Done' : 'Hand back'}</Ghost> : <Ghost onClick={() => link.send({ type: 'take' })}>Take over</Ghost>}
+        {you ? <Ghost onClick={() => link.send({ type: 'handback' })}>{who === 'none' ? 'Done' : 'Hand back'}</Ghost> : <Ghost onClick={() => link.send({ type: 'take' })}>Take over</Ghost>}
       </div>
 
       {/* the page */}

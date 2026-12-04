@@ -12,6 +12,7 @@ const { LiveSource } = await import('../server/live/source.ts')
 const { Chats } = await import('../server/live/chats.ts')
 const { HOME_KEY, HOST, NAME, placeId, Places } = await import('../server/live/places.ts')
 const { herdr } = await import('../server/live/herdr.ts')
+const { spaceSession } = await import('../server/live/browser.ts')
 const { hidden, Agents } = await import('../server/live/agents.ts')
 const { isAgentProcess } = await import('../server/live/agent-process.ts')
 const { heartbeatFile } = await import('../server/live/heartbeat.ts')
@@ -2319,6 +2320,82 @@ describe('adding a space from the sidebar', () => {
       await expect(src.addSpace({ machine: 'far', path: '~/x', name: 'x' })).rejects.toThrow('Another space on far has that name.')
       expect(got.find((g) => g.path === '/api/spaces')?.body).toEqual({ machine: 'far', path: '~/x', name: 'x' })
       await expect(src.folders('nowhere', '~')).rejects.toThrow('No machine called nowhere')
+    } finally {
+      far.stop(true)
+    }
+  })
+})
+
+describe("a space's browser, and the coordinator that drives it", () => {
+  test('a regular space’s browser answers to its coordinator; Autopilot, and another machine’s space here, to nobody', async () => {
+    const { place } = await workedTask('driven')
+    const session = spaceSession(place)
+    expect(session).toStartWith('space_')
+    // a regular coordinator is the one that drives its space's browser: the notice goes to its own chat, never a task's
+    expect(src.browserChat(session)).toBe(place)
+    expect(src.browserChat('SHE-9')).toBe('SHE-9/Agent')
+    try {
+      // Autopilot keeps the access it had: no browser of its space's, and nobody to hand it back to
+      src.places.setMode(place, 'autopilot')
+      expect(src.browserChat(session)).toBeUndefined()
+    } finally {
+      src.places.setMode(place, 'regular')
+    }
+    // another machine's space is that machine's to answer for: no chat here is its owner
+    expect(src.browserChat(spaceSession('p:studio:gallery'))).toBeUndefined()
+    // and a session nobody knows (a made-up name) is no task's agent either
+    expect(src.browserChat('space_nobody~nothing')).toBeUndefined()
+  })
+
+  test("another machine's space browser: asked of that machine, never opened here (a fixture, not a real peer run)", async () => {
+    const asked: string[] = []
+    const fromPanel: string[] = []
+    const far = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req, s) {
+        const u = new URL(req.url)
+        asked.push(u.pathname + u.search)
+        if (u.pathname === '/api/snapshot')
+          return Response.json({
+            name: 'Far',
+            host: 'peerdrv',
+            places: [{ id: 'p:peerdrv:gallery', name: 'gallery', machine: 'peerdrv', level: 2, status: 'idle', mode: 'regular', chat: 'p:peerdrv:gallery' }],
+            machines: [{ id: 'm:peerdrv', machine: 'peerdrv', name: 'peerdrv', status: 'idle' }],
+            tasks: [],
+            automations: {},
+            asks: {},
+            settings: [],
+            overrides: {},
+            user: 'u',
+          })
+        if (u.pathname === '/api/browser') return s.upgrade(req) ? undefined : new Response('no', { status: 400 })
+        return new Response('no', { status: 404 })
+      },
+      websocket: {
+        open(ws) {
+          ws.send(JSON.stringify({ type: 'state', who: 'coordinator', driver: 'agent', url: 'http://127.0.0.1:5173/', title: 'Gallery', connected: true, viewport: { w: 1280, h: 720 } }))
+        },
+        message(_, raw) {
+          fromPanel.push(String(raw))
+        },
+      },
+    })
+    try {
+      src.peers!.adopt('peerdrv', `http://127.0.0.1:${far.port}`)
+      await until(() => !!src.peers!.list().find((l) => l.rec.machine === 'peerdrv')?.reachable)
+      const sent: string[] = []
+      const out = { sent, closed: false, send(d: string) { sent.push(d) }, close() { this.closed = true } }
+      const bridge = src.browserSpace('p:peerdrv:gallery', out)
+      await until(() => sent.length > 0)
+      // that machine's own server answers, with its own browser for the space (and its own coordinator driving it)
+      expect(asked).toContain(`/api/browser?space=${encodeURIComponent('p:peerdrv:gallery')}`)
+      expect(JSON.parse(sent[0])).toMatchObject({ type: 'state', who: 'coordinator', driver: 'agent' })
+      // your input and take-over go over the link to it
+      bridge.message(JSON.stringify({ type: 'take' }))
+      await until(() => fromPanel.includes(JSON.stringify({ type: 'take' })))
+      bridge.end()
+      await until(() => out.closed)
     } finally {
       far.stop(true)
     }

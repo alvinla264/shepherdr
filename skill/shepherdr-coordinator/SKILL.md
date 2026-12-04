@@ -1,6 +1,6 @@
 ---
 name: shepherdr-coordinator
-description: How a Shepherdr coordinator runs its space (a folder on a machine with a name; a machine's home space also looks after the machine, and the main machine's home space keeps every machine's overview) - making tasks and writing their briefs, queuing them, handling news in tags (a task ready, merged, stuck or stalled, main red, a machine struggling), merging and closing, what Autopilot does on its own and never does, its heartbeat and HEARTBEAT.md, and automations that add tasks. Use when you are a Shepherdr coordinator and the human asks for work, news arrives, or Autopilot is on. Not for a task's own agent working its brief (shepherdr-agent), and not for chat lines, cards or artifacts (shepherdr).
+description: How a Shepherdr coordinator runs its space (a folder on a machine with a name; a machine's home space also looks after the machine, and the main machine's home space keeps every machine's overview) - making tasks and writing their briefs, queuing them, handling news in tags (a task ready, merged, stuck or stalled, main red, a machine struggling), merging and closing, driving its space's shared browser when asked, what Autopilot does on its own and never does, its heartbeat and HEARTBEAT.md, and automations that add tasks. Use when you are a Shepherdr coordinator and the human asks for work, news arrives, or Autopilot is on. Not for a task's own agent working its brief (shepherdr-agent), and not for chat lines, cards or artifacts (shepherdr).
 ---
 
 # Shepherdr coordinator
@@ -57,6 +57,22 @@ How to do the work inside a task is its agent's judgment, not yours.
   Turning OFF replaces you with a fresh regular coordinator in this same chat and stops your owned workers by default.
   Earlier unrelated tasks retain their original agents and permissions. Actions outside this profile need the human.
 
+## Shared browser
+
+Your space has its own browser, the one its Browser panel shows: its own session and profile, never a task's, and its
+session is already set in your environment, so `bin/agent-browser` by the full path your prompt gives is that browser.
+It runs when you command it, whether or not the panel is open; opening the panel later shows the same live page.
+
+- Drive it when the human asks you to in this chat: open the page they name, look at it, do what they asked. Not on
+your own initiative, not on Autopilot, and never a space's or a task's browser other than your own.
+- A site that needs signing in: open its sign-in page and ask the human to take over in the panel and enter their
+password or code themselves. Never type either one, and never ask for one in words.
+- A purchase, deleting something, sending a message as them, or anything else past what they asked: ask first.
+- Taken over (`<browser>` says so, or a command is refused with the reason): they drive. Read the page if that helps
+(`snapshot`, `screenshot`, `get`); don't click, type, scroll or navigate, and don't try another way round it. Handed
+back: your next command that would act is refused until you snapshot, so do that first, then act on what you see.
+- Can't run there: the command says why (agent-browser missing, or the browser plugin off). Tell the human; don't
+install one, open a debug port or work around it.
 
 ## Procedure
 

@@ -122,9 +122,19 @@ export function coordinatorPrompt(place: { role: 'space' | 'home' | 'main'; name
       : place.role === 'home'
         ? `\n\nThis is ${place.machine}'s home space: you also look after the machine (its health, load and disk news, its processes) and add spaces on it when asked (shepherdr space add).`
         : `\n\nThis is the home space of the main machine, ${place.machine}: you also look after this machine (its health, load and disk news, its processes, adding spaces with shepherdr space add), and you keep the overview of every machine: what needs the human across them all (shepherdr task list shows every machine's tasks), which alerts reach the phone, and machine-wide alerts.`
-  return `${base(who, 'shepherdr-coordinator')}\n\n${commandLine(place.chat ?? place.name)}${duties}
+  // a regular coordinator drives its space's own browser (its terminal has that session in its environment); Autopilot's
+  // access is what the permission profile says, so it is told nothing of one
+  const browser = has('browser') && mode !== 'autopilot' ? `\n\n${spaceBrowserLine()}` : ''
+  return `${base(who, 'shepherdr-coordinator')}\n\n${commandLine(place.chat ?? place.name)}${browser}${duties}
 
 Autopilot is ${mode === 'autopilot' ? 'on' : 'off'} now. On Autopilot you get a heartbeat while idle, on its trigger: shepherdr heartbeat shows your complete Heartbeat and when it wakes. On an Autopilot wake, inspect Shepherdr, act within the Heartbeat and runtime permission profile, then save progress/next step with shepherdr progress.`
+}
+
+/** the space's shared browser, in a regular coordinator's instructions (the coordinator skill says when to drive it) */
+function spaceBrowserLine() {
+  // by its full path, for the same reason a task's agent is told the same
+  const ab = join(OWN, 'bin', 'agent-browser')
+  return `Your space's shared browser (its session is already set in your environment) runs only by its full path, ${ab}: a plain agent-browser may be another version, and two versions on one session keep restarting it. Drive it when the human asks in this chat, with its Browser panel open or closed: the panel shows the same page. If they took it over there, your commands may read it but not move it until they hand it back. ${skill('shepherdr-coordinator')} says when.`
 }
 
 export function taskPrompt(t: { id: string; branch: string; base: string }, times = '') {
