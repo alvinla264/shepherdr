@@ -1,13 +1,13 @@
 // The shared browser: the server's relay between a task's agent-browser session and the Browser panel (on a stand-in
 // for agent-browser, its stream and its DevTools), the notes Annotate mode sends, and the panel's arithmetic.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const home = mkdtempSync(join(tmpdir(), 'shep-browser-'))
 process.env.SHEPHERDR_HOME = home
-const { Browsers, browserEnv, isSpaceSession, profileOf, spaceEnv, spaceSession, usedMark, chromesIn, elapsed } = await import('../server/live/browser.ts')
+const { Browsers, browserEnv, handbackMark, holdMark, isSpaceSession, profileOf, spaceEnv, spaceSession, usedMark, chromesIn, elapsed } = await import('../server/live/browser.ts')
 const { describe: describeEl } = await import('../server/live/pick.ts')
 const { line, parseBrowserNotes } = await import('../server/live/chatlines.ts')
 const { toUrl, shortUrl } = await import('../shared/browser.ts')
@@ -57,9 +57,22 @@ async function until(f: () => boolean, what?: string, ms = 5000) {
 /** panels a test opened: ended after it, whoever failed, so a failed assertion cannot leave its stream behind */
 const panels: { end: () => void }[] = []
 
-function setup(o: { working?: boolean; bin?: string; idleClose?: (task: string) => number | null } = {}) {
+function setup(o: { working?: boolean; bin?: string; idleClose?: (task: string) => number | null; owner?: (session: string) => 'agent' | 'coordinator' | 'none' } = {}) {
   const told: string[] = []
-  const b = new Browsers({ bin: o.bin ?? FAKE, env: (t) => ({ ...browserEnv(t), ...fake.env }), host: 'vm-test', user: () => 'Elias', working: () => !!o.working, tell: (_, t) => told.push(t), idleClose: o.idleClose })
+  const toldTo: { session: string; text: string }[] = []
+  const b = new Browsers({
+    bin: o.bin ?? FAKE,
+    env: (t) => ({ ...browserEnv(t), ...fake.env }),
+    host: 'vm-test',
+    user: () => 'Elias',
+    working: () => !!o.working,
+    owner: o.owner,
+    tell: (session, t) => {
+      told.push(t)
+      toldTo.push({ session, text: t })
+    },
+    idleClose: o.idleClose,
+  })
   const got: BrowserDown[] = []
   const raw: string[] = []
   let closed = false
@@ -75,7 +88,7 @@ function setup(o: { working?: boolean; bin?: string; idleClose?: (task: string) 
     return bridge
   }
   const last = <T extends BrowserDown['type']>(t: T) => got.filter((m) => m.type === t).pop() as Extract<BrowserDown, { type: T }> | undefined
-  return { b, told, got, raw, panel, last, closed: () => closed }
+  return { b, told, toldTo, got, raw, panel, last, closed: () => closed }
 }
 
 beforeEach(async () => {
@@ -134,7 +147,7 @@ describe('a task’s browser', () => {
     const { panel } = setup()
     const space = spaceSession('p:vm-test:gtm')
     panel('SHE-9')
-    panel(space)
+    const bridge = panel(space)
     await until(() => streamSocks.size === 2, 'both panels’ streams to the stand-in')
     expect([...new Set(calls().map((c: { session?: string }) => c.session))].sort()).toEqual(['SHE-9', space].sort())
   })
@@ -372,10 +385,11 @@ describe('a task’s browser', () => {
     // the helper's wrapper on another machine, with a stand-in for the binary next to it
     mkdirSync(join(tmp, 'bin'))
     cpSync(join(import.meta.dir, '..', 'helper', 'agent-browser'), join(tmp, 'bin', 'agent-browser'))
+    cpSync(join(import.meta.dir, '..', 'bin', 'browser-hold'), join(tmp, 'bin', 'browser-hold'))
     writeFileSync(join(tmp, 'bin', 'agent-browser-bin'), '#!/bin/sh\necho "ran $* with $AGENT_BROWSER_ARGS"\n', { mode: 0o755 })
     for (const bin of [join(tmp, 'bin', 'agent-browser'), join(import.meta.dir, '..', 'bin', 'agent-browser')]) {
       const profile = join(tmp, String(Math.random()), 'browser', 'SHE-5')
-      const run = (env: Record<string, string>) => Bun.spawnSync(['sh', bin, '--version'], { env: { ...process.env, ...env }, stdout: 'pipe' })
+      const run = (env: Record<string, string>, args = ['--version']) => Bun.spawnSync(['sh', bin, ...args], { env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe' })
       run({})
       run({ AGENT_BROWSER_PROFILE: profile, SHEPHERDR_OWN: '1' })
       expect(existsSync(usedMark(profile))).toBe(false)
@@ -385,6 +399,17 @@ describe('a task’s browser', () => {
       // a task's browser shows pages with reduced motion, whoever runs the command (an agent started before too)
       if (bin.includes('shep-mark-')) expect(r.stdout.toString()).toContain('with --force-prefers-reduced-motion')
       expect(Date.now() - statSync(usedMark(profile)).mtimeMs).toBeLessThan(10_000)
+      // the human drives this browser: a read runs, a command that would move the page is refused, and the panel's own
+      // commands (SHEPHERDR_OWN) still go through. The helper's copy keeps the stand-in, so only it can prove this end
+      if (bin.includes('shep-mark-')) {
+        writeFileSync(holdMark(profile), '')
+        const click = run({ AGENT_BROWSER_PROFILE: profile }, ['click', '#save'])
+        expect(click.exitCode).toBe(9)
+        expect(click.stderr.toString()).toContain('The human is driving this browser')
+        expect(click.stdout.toString()).toBe('')
+        expect(run({ AGENT_BROWSER_PROFILE: profile }, ['snapshot']).stdout.toString()).toContain('ran snapshot')
+        expect(run({ AGENT_BROWSER_PROFILE: profile, SHEPHERDR_OWN: '1' }, ['click', '#save']).stdout.toString()).toContain('ran click')
+      }
     }
   })
 
@@ -422,6 +447,216 @@ describe('a task’s browser', () => {
     expect(existsSync(profileOf('SHE-4'))).toBe(false)
     await b.close('..', true)
     expect(existsSync(home)).toBe(true)
+  })
+})
+
+describe("a space's browser, and the coordinator that drives it", () => {
+  const space = spaceSession('p:vm-test:gtm')
+  const profile = () => profileOf(space)
+  const hold = () => holdMark(profile())
+  test('the panel is told whose browser it is: a space’s coordinator, nobody for a space without one, an agent for a task', async () => {
+    let spaceOwner: 'coordinator' | 'none' = 'coordinator'
+    const b = new Browsers({
+      bin: FAKE,
+      env: (t) => ({ ...browserEnv(t), ...fake.env }),
+      host: 'vm-test',
+      user: () => 'Elias',
+      working: () => false,
+      owner: (s) => (isSpaceSession(s) ? spaceOwner : 'agent'),
+      tell: () => undefined,
+    })
+    // each panel's own messages: two hubs tell the screen at once, and the last state in one list says nothing of theirs
+    const watching = (session: string) => {
+      const got: BrowserDown[] = []
+      const bridge = b.attach(session, { send: (s) => got.push(JSON.parse(s) as BrowserDown), close: () => undefined })
+      panels.push(bridge)
+      return { bridge, state: () => got.filter((m) => m.type === 'state').pop() as Extract<BrowserDown, { type: 'state' }> | undefined }
+    }
+    const sp = watching(space)
+    await until(() => sp.state()?.connected === true, 'the space’s browser to answer')
+    expect(sp.state()).toMatchObject({ who: 'coordinator', driver: 'agent' })
+    // opening the panel asked no coordinator anything and marked nothing
+    expect(calls().every((c) => c.session === space)).toBe(true)
+    expect(existsSync(hold())).toBe(false)
+    sp.bridge.end()
+    await b.close(space)
+    // a space on Autopilot, or on a machine with the browser plugin off: nobody drives it, as before
+    spaceOwner = 'none'
+    const again = watching(space)
+    await until(() => again.state()?.connected === true, 'the space’s browser to answer again')
+    expect(again.state()).toMatchObject({ who: 'none' })
+    // and a task's own says its agent does
+    const task = watching('SHE-8')
+    await until(() => task.state()?.connected === true, 'a task’s browser to answer')
+    expect(task.state()).toMatchObject({ who: 'agent' })
+    task.bridge.end()
+    again.bridge.end()
+    await b.close(space)
+    await b.close('SHE-8')
+  })
+
+  test('taking over blocks the coordinator’s clicks, typing, scrolling and navigation, but not its reading, until Hand back', async () => {
+    const { b, panel, last } = setup({ owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    expect(existsSync(hold())).toBe(false)
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    // the marker the supported command path reads is there at once
+    expect(existsSync(hold())).toBe(true)
+    expect(readFileSync(hold(), 'utf8').trim()).toMatch(/^\d+$/)
+    bridge.message(JSON.stringify({ type: 'handback' }))
+    await until(() => last('state')?.driver === 'agent', 'the coordinator to be driving again')
+    expect(existsSync(hold())).toBe(false)
+    await b.close(space)
+  })
+
+  test('a coordinator at work hears of the take-over and of the hand back, in its own space’s name', async () => {
+    const { b, panel, last, toldTo } = setup({ working: true, owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => toldTo.length === 1, 'the coordinator to hear of the take-over')
+    // the notice names the session the space owns: the server routes it to that space's coordinator, never a task's
+    expect(toldTo[0].session).toBe(space)
+    expect(toldTo[0].text).toContain('Elias took over the shared browser')
+    expect(toldTo[0].text).toContain('reading it (snapshot, screenshot, get) is fine')
+    bridge.message(JSON.stringify({ type: 'handback' }))
+    await until(() => toldTo.length === 2, 'the coordinator to hear of the hand back')
+    expect(toldTo[1]).toMatchObject({ session: space })
+    expect(toldTo[1].text).toContain('handed the shared browser back')
+    expect(toldTo[1].text).toContain('snapshot again')
+    await b.close(space)
+  })
+
+  test('an idle coordinator is never woken, and hears after Hand back from its own next command', async () => {
+    const { b, panel, told, last } = setup({ working: false, owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    bridge.message(JSON.stringify({ type: 'handback' }))
+    await until(() => last('state')?.driver === 'agent', 'the coordinator to be driving again')
+    // nothing was sent to it (a chat line would start a turn), and the fresh look it owes waits in the file its next
+    // command meets: the shipped wrapper refuses an action until a snapshot really worked
+    expect(told).toEqual([])
+    expect(existsSync(hold())).toBe(false)
+    expect(existsSync(handbackMark(profile()))).toBe(true)
+    const tmp = mkdtempSync(join(tmpdir(), 'shep-handback-'))
+    mkdirSync(join(tmp, 'bin'))
+    cpSync(join(import.meta.dir, '..', 'helper', 'agent-browser'), join(tmp, 'bin', 'agent-browser'))
+    cpSync(join(import.meta.dir, '..', 'bin', 'browser-hold'), join(tmp, 'bin', 'browser-hold'))
+    writeFileSync(join(tmp, 'bin', 'agent-browser-bin'), '#!/bin/sh\n[ "$1" = snapshot ] && [ -n "$FAIL_SNAPSHOT" ] && exit 3\nexit 0\n', { mode: 0o755 })
+    const run = (args: string[], env: Record<string, string> = {}) =>
+      Bun.spawnSync(['sh', join(tmp, 'bin', 'agent-browser'), ...args], { env: { ...process.env, AGENT_BROWSER_PROFILE: profile(), ...env }, stdout: 'pipe', stderr: 'pipe' })
+    const click = run(['click', 'e1'])
+    expect(click.exitCode).toBe(10)
+    expect(click.stderr.toString()).toContain('snapshot again before you act')
+    expect(existsSync(handbackMark(profile()))).toBe(true)
+    // a snapshot that failed is no fresh look: the note stays, and acting is still refused
+    expect(run(['snapshot'], { FAIL_SNAPSHOT: '1' }).exitCode).toBe(3)
+    expect(existsSync(handbackMark(profile()))).toBe(true)
+    expect(run(['click', 'e1']).exitCode).toBe(10)
+    // a snapshot that worked is: the note goes with it, and acting works again
+    expect(run(['snapshot']).exitCode).toBe(0)
+    expect(existsSync(handbackMark(profile()))).toBe(false)
+    expect(run(['click', 'e1']).exitCode).toBe(0)
+    await b.close(space)
+  })
+
+  test('a hold that cannot be written is said plainly, not claimed', async () => {
+    const { b, panel, last } = setup({ owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    // the marker's path is a folder: the write fails, and the panel must not say the coordinator waits
+    mkdirSync(hold(), { recursive: true })
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    expect(last('state')).toMatchObject({ holdFailed: true })
+    rmdirSync(hold())
+    bridge.message(JSON.stringify({ type: 'handback' }))
+    await until(() => last('state')?.driver === 'agent', 'the coordinator to be driving again')
+    expect(last('state')?.holdFailed).toBeUndefined()
+    await b.close(space)
+  })
+
+  test('a take-over left open across a mode change starts or stops holding with the new driver', async () => {
+    let owner: 'coordinator' | 'none' = 'none'
+    const told: string[] = []
+    const b = new Browsers({
+      bin: FAKE,
+      env: (t) => ({ ...browserEnv(t), ...fake.env }),
+      host: 'vm-test',
+      user: () => 'Elias',
+      working: () => false,
+      owner: (s) => (isSpaceSession(s) ? owner : 'agent'),
+      tell: (_, t) => told.push(t),
+    })
+    const bridge = b.attach(space, { send: () => undefined, close: () => undefined })
+    panels.push(bridge)
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await Bun.sleep(300)
+    // on Autopilot there is nobody to hold: the human drives, nothing is written
+    expect(existsSync(hold())).toBe(false)
+    // back on a regular coordinator while you still drive: its commands are held from then on
+    owner = 'coordinator'
+    b.refresh(space)
+    expect(existsSync(hold())).toBe(true)
+    // and on Autopilot again, the hold goes (nothing is behind it)
+    owner = 'none'
+    b.refresh(space)
+    expect(existsSync(hold())).toBe(false)
+    expect(told).toEqual([])
+    await b.close(space)
+  })
+
+  test('a coordinator that is idle is never woken for it: its next command hears it, once', async () => {
+    const { b, panel, told, toldTo, last } = setup({ working: false, owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    // nothing was sent to it (a notice would start a turn): the marker is what its commands meet meanwhile
+    expect(told).toEqual([])
+    // the panel's own commands are not its commands, and they mark the stream for a moment
+    await wait(350)
+    toPanels({ type: 'command', action: 'snapshot' })
+    await until(() => told.length === 1, 'its next command to hear of the take-over')
+    toPanels({ type: 'command', action: 'screenshot' })
+    await wait(350)
+    expect(toldTo).toHaveLength(1)
+    expect(toldTo[0].session).toBe(space)
+    await b.close(space)
+  })
+
+  test('a space with nobody to hand back to writes no marker and says nothing: manual only, as before', async () => {
+    const { b, panel, told, last } = setup({ working: true, owner: () => 'none' })
+    const bridge = panel(space)
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    expect(existsSync(hold())).toBe(false)
+    await wait(350)
+    toPanels({ type: 'command', action: 'click' })
+    await wait(100)
+    expect(told).toEqual([])
+    await b.close(space)
+  })
+
+  test('a marker a server that went away left behind goes when the panel opens, and taking over writes it again', async () => {
+    mkdirSync(profile(), { recursive: true })
+    writeFileSync(hold(), '')
+    const { b, panel, last } = setup({ owner: (s) => (isSpaceSession(s) ? 'coordinator' : 'agent') })
+    const bridge = panel(space)
+    // the hub is who drives now: nobody here, so the coordinator's commands go through again
+    await until(() => last('state')?.connected === true, 'the space’s browser to answer')
+    expect(existsSync(hold())).toBe(false)
+    bridge.message(JSON.stringify({ type: 'take' }))
+    await until(() => last('state')?.driver === 'you', 'you to be driving')
+    expect(existsSync(hold())).toBe(true)
+    // the browser closing with its space leaves nothing behind that would refuse an agent's command for ever
+    await b.close(space)
+    expect(existsSync(hold())).toBe(false)
   })
 })
 

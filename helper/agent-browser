@@ -1,7 +1,9 @@
 #!/bin/sh
-# agent-browser for the task's shared browser on this machine: the pinned binary next to it (agent-browser-bin), put
-# here by Shepherdr. Each command an agent runs marks when its task's browser was last used, so Shepherdr can close one
-# left idle (browser.ts closeIdle); its own commands don't count.
+# agent-browser for the shared browser on this machine: the pinned binary next to it (agent-browser-bin), put here by
+# Shepherdr. Each command an agent runs marks when its task's browser was last used, so Shepherdr can close one left
+# idle (browser.ts closeIdle); its own commands don't count.
+# the human drives this browser (a space's, taken over in its panel): its coordinator reads the page, not moves it
+"$(dirname "$0")/browser-hold" "$@" || exit $?
 if [ -n "$AGENT_BROWSER_PROFILE" ]; then
   # pages see prefers-reduced-motion: reduce, so they don't animate (Chrome draws them in software); an agent turns it
   # off for its browser with set media no-preference. Asked for here, so every command on a session asks the same
@@ -10,5 +12,12 @@ if [ -n "$AGENT_BROWSER_PROFILE" ]; then
     u="$AGENT_BROWSER_PROFILE.used"
     touch "$u" 2>/dev/null || { mkdir -p "$(dirname "$u")" && touch "$u"; } 2>/dev/null
   fi
+fi
+# the snapshot after a hand back is the fresh look: the note goes once it worked, not before it was tried
+if [ -n "$AGENT_BROWSER_PROFILE" ] && [ -f "$AGENT_BROWSER_PROFILE.handback" ] && [ "$1" = snapshot ]; then
+  "$(dirname "$0")/agent-browser-bin" "$@"
+  rc=$?
+  [ $rc -eq 0 ] && rm -f "$AGENT_BROWSER_PROFILE.handback" 2>/dev/null
+  exit $rc
 fi
 exec "$(dirname "$0")/agent-browser-bin" "$@"

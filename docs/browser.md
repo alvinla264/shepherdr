@@ -5,8 +5,31 @@
   on a phone or tablet. Its session is named for the space (`space_<machine>~<space>`, in the `shepherdr` namespace, with
   a profile in `~/.shepherdr/browser/<session>`), never a task's, and it runs on the machine that runs the space: a space
   on another machine asks that machine over the peer link. It opens the same Servers list, whose ports are that
-  machine's, and it closes on the same idle rule; there is no agent to take it over from or hand it back to, so the bar
-  says Nobody is driving. Two browsers open at once (a task's and a space's) keep separate sessions and profiles.
+  machine's, and it closes on the same idle rule (its tabs and sign-ins kept). Two browsers open at once (a task's and a
+  space's) keep separate sessions and profiles.
+- **A space's coordinator drives it**, when the space has a regular one (repository and home spaces alike, on this machine
+  or another): its terminal has that session in its environment, so `bin/agent-browser` in its chat is the space's
+  browser, started when it first needs it. Ask it in the chat to open or drive something and it does; the panel can be
+  closed all along, and opening it later shows the same live page, never a second session. Where a site needs signing
+  in, it opens the sign-in page and asks you to sign in there: it never types your passwords or codes. It asks before a
+  purchase or anything else beyond what you asked, and it never browses unattended. Opening the panel alone starts no
+  coordinator and makes it do nothing.
+- **You have control**: the bar says who drives it (Coordinator is driving, Agent is driving, or Nobody is driving when
+  the space has no regular coordinator to hand it back to: Autopilot, or the browser plugin off there). Take over and
+  your mouse, keys, touches and the address bar go in at once; the coordinator may still read the page (`snapshot`,
+  `screenshot`, `get`) but not click, type, scroll or navigate until Hand back, because its own commands are refused
+  meanwhile (`bin/browser-hold`, which both agent-browser wrappers run: the supported command path, not a boundary
+  around the machine). It is told you took over when it is at work, and its next command says so when it was idle. After
+  Hand back its next command that would act is refused until it snapshots (`bin/browser-hold` again), so it looks again
+  before acting; reads still work, a coordinator in a turn is also told in its chat, and one that isn't running is never
+  woken for it. Those notices go to that space's own coordinator, never another space's or a task's (a space on another
+  machine has that machine's server making them). If the hold can't be written the bar says the coordinator couldn't be
+  held off (instead of claiming it waits), and if it can't be cleared the bar says its commands are still held; a
+  take-over left open across a mode change starts or stops holding with the new driver. A task's browser is as it was:
+  its agent is told to hold off, and the panel's own input is the only thing that waits.
+- **Autopilot gets no browser of its space's**: its access is what its permission profile says, unchanged. A space on
+  Autopilot, or a machine without the browser plugin, keeps the browser it had: manual only, Nobody is driving. A space
+  whose machine has no agent-browser says why over the panel, with Try again.
 - Files there is read only and rooted at the space's folder (its repo, or the home folder for a home space, walked
   without git: no `.git`, no `node_modules`): the same
   tree and the same rendering as a task's Files (Markdown as prose, HTML sealed in a frame, code as code), no diff, no

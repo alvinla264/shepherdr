@@ -959,6 +959,13 @@ describe("a coordinator's instructions", () => {
       expect(p).toContain('Your authoritative command is SHEPHERDR_CHAT="gtm"')
       expect(p).not.toContain('shepherdr-agent')
       expect(p).toContain(`Autopilot is ${mode === 'autopilot' ? 'on' : 'off'} now.`)
+      // a regular coordinator drives its space's own browser; Autopilot's access is its permission profile, unchanged,
+      // so it is told nothing of one
+      expect(p.includes("Your space's shared browser")).toBe(mode === 'regular')
+      if (mode === 'regular') {
+        expect(p).toContain('runs only by its full path')
+        expect(p).toContain('may read it but not move it until they hand it back')
+      }
     }
     // a home space's also looks after its machine; the main machine's also keeps every machine's overview
     const home = coordinatorPrompt({ role: 'home', name: 'home', path: '/home/x', machine: 'mac' }, 'regular')

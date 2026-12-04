@@ -42,12 +42,21 @@ export interface BrowserNote {
 
 export type Driver = 'agent' | 'you'
 
+/** whose browser a space's panel shows besides the human: a regular coordinator drives its space's browser, a task's
+ *  agent drives the task's, and a space with no regular coordinator driver has nobody */
+export type Who = 'agent' | 'coordinator' | 'none'
+
 /** server → panel; the session's own frames ({type:'frame', data, metadata}) pass through as they are */
 export type BrowserDown =
   | { type: 'frame'; seq?: number; data: string; metadata: FrameMeta }
   | {
       type: 'state'
       driver: Driver
+      /** whose browser this is (a task's agent, a space's coordinator, nobody); the panel's bar says who drives it */
+      who?: Who
+      /** the hold could not be written (you drive) or cleared (the coordinator drives): the bar says so instead of
+       *  claiming a control that isn't there */
+      holdFailed?: boolean
       url: string
       title: string
       /** the browser is up (the session runs and has a page) */

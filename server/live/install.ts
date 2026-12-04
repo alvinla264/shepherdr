@@ -4,6 +4,8 @@
 //   bin/shepherdr        the shepherdr command for agents there: it talks to Shepherdr through an SSH tunnel
 //   bin/agent-browser    the pinned agent-browser for that machine's system (bin/agent-browser-bin), for the task's
 //                        shared browser, marking when an agent last used it (helper/agent-browser)
+//   bin/browser-hold     whether the human is driving a space's browser there, and so whether an agent's command may
+//                        move the page (bin/browser-hold)
 //   hook.pl              records a Claude Code hook event (readers/hooks.ts)
 //   mirror.pl            sends the agents' log files to the main machine as they grow (mirror.ts)
 //   health.pl            how loaded the machine is (health.ts)
@@ -122,6 +124,7 @@ function browserBinary(os: string, arch: string) {
 export function helperFiles(os: string, arch: string): [string, string][] {
   const files: [string, string][] = [
     ['bin/shepherdr', join(ROOT, 'helper', 'shepherdr')],
+    ['bin/browser-hold', join(ROOT, 'bin', 'browser-hold')],
     ['route.pl', join(ROOT, 'helper', 'route.pl')],
     ['hook.pl', join(ROOT, 'helper', 'hook.pl')],
     ['mirror.pl', join(ROOT, 'helper', 'mirror.pl')],

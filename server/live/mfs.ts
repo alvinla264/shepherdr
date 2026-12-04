@@ -40,6 +40,12 @@ export function existsSync(p: string) {
   return local(p) ? fs.existsSync(p) : sh(`test -e ${q(p)}`).code === 0
 }
 
+/** the path is certainly not there: on another machine its own test says so, and one that cannot tell counts as not
+ *  sure (a removal whose failure must not pass for success) */
+export function goneSync(p: string) {
+  return local(p) ? !fs.existsSync(p) : sh(`test ! -e ${q(p)}`).code === 0
+}
+
 export function statSync(p: string): Stat {
   return local(p) ? fs.statSync(p) : remoteStat(p, false)
 }

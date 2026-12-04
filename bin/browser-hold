@@ -1,0 +1,33 @@
+#!/bin/sh
+# Run before an agent's agent-browser command (bin/agent-browser, helper/agent-browser). Two things it holds a space's
+# coordinator to, both written by server/live/browser.ts as files beside the browser's profile:
+#  - <profile>.hold: the human drives the browser now, so the coordinator may read the page but not move it.
+#  - <profile>.handback: the human used the browser and handed it back, so the page may have changed: a fresh snapshot
+#    comes before anything that acts on it.
+# It is the supported command path's check, not a boundary around the machine: an agent running some other
+# agent-browser, or its own browser, is outside it. Shepherdr's own commands (SHEPHERDR_OWN) are the panel's, and go
+# through. Exit 9: the human drives it; exit 10: snapshot first after a hand back.
+[ -n "$SHEPHERDR_OWN" ] && exit 0
+[ -n "$AGENT_BROWSER_PROFILE" ] || exit 0
+# reads: what looks at the page without acting on it
+reads() {
+  case "$1" in
+    snapshot|screenshot|get|skills|--version|--help|-h|-V) return 0 ;;
+    stream|session) [ "$2" = status ] || [ "$2" = list ] && return 0 ;;
+    tab) [ "$2" = list ] && return 0 ;;
+  esac
+  return 1
+}
+# after a hand back: a snapshot is the fresh look, and nothing that acts runs before it. The note itself is dropped by
+# the wrapper once a snapshot really worked (agent-browser's own exit status), never by trying
+if [ -f "$AGENT_BROWSER_PROFILE.handback" ] && [ "$1" != snapshot ]; then
+  reads "$@" || {
+    echo "The human used this browser and handed it back, so the page may have changed: snapshot again before you act on it. This command was not run." >&2
+    exit 10
+  }
+fi
+# while the human drives it: reading the page passes, anything that would move it is refused
+[ -f "$AGENT_BROWSER_PROFILE.hold" ] || exit 0
+reads "$@" && exit 0
+echo "The human is driving this browser (they took it over in its Browser panel): read it, don't move it. Also not this command. Until they hand it back, snapshot, screenshot and get work; clicks, typing, scrolling, navigation and settings do not. If the request needs the page moved, say what you would do and wait, or ask them to hand it back." >&2
+exit 9

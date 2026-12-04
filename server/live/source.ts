@@ -25,7 +25,7 @@ import { askQuestions, HELP, one, parseArgs, summaryOpts, type Parsed } from './
 import { Automations, type Automation, type Template } from './automations.ts'
 import { Heartbeats, heartbeatFile } from './heartbeat.ts'
 import { eventRules, eventsText, eventWords, matches, nextWords, runWords, timeRule, timeWords, triggerWords, type Happened, type TriggerEvent } from './trigger.ts'
-import { Browsers, isSpaceSession, spaceSession, type BrowserBridge, type BrowserClient } from './browser.ts'
+import { Browsers, isSpaceSession, spaceEnv, spaceSession, type BrowserBridge, type BrowserClient } from './browser.ts'
 import { excerpt, line, tag } from './chatlines.ts'
 import { Chats, menuId, menuKeys, rememberReply } from './chats.ts'
 import { age, checkTitle, ended, Engine, fitStatus, type TaskRec } from './engine/engine.ts'
@@ -219,13 +219,30 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   peers: Machines | null = BOX ? null : new Machines(process.env.NODE_ENV === 'test' ? null : undefined)
   /** a worker's copy of its machine's agent logs, as they grow */
   mirror = BOX ? new Mirror(BOX) : null
-  /** each task's shared browser */
+  /** each task's shared browser, and each space's */
   browsers = has('browser')
     ? new Browsers({
         host: NAME,
         user: () => this.user,
-        working: (task) => this.agents.status(`${task}/Agent`) === 'working',
-        tell: (task, text) => void this.agents.send(`${task}/Agent`, hidden(text, 'browser')).catch(() => undefined),
+        // whose browser a session is: a task's agent, or the space's own regular coordinator (Autopilot gets no browser
+        // of its space's, so a space on Autopilot keeps the browser it had: nobody drives it)
+        owner: (session) => {
+          if (!isSpaceSession(session)) return 'agent'
+          const p = this.places.shown().find((x) => spaceSession(x.id) === session)
+          return p && this.places.mode(p.id) !== 'autopilot' ? 'coordinator' : 'none'
+        },
+        working: (session) => {
+          const chat = this.browserChat(session)
+          return !!chat && this.agents.status(chat) === 'working'
+        },
+        tell: (session, text) => {
+          const chat = this.browserChat(session)
+          if (!chat) return
+          // never awakened for it: a space's coordinator that is not running hears it from its own command path when it
+          // next uses the browser (the marker on disk), and its instructions say the rest
+          if (!chat.includes('/') && !this.agents.info(chat)) return
+          void this.agents.send(chat, hidden(text, 'browser')).catch(() => undefined)
+        },
         idleClose: (session) => {
           // a space's browser runs on the machine that runs the space, and idles by that space's setting
           if (isSpaceSession(session)) {
@@ -237,6 +254,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         },
       })
     : null
+
+  /** the chat a browser session answers to: its task's agent, or the space's coordinator while it has a regular one;
+   *  nothing for a space with no regular coordinator driver (a notice never goes to another chat's agent) */
+  browserChat(session: string): string | undefined {
+    if (!isSpaceSession(session)) return `${session}/Agent`
+    const p = this.places.shown().find((x) => spaceSession(x.id) === session)
+    return p && this.places.mode(p.id) !== 'autopilot' ? p.id : undefined
+  }
 
   constructor() {
     super()
@@ -1293,7 +1318,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       was: (c as { was?: string }).was,
       tab: c.tab,
       system: coordinatorPrompt({ role: this.roleOf(id), name: c.label, path: o.path ?? c.path, machine: NAME, chat: id }, this.places.mode(id)) + (pilot && this.places.mode(id) === 'autopilot' ? `\n\nHeartbeat instructions:\n${this.heartbeats.read(id, this.roleOf(id), true)}\n\nRuntime settings:\n${this.pilotWords(pilot)}\n\nSaved progress:\n${readJson<Record<string,string>>('autopilot-progress.json', {})[id] ?? '(none yet)'}` : '') + '\n\n' + privatePrompt(this.settings.instructions('coordinator', this.spaceKey(id))),
-      env: agentEnv(id, ROOT),
+      env: { ...agentEnv(id, ROOT), ...(has('browser') && this.places.mode(id) !== 'autopilot' ? spaceEnv(id) : {}) },
       ...(o.first ? { first: o.first } : {}),
     }
     return o.restart ? this.agents.restart({ ...spec, fresh: o.fresh || this.pilots.busy(id) }, o.restart) : this.agents.ensure({ ...spec, fresh: o.fresh || this.pilots.busy(id) })
@@ -1585,6 +1610,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         const history = recentChat(this.chats.chat(place).messages, 'Coordinator')
         if (old) { await this.stopPilotAgents(old, keepWorkers && mode === 'regular'); old.state = keepWorkers && mode === 'regular' ? 'workers' : 'stopped' }
         this.places.setMode(place, mode)
+        // its browser's panel says who drives it now (and a take-over stops holding commands that have no coordinator)
+        this.browsers?.refresh(spaceSession(place))
         const to = mode === 'autopilot' ? next!.config.harness : this.settings.harness('coordinator', this.spaceKey(place))
         await this.coordinator(place, { as: to, restart: async () => hidden(`Fresh ${mode === 'autopilot' ? 'Autopilot' : 'regular'} coordinator. Same chat and saved progress.\n\nRecent chat:\n${history}\n\n${mode === 'autopilot' ? 'Read Heartbeat, inspect Shepherdr using its tools, act within the permission profile, and save progress/next step with shepherdr progress.' : `Autopilot is off. Do only what the human asks; do not act on Heartbeat or earlier wakes. Saved progress: ${readJson<Record<string,string>>('autopilot-progress.json', {})[place] ?? '(none)'}. Nothing needs a reply: respond only <no-reply>regular coordinator ready</no-reply>.`}`, 'mode') })
         if (next) { next.state = 'on'; this.heartbeats.switched(place, true) }
@@ -1593,6 +1620,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         this.chats.post(place, { id, card: modeCard(id, mode) })
       } catch (e) {
         if (next) { this.places.setMode(place, 'autopilot'); next.state = 'failed'; next.error = `Autopilot did not start: ${(e as Error).message}` }
+        this.browsers?.refresh(spaceSession(place))
         if (old) old.state = 'failed'
         this.pilots.save()
         if (next) await this.stopPilotAgents(next, false)

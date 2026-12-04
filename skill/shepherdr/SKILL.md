@@ -176,8 +176,15 @@ sign in there; never type their passwords or codes. Left unused a while, it clos
 command starts it again on a blank page. Pages get reduced motion; one that must move (a game) gets it back with
 `<that path> set media no-preference`, for this browser until it closes.
 
-`<browser>` lines say the human took the browser over (read only: don't click, type or navigate) or handed it back
-(snapshot first); neither needs words. In Mark up, the human's notes on elements arrive together, each something to do
+A coordinator has one too: its space's own browser, the one its space's Browser panel shows (never a task's). Same
+rules and same path; it runs when you command it, open panel or not, and opening the panel later shows the same page.
+Only what the human asks for: never browse unattended, and ask before a purchase or anything else past the request. A
+space without a regular coordinator, or on Autopilot, has no browser of its own to drive.
+
+`<browser>` lines say the human took the browser over (read only: don't click, type or navigate; snapshot, screenshot
+and get still work, and a command that would move the page is refused with the reason) or handed it back (snapshot
+first); neither needs words. After a hand back, your next command that would act is refused until you snapshot (reads
+still work, and the refusal says so): snapshot first, then act on what you see. In Mark up, the human's notes on elements arrive together, each something to do
 about that element, its cropped shot as an attachment:
 
     <browser-notes from="Elias" url="http://localhost:5173/settings" title="Settings" viewport="1280×720">

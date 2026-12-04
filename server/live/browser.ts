@@ -11,13 +11,19 @@
 // (bin/agent-browser, helper/agent-browser). Pages are told the reader prefers reduced motion, so they don't animate:
 // Chrome draws them in software, with no GPU. The same wrappers ask Chrome for that, so the agent's commands and
 // Shepherdr's (and an agent's started before this) ask for the same browser: two asking differently restart it.
+//
+// A space's browser is its own session too, and the machine that runs the space owns it: a regular coordinator of that
+// space drives it from its own terminal (spaceEnv below), with the panel open or closed. While you drive it, the
+// coordinator may read the page but not move it, and that holds on its command path, not only in its instructions:
+// taking over writes holdMark, which bin/browser-hold (run by both agent-browser wrappers) reads. A space with no
+// regular coordinator to drive it (Autopilot, or the browser plugin off) keeps what it had: nobody drives it.
 import { dirname, join } from 'node:path'
-import { toUrl, type BrowserDown, type BrowserPick, type BrowserUp, type Driver, type FrameMeta } from '../../shared/browser.ts'
+import { toUrl, type BrowserDown, type BrowserPick, type BrowserUp, type Driver, type FrameMeta, type Who } from '../../shared/browser.ts'
 import { ROOT } from '../root.ts'
 import { randomBytes } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { BOX, forward, helperDir, run as onBox, script, sshArgs } from './box.ts'
-import { boxDir, rmSync } from './mfs.ts'
+import { boxDir, existsSync, goneSync, mkdirSync, rmSync, writeFileSync } from './mfs.ts'
 import { boxOf, describe } from './pick.ts'
 
 /** agent-browser keeps Shepherdr's sessions apart from any of your own */
@@ -66,6 +72,16 @@ export function browserEnv(task: string): Record<string, string> {
 /** the file each agent command touches (bin/agent-browser): when it last used its browser */
 export const usedMark = (profile: string) => `${profile}.used`
 
+/** while you drive a space's browser, this file says so: the coordinator's agent-browser commands may read the page
+ *  (`snapshot`, `screenshot`, `get`) but not move it (bin/browser-hold, run by both wrappers). Written on take-over,
+ *  gone on Hand back and when the panel closes */
+export const holdMark = (profile: string) => `${profile}.hold`
+
+/** after you hand a space's browser back, this file holds its coordinator to a fresh look: the next command that would
+ *  act on the page is refused until it snapshots (bin/browser-hold), and a command that is only a read says nothing. On
+ *  disk, so a coordinator that was idle or not running is held to it at its next request without being woken for it */
+export const handbackMark = (profile: string) => `${profile}.handback`
+
 export interface BrowserClient {
   send(s: string): void
   close(): void
@@ -82,7 +98,9 @@ export interface BrowsersOpts {
   bin?: string
   /** the session's environment (the demo keeps its own namespace and profiles) */
   env?: (task: string) => Record<string, string>
-  /** a quiet line to the task's agent (it took over / handed back) */
+  /** whose browser a session is (a task's agent, a space's regular coordinator, or nobody); a task's agent by default */
+  owner?(session: string): Who
+  /** a quiet line to the session's owner (it took over / handed back) */
   tell(task: string, text: string): void
   /** the task's agent is in a turn */
   working(task: string): boolean
@@ -111,6 +129,8 @@ interface Hub {
   driver: Driver
   /** the agent was told you took over (so it hears when you hand back) */
   told: boolean
+  /** the hold could not be written or cleared as it should be: the panel says so instead of claiming it */
+  holdFailed?: boolean
   url: string
   title: string
   target: string
@@ -224,6 +244,9 @@ export class Browsers {
     let h = this.hubs.get(task)
     if (!h) {
       h = { task, clients: new Set(), driver: 'agent', told: false, url: '', title: '', target: '', connected: false, viewport: { w: 1280, h: 720 }, agentAt: 0, own: 0, ownUntil: 0, hovering: false, direct: new Set(), seenAt: 0 }
+      // a hold marker a server that went away left behind: this hub is who drives now (a hand-back note waits for its next
+      // command, so it means nothing here)
+      this.stale(task)
       this.hubs.set(task, h)
     }
     return h
@@ -336,8 +359,9 @@ export class Browsers {
         case 'command':
           if (h.own || Date.now() < h.ownUntil) return
           h.agentAt = Date.now()
-          // you drive, and the agent did something in the browser: it is told once to hold off
-          if (h.driver === 'you' && !h.told) this.tellTake(h)
+          // you drive, and the agent did something in the browser: it is told once to hold off (a space with nobody to
+          // drive it has no one to tell)
+          if (h.driver === 'you' && !h.told && this.ownerOf(h.task) !== 'none') this.tellTake(h)
           return this.stateSoon(h)
       }
     }
@@ -416,8 +440,84 @@ export class Browsers {
     h.fwd = h.cdpFwd = undefined
   }
 
+  /** whose browser this is: the panel says who drives it, honestly, and a space with nobody driving it says so */
+  private ownerOf(session: string): Who {
+    return this.o.owner?.(session) ?? (isSpaceSession(session) ? 'none' : 'agent')
+  }
+
+  /** you drive a space's browser (or stop), and its command path is told so before anything else of its lands: only a
+   *  space's is ever held, and a task's browser is left exactly as it was. Says whether the marker is there afterwards,
+   *  so the panel never claims a hold that could not be written */
+  private held(session: string, on: boolean): boolean {
+    if (!isSpaceSession(session)) return true
+    if (on && this.ownerOf(session) !== 'coordinator') return true
+    const profile = this.env(session).AGENT_BROWSER_PROFILE
+    try {
+      if (on) {
+        mkdirSync(dirname(holdMark(profile)), { recursive: true })
+        writeFileSync(holdMark(profile), `${Date.now()}\n`)
+        return existsSync(holdMark(profile))
+      }
+      // removal is asked, not assumed: on another machine a removal that failed must not pass for one that worked. The
+      // hand-back note is not this one's: it stays until a snapshot (bin/browser-hold), and goes with close()
+      return this.drop(holdMark(profile))
+    } catch (e) {
+      console.error(`shepherdr: could not ${on ? 'hold' : 'clear'} the browser for ${session}: ${(e as Error).message}`)
+      return false
+    }
+  }
+
+  /** a marker removed, and said to be gone (a force removal that failed is not a removal) */
+  private drop(p: string): boolean {
+    try {
+      rmSync(p, { force: true })
+    } catch (e) {
+      console.error(`shepherdr: could not remove ${p}: ${(e as Error).message}`)
+      return false
+    }
+    return goneSync(p)
+  }
+
+  /** drops a hold marker left by a server that went away; a hand-back note is left for the next command. Says whether
+   *  the marker is certainly gone */
+  private stale(session: string): boolean {
+    if (!isSpaceSession(session)) return true
+    return this.drop(holdMark(this.env(session).AGENT_BROWSER_PROFILE))
+  }
+
+  /** both markers go: the browser closed with its space, and there is no page left to look at again */
+  private clear(session: string) {
+    this.stale(session)
+    if (isSpaceSession(session)) this.drop(handbackMark(this.env(session).AGENT_BROWSER_PROFILE))
+  }
+
+  /** after Hand back, a space's coordinator that was not told of the take-over gets the advice at its next command */
+  private note(h: Hub) {
+    if (this.ownerOf(h.task) !== 'coordinator') return
+    try {
+      writeFileSync(handbackMark(this.env(h.task).AGENT_BROWSER_PROFILE), `${Date.now()}\n`)
+    } catch (e) {
+      console.error(`shepherdr: could not leave the hand-back note for ${h.task}: ${(e as Error).message}`)
+    }
+  }
+
+  /** a space's mode changed (regular ↔ Autopilot): a panel on its browser says who drives it now, and a take-over you
+   *  left open holds the coordinator that just became its driver (or stops holding one that no longer is) */
+  refresh(session: string) {
+    const h = this.hubs.get(session)
+    if (!h) return
+    if (h.driver === 'you' && this.ownerOf(session) === 'coordinator') h.holdFailed = !this.held(session, true)
+    else {
+      // only a hold goes with the old driver: a hand-back note still waits for its next command
+      h.holdFailed = !this.stale(session)
+    }
+    this.broadcast(h, this.state(h))
+  }
+
   private state(h: Hub): BrowserDown {
-    return { type: 'state', driver: h.driver, url: h.url, title: h.title, connected: h.connected && !!h.up, viewport: h.viewport, agentAgo: h.agentAt ? Date.now() - h.agentAt : undefined, direct: h.share?.url }
+    // the hold could not be recorded as it should be (written for a take-over, or cleared for a hand back): the panel
+    // says so rather than claim a control that isn't there
+    return { type: 'state', who: this.ownerOf(h.task), driver: h.driver, ...(h.holdFailed ? { holdFailed: true } : {}), url: h.url, title: h.title, connected: h.connected && !!h.up, viewport: h.viewport, agentAgo: h.agentAt ? Date.now() - h.agentAt : undefined, direct: h.share?.url }
   }
 
   private stateSoon(h: Hub) {
@@ -444,7 +544,9 @@ export class Browsers {
       case 'take':
         if (h.driver === 'you') return
         h.driver = 'you'
-        if (this.o.working(h.task)) this.tellTake(h)
+        // the coordinator's own commands stop moving the page now, not when it next reads its instructions
+        h.holdFailed = !this.held(h.task, true)
+        if (this.ownerOf(h.task) !== 'none' && this.o.working(h.task)) this.tellTake(h)
         return this.broadcast(h, this.state(h))
       case 'handback':
         clearTimeout(h.leave)
@@ -519,7 +621,19 @@ export class Browsers {
   private handBack(h: Hub) {
     if (h.driver === 'agent') return
     h.driver = 'agent'
-    if (h.told) this.o.tell(h.task, `${this.o.user()} handed the shared browser back; the page may have changed, so snapshot again before you act. Nothing else to say: reply with only <no-reply>browser handed back</no-reply>.`)
+    // a coordinator's next command that would act is refused until it snapshots (bin/browser-hold reads the note), and
+    // one in a turn right now also hears it in its chat; nothing is woken or started for it. A task's agent only hears it
+    // when it was told of the take-over, as before. The note is written before the hold goes, so no command of its can
+    // land in between with neither: the hold or the note is there
+    const line = `${this.o.user()} handed the shared browser back; the page may have changed, so snapshot again before you act. Nothing else to say: reply with only <no-reply>browser handed back</no-reply>.`
+    if (this.ownerOf(h.task) === 'coordinator') {
+      this.note(h)
+      h.holdFailed = !this.held(h.task, false)
+      if (h.told && this.o.working(h.task)) this.o.tell(h.task, line)
+    } else {
+      h.holdFailed = !this.held(h.task, false)
+      if (h.told) this.o.tell(h.task, line)
+    }
     h.told = false
     this.broadcast(h, this.state(h))
   }
@@ -621,6 +735,7 @@ export class Browsers {
     if (h) {
       this.hubs.delete(task)
       h.gone = true
+      this.clear(task)
       const s = JSON.stringify({ type: 'error', message: 'The browser closed with the task.', gone: true } satisfies BrowserDown)
       for (const c of h.clients) {
         c.send(s)
