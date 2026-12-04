@@ -370,6 +370,38 @@ export class Engine extends Emitter<Events> {
   peerTask?: PeerTask
   /** its agent's turn the provider cut off (retry.ts): waited out, or given up */
   retry?: (key: string) => Retry | undefined
+  /** Wired to Sleep by LiveSource; Places supplies the reboot-safe gate before any microtask can start. */
+  mayStartTask = (t: TaskRec) => !this.places.asleep(t.project) && !this.places.sleepingTasks(t.project).length
+  mayLaunchTask = (t: TaskRec) => this.mayStartTask(t)
+  taskSleeping = (t: TaskRec) => this.places.sleepingTasks(t.project).includes(this.key(t))
+
+  /** Group sleep checks transitions even when a task has no live pane yet. */
+  sleepBusy(project: string): string | undefined {
+    const t = this.tasks.find((t) => t.project === project &&
+      (this.starting.has(t.id) || this.briefing.has(t.id) || this.handing.has(t.id) || this.landings.has(t.id) || t.landing))
+    return t ? `${t.id} is starting, merging or changing: try again when it is idle.` : undefined
+  }
+
+  /** Running task agents only; this never includes another space's tasks or reviewers. */
+  sleepCandidates(project: string) {
+    return this.tasks.filter(t => t.project === project && !!this.agents.info(this.key(t))).map(t => this.key(t))
+  }
+
+  /** A sleep resumes only its own sessions, and never clears task policy to do so. */
+  async resumeSleeping(key: string) {
+    const t = this.task(key.split('/')[0])
+    if (!t || key !== this.key(t) || ended(t) || t.archived || t.stopped || t.paused || t.todo || t.held || this.queued(t)) return
+    if (!t.worktree) throw new Error('Its existing worktree is missing from the task record.')
+    if (!this.agents.info(key)) {
+      const room = this.room()
+      if (room.why) throw new Error(room.why === 'slots' ? 'Waiting for a free slot' : 'Waiting for the machine')
+    }
+    // Reserve capacity synchronously before launch crosses awaits (other spaces may wake concurrently).
+    this.starting.add(t.id)
+    try { await this.launch(t) }
+    finally { this.starting.delete(t.id) }
+  }
+
   /** its backup agent is taking over */
   private handing = new Set<string>()
   /** a CLI is installed here (a test says) */
@@ -487,6 +519,7 @@ export class Engine extends Emitter<Events> {
   statusOf(t: TaskRec): TaskStatus {
     if (ended(t)) return 'done'
     if (t.trouble) return 'need'
+    if (!t.worktree && !this.mayStartTask(t)) return 'queued'
     const key = this.key(t)
     const st = this.agents.status(key)
     if (st === 'blocked' || this.asks(key)) return 'need'
@@ -518,7 +551,7 @@ export class Engine extends Emitter<Events> {
    *  finished since */
   mayRetry(key: string) {
     const t = this.task(key.split('/')[0])
-    return !!t && key === this.key(t) && !t.stopped && !t.todo && !t.archived && !ended(t)
+    return !!t && key === this.key(t) && this.mayStartTask(t) && !t.stopped && !t.todo && !t.archived && !ended(t)
   }
 
   /** it asks you something: a choice card or the CLI's own question still open (facts, never a guess from its words) */
@@ -532,6 +565,8 @@ export class Engine extends Emitter<Events> {
    */
   subOf(t: TaskRec, status = this.statusOf(t)): string {
     const key = this.key(t)
+    if (this.taskSleeping(t)) return 'Sleeping with its space'
+    if (!t.worktree && !this.mayStartTask(t)) return 'Waiting for its space to wake'
     const s = (() => {
       // a few words, never the summary: that is in its chat's card
       if (status === 'done') return t.closed ? 'Nothing to merge' : 'Merged'
@@ -676,7 +711,7 @@ export class Engine extends Emitter<Events> {
       desc: t.desc || 'No brief yet.',
       said: t.said,
       facts: t.facts,
-      state: t.archived ? `Archived · ${ago(t.archived)}` : status === 'todo' ? `To do · added ${ago(t.created)}` : t.closed ? `Done · nothing to merge · ${ago(doneAt ?? t.updated)}` : status === 'done' ? `Done · merged ${ago(doneAt ?? t.updated)}` : `${STATE[status]} · ${ago(doneAt ?? t.updated)}`,
+      state: this.taskSleeping(t) ? 'Sleeping with its space' : t.archived ? `Archived · ${ago(t.archived)}` : status === 'todo' ? `To do · added ${ago(t.created)}` : t.closed ? `Done · nothing to merge · ${ago(doneAt ?? t.updated)}` : status === 'done' ? `Done · merged ${ago(doneAt ?? t.updated)}` : `${STATE[status]} · ${ago(doneAt ?? t.updated)}`,
       on: cli,
       created: `${clock(t.created)} by ${t.by}`,
       after: this.queued(t) ? this.open(t) : undefined,
@@ -684,7 +719,7 @@ export class Engine extends Emitter<Events> {
       archived: t.archived,
       pinned: t.pinned,
       // waiting out the provider, or a backup taking over: that line shows, not what its agent last reported
-      report: this.retrying(t) || this.handing.has(t.id) ? undefined : reportOf(t.report, status),
+      report: this.taskSleeping(t) || this.retrying(t) || this.handing.has(t.id) ? undefined : reportOf(t.report, status),
     }
   }
 
@@ -803,6 +838,7 @@ export class Engine extends Emitter<Events> {
     this.checking = true
     try {
       for (const t of this.tasks.filter((t) => this.queued(t))) {
+        if (!this.mayStartTask(t)) continue
         if (!this.open(t).length) this.goWhenRoom(t, goLine(t.after!, this.notes(t.after!)), `${t.after!.join(', ')} ${t.after!.length === 1 ? 'is' : 'are'} done`)
         else if (this.statusOf(t) !== t.told) this.settleOne(t)
       }
@@ -815,7 +851,13 @@ export class Engine extends Emitter<Events> {
    * After a start: a go that never reached its agent (a restart cut it off) is sent again; then the queue is checked.
    */
   resumeQueue() {
-    for (const t of this.tasks.filter((t) => t.going && !ended(t) && !t.stopped && this.agents.status(this.key(t)) !== 'working'))
+    // Tasks added while asleep have no worktree yet. Re-evaluate normal capacity and policy after Wake/reboot.
+    for (const t of this.tasks.filter(t => !t.worktree && !ended(t) && !t.stopped && !t.archived && !t.trouble && !t.held && !this.starting.has(t.id) && this.mayStartTask(t))) {
+      const room = this.queued(t) || t.todo ? {} : this.room()
+      if (room.why) this.hold(t, room.why)
+      else this.startTask(t).catch(e => this.troubled(t, e))
+    }
+    for (const t of this.tasks.filter((t) => this.mayStartTask(t) && t.going && !ended(t) && !t.stopped && this.agents.status(this.key(t)) !== 'working'))
       this.agents.send(this.key(t), hidden(t.going!, 'go'), { ensure: () => this.launch(t) }).catch(() => undefined)
     this.recheck()
   }
@@ -832,6 +874,7 @@ export class Engine extends Emitter<Events> {
 
   /** the go: its agent hears it (hidden from the chat, where a small card says why it started) and starts on the work */
   private go(t: TaskRec, text: string, why: string, plain = false) {
+    if (!this.mayStartTask(t)) return
     // archived while it waited: it starts work, so it shows again
     if (t.archived) this.unarchive(t.id)
     t.after = undefined
@@ -973,6 +1016,7 @@ export class Engine extends Emitter<Events> {
 
   /** the go, now if this machine has room, else once it has */
   private goWhenRoom(t: TaskRec, text: string, why: string, plain = false) {
+    if (!this.mayStartTask(t)) return
     const r = this.room()
     if (r.why) return this.hold(t, r.why, { text, why, plain })
     this.go(t, text, why, plain)
@@ -989,6 +1033,7 @@ export class Engine extends Emitter<Events> {
     try {
       const byLoad = this.settings.machine().startLoad !== null
       for (const t of this.heldTasks()) {
+        if (!this.mayStartTask(t)) continue
         const r = this.room()
         if (r.why) {
           // each one waits for the same reason: its line says the one that holds them now
@@ -1099,6 +1144,7 @@ export class Engine extends Emitter<Events> {
   }
 
   private async startTask(t: TaskRec) {
+    if (!this.mayStartTask(t)) return
     this.pilotGate?.(t)
     this.starting.add(t.id)
     t.trouble = undefined
@@ -1140,6 +1186,7 @@ export class Engine extends Emitter<Events> {
    * the same folder, so its agent's session (kept by folder) is found again; never a finished task's.
    */
   private async launch(t: TaskRec, first?: string, made?: Made, as?: Harness, restart?: () => Promise<string | void>) {
+    if (!this.mayLaunchTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     const key = this.key(t)
     const rec = this.agents.record(key)
     const p = this.proj(t)
@@ -1170,6 +1217,7 @@ export class Engine extends Emitter<Events> {
       first,
       pane: () => this.wt.agentPane({ home, wt: t.worktree!, label: labelOf(t), tab: 'Agent', env, made }),
     }
+    if (!this.mayLaunchTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     return restart ? this.agents.restart(spec, restart) : this.agents.ensure(spec)
   }
 
@@ -1177,6 +1225,7 @@ export class Engine extends Emitter<Events> {
   resume(id: string) {
     const t = this.task(id)
     if (!t?.worktree) return Promise.resolve(null)
+    if (!this.mayStartTask(t)) return Promise.reject(new Error(`${t.id}'s space is asleep: choose Wake first.`))
     return this.launch(t)
   }
 
@@ -1188,6 +1237,7 @@ export class Engine extends Emitter<Events> {
    */
   async restart(id: string, to: Harness) {
     const t = this.req(id)
+    if (!this.mayStartTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     if (ended(t)) throw new Error(`${t.id} is Done already (${t.closed ? 'nothing to merge' : 'merged'}): it has no agent to restart.`)
     if (!t.worktree) throw new Error(`${t.id} hasn't started yet: it starts on what its brief says.`)
     if (this.handing.has(t.id)) throw new Error(`${t.id}'s agent is starting again already.`)
@@ -2104,6 +2154,7 @@ export class Engine extends Emitter<Events> {
    */
   async tell(id: string, text: string, { gate = false } = {}): Promise<{ held?: 'slots' | 'machine' }> {
     const t = this.req(id)
+    if (!this.mayStartTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     const waits = this.statusOf(t) === 'todo' || this.holding(t)
     const r = gate && waits && !ended(t) ? this.room() : {}
     if (r.why) {

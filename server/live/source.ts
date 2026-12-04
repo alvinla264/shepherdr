@@ -101,6 +101,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   )
   /** turns the model's provider cut off: waited out and tried again, then a task's backup agent or the human (retry.ts) */
   retries = new Retries({
+    mayNudge: (key) => {
+      const t = key.endsWith('/Agent') ? this.engine.task(key.split('/')[0]) : undefined
+      return !t || this.sleep.mayStartTask(t.project, key)
+    },
     nudge: (key, text) => {
       // a task stopped, paused or finished meanwhile is left as it is
       if (key.includes('/') && !this.engine.mayRetry(key)) return this.retries.clear(key)
@@ -162,16 +166,34 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     ready: () => this.agents.reachable && Date.now() - this.agents.lastReach < 10_000,
     refused: (id) => this.sleepRefusal(id),
     busy: (id) => this.sleepBusy(id),
+    recheck: () => this.agents.refresh(),
+    tasks: {
+      candidates: (id) => this.engine.sleepCandidates(id),
+      owned: (id) => this.places.sleepingTasks(id),
+      save: (id, keys) => this.places.setSleepingTasks(id, keys),
+      running: (key) => !!this.agents.info(key),
+      stop: (key) => this.agents.sleepStop(key, () => this.sleepBusy(this.engine.task(key.split('/')[0])!.project, key)),
+      resume: (key) => this.engine.resumeSleeping(key),
+    },
     // a space's own timeout, and never for a home space or one on Autopilot: Autopilot keeps its own heartbeat and
     // revival, as it always did
     timeout: (id) => (this.places.space(id) && this.places.mode(id) !== 'autopilot' ? this.settings.sleepAfter(this.levelOf(id)) : null),
     asleep: (id) => this.places.asleep(id),
     setAsleep: (id, on) => this.places.setAsleep(id, on),
     running: (id) => !!this.agents.info(id),
-    stop: (id) => this.agents.sleepStop(id),
+    stop: (id) => this.agents.sleepStop(id, () => this.sleepBusy(id, id)),
     start: (id) => this.coordinator(id, { wake: true }).then(() => undefined),
     post: (id, text) => this.sleepSaid(id, text),
     changed: (id) => {
+      if (!this.sleep.isAsleep(id)) {
+        this.engine.resumeQueue()
+        this.engine.release()
+        for (const t of this.engine.tasks.filter(t => t.project === id)) {
+          const key = `${t.id}/Agent`, retry = this.retries.get(key)
+          if (retry?.over) this.cannotGoOn(key, retry)
+          else this.retries.recheck(key)
+        }
+      }
       this.emit('snapshot')
       this.emit('chat', id)
     },
@@ -470,7 +492,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       status: space ? status([id], [id]) : status(this.places.spaces.map((p) => placeId.space(p.name)), [id]),
       mode: this.places.mode(id),
       // its coordinator sleeps: stopped, its chat and history kept, until you write to it or choose Wake
-      ...(this.places.asleep(id) ? { asleep: true } : {}),
+      ...(this.sleep.isAsleep(id) ? { asleep: true } : {}),
       chat: id,
       ...(space ? { githubRemote: !!space.github } : {}),
       // herdr gone: this machine's chats say so plainly
@@ -1294,8 +1316,26 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   /** why it can't sleep right now, or nothing: no turn, no prompt in its terminal, nothing it started still running, no
    *  message waiting to go in, and no start, stop, switch or handover under way */
-  private sleepBusy(id: string): string | undefined {
-    if (this.moving.has(id) || this.handingOver.has(id) || this.pilots.busy(id) || this.reseating.has(id) || this.reviving.has(id) || this.agents.busy(id))
+  private sleepBusy(id: string, stopping?: string): string | undefined {
+    const coordinator = this.sleepAgentBusy(id, stopping)
+    if (coordinator) return coordinator
+    const transition = this.engine.sleepBusy(id)
+    if (transition) return transition
+    for (const key of this.engine.sleepCandidates(id)) {
+      const why = this.sleepAgentBusy(key, stopping)
+      if (why) return `${key.split('/')[0]}: ${why}`
+    }
+    // A task without a pane may still have input or a revival on its way.
+    for (const t of this.engine.tasks.filter(t => t.project === id)) {
+      const key = `${t.id}/Agent`
+      if (this.arriving.has(key) || this.reviving.has(key) || (key !== stopping && this.agents.busy(key)) || this.agents.waiting(key).length || Date.now() - (this.arrived.get(key) ?? 0) < this.answerGrace)
+        return `${t.id}: A message or agent transition is still on its way.`
+    }
+    return undefined
+  }
+
+  private sleepAgentBusy(id: string, stopping?: string): string | undefined {
+    if (this.moving.has(id) || this.handingOver.has(id) || this.pilots.busy(id) || this.reseating.has(id) || this.reviving.has(id) || (id !== stopping && this.agents.busy(id)))
       return 'Its coordinator is changing: try again in a moment.'
     // a human's words are on their way to it: they go in first
     if (this.arriving.has(id)) return 'A message of yours is still going in: it goes in first, then it can sleep.'
@@ -1307,7 +1347,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (this.agents.waiting(id).length) return 'A message is still waiting to go in: it goes in first, then it can sleep.'
     // not running at all: nothing is at work, and putting it to sleep keeps it from starting by itself
     if (!this.agents.info(id)) return undefined
+    if (this.agents.menuUp?.(id) || this.chats.menu(id) || this.menuAnswers.has(id)) return 'It is waiting for an answer in its terminal: answer it, then sleep it.'
     const st = this.agents.status(id)
+    const terminal = this.agents.info(id)?.agent_status
+    if (terminal === 'working' || terminal === 'blocked' || terminal === 'unknown') return 'Its terminal is busy or waiting for an answer: try again when it is idle.'
     if (st === 'working') return 'It is working: wait for its turn to end, then sleep it.'
     if (st === 'blocked') return 'It is waiting for an answer in its terminal: answer it, then sleep it.'
     if (st === 'unknown') return 'Its terminal is doing something Shepherdr can’t read: try again in a moment.'
@@ -1375,7 +1418,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       this.pilots.check(r, this.activePilotTasks(r, t.id))
       this.pilots.claim(r, t.id)
     }
+    this.engine.mayStartTask = (t) => this.sleep.mayStartTask(t.project, `${t.id}/Agent`)
+    this.engine.mayLaunchTask = (t) => this.sleep.mayResumeTask(t.project, `${t.id}/Agent`)
+    this.engine.taskSleeping = (t) => this.sleep.taskAsleep(t.project, `${t.id}/Agent`)
     this.agents.launchAllowed = (spec) => {
+      const task = spec.key.endsWith('/Agent') ? this.engine.task(spec.key.split('/')[0]) : undefined
+      if (task && !this.engine.mayLaunchTask(task)) throw new Error(`${task.id}'s space is asleep: choose Wake first.`)
       const r = this.pilotOf(spec.key)
       if (r && spec.key.includes('/')) this.pilots.check(r, this.activePilotTasks(r, spec.key.split('/')[0]))
       if (r && !['starting', 'on', 'workers'].includes(r.state)) throw new Error(r.error || 'This Autopilot run has stopped.')
@@ -1780,6 +1828,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   }
 
   private async relaunch(key: string, why: Wrong) {
+    // wrong() crossed awaits: sleep may have acquired this space meanwhile.
+    if (!this.keepsRunning(key)) return
     this.reviving.add(key)
     // read before it starts: its status once started says it is idle
     const working = this.agents.wasWorking(key) || this.revivals.wasWorking(key)
@@ -2551,11 +2601,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   }
 
   /**
-   * A human's line for a coordinator is on its way, until the returned function is called: Sleep never closes its pane
-   * meanwhile, and waits a moment after it for the answer it starts. A task's agent is nobody's to sleep.
+   * A human's line is on its way until the returned function is called. Group Sleep never closes an affected pane
+   * meanwhile, and waits a moment after delivery for the answer it starts.
    */
   private humanTo(key: string): (in_?: boolean) => void {
-    if (key.includes('/')) return () => undefined
     this.arriving.set(key, (this.arriving.get(key) ?? 0) + 1)
     let done = false
     // it went in (or is queued for it): its answer gets the grace, and its idle count starts again. One that never went
@@ -2568,7 +2617,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       else this.arriving.delete(key)
       if (!went) return
       this.arrived.set(key, Date.now())
-      this.sleep.reset(key)
+      this.sleep.reset(key.includes('/') ? this.engine.task(key.split('/')[0])?.project : key)
     }
   }
 
@@ -2634,6 +2683,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const done = this.humanTo(key)
     let went = false
     try {
+      await this.wakeForSend(key)
       // a task held before it ever started has no agent: what you write starts it now, on its brief and your words
       if (key.includes('/') && this.engine.unstarted(key.split('/')[0])) {
         await this.engine.tell(key.split('/')[0], full)
@@ -2666,6 +2716,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const done = this.humanTo(key)
     let went = false
     try {
+      await this.wakeForSend(key)
       const ensure = key.includes('/') ? () => this.resumeTaskAgent(key) : () => this.startCoordinator(key)
       if (!key.includes('/') && this.sleep.isAsleep(key)) await this.startCoordinator(key)
       else if (!key.includes('/') && this.agents.status(key) === 'gone') await this.coordinator(key).catch(() => undefined)
@@ -2690,6 +2741,16 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     const l = art ? line.replyArtifact(this.user, line.artifact(art.title, art.id, m.artifact!.v), text) : line.reply(this.user, quoted!, text)
     rememberReply(l, reply)
     return l
+  }
+
+  /** Only a direct human Send wakes a task's space; automatic input never crosses this seam. */
+  private async wakeForSend(key: string) {
+    if (!key.includes('/')) {
+      if (this.sleep.isAsleep(key)) await this.sleep.wake(key, { quiet: true })
+      return
+    }
+    const t = this.engine.task(key.split('/')[0])
+    if (t && this.sleep.taskAsleep(t.project, key)) await this.sleep.wake(t.project, { quiet: true })
   }
 
   private resumeTaskAgent(key: string) {

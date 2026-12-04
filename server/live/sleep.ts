@@ -1,21 +1,34 @@
-// A space's coordinator can sleep: stopped with its session, chat and history kept, so it costs nothing while you are
-// not using that space. Only a repository space's regular coordinator sleeps: by hand from its space menu, or after the
+// A space's coordinator and its running task agents sleep together, with sessions, chats and work kept. Only a repository space's regular coordinator sleeps: by hand from its space menu, or after the
 // space's own idle timeout (Settings → Coordinators → Sleep when idle, off by default). Only you start it again, by
 // writing in its chat or choosing Wake; Shepherdr never starts a sleeping coordinator by itself, and once a space has a
 // timeout Shepherdr starts its coordinator only for you (a reboot does not bring it back).
 //
 // It sleeps only when it is safely idle: no turn, no prompt waiting in its terminal, nothing it started still running in
 // the background, nothing waiting to go in, and no start, stop, switch or handover under way. Auto-sleep simply waits for
-// its next look; a manual Sleep says why it can't stop yet. The stop closes its own pane alone (agents.ts sleepStop), and
-// a failed close or start leaves it exactly as it was, saying so in its chat so it can be tried again.
+// its next look; a manual Sleep names the task that blocks it. Each stop closes only that agent's pane (sleepStop).
+// A partial close rolls back only this sleep's agents; a failed resume retains only outstanding ownership for retry.
 //
 // Everything it touches outside this file is the host's (source.ts wires it): who may sleep, why it can't right now, the
-// space's timeout, its state kept across a restart, stopping and starting it, and a line in its chat.
+// space's timeout, its state and exact task ownership kept across a restart, safe stops, resumes, and its chat.
+
+/** Only resume ownership is persisted; task policy and records never change for sleep. */
+export interface SleepTasks {
+  candidates(id: string): string[]
+  owned(id: string): string[]
+  save(id: string, keys: string[]): void
+  running(key: string): boolean
+  stop(key: string): Promise<void>
+  /** Resume on the existing session, or relinquish ownership if task policy no longer permits it. */
+  resume(key: string): Promise<void>
+}
 
 /** what a sleeping coordinator needs from the rest of Shepherdr, wired by source.ts */
 export interface SleepHost {
   /** every place that may be asleep here: this machine's spaces, the home space among them (which says why it can't) */
   places(): string[]
+  tasks?: SleepTasks
+  /** Refresh lifecycle observations before preflight and each destructive step. */
+  recheck?(): Promise<void>
   /** herdr answers, and answered lately: without it nothing can be stopped or known to be idle, so the look waits */
   ready(): boolean
   /** why this place's coordinator can't sleep at all (a home space, Autopilot, another machine's), in the human's words */
@@ -56,10 +69,26 @@ export class Sleep {
   /** the sleep, wake and stop of one place one at a time: a close and a start never interleave */
   private order = new Map<string, Promise<unknown>>()
 
+  private resuming = new Set<string>()
+
   constructor(private host: SleepHost) {}
 
   isAsleep(id: string) {
-    return this.host.asleep(id)
+    return this.host.asleep(id) || !!this.host.tasks?.owned(id).length
+  }
+
+  taskAsleep(id: string, key: string) {
+    return !!this.host.tasks?.owned(id).includes(key)
+  }
+
+  /** The single task-start gate, including queue releases, retries and automation launches. */
+  mayStartTask(id: string, _key: string) {
+    return !this.isAsleep(id)
+  }
+
+  /** Only the task launch explicitly owned by this Wake may cross the closed start gate. */
+  mayResumeTask(id: string, key: string) {
+    return this.resuming.has(key) || this.mayStartTask(id, key)
   }
 
   /**
@@ -67,7 +96,7 @@ export class Sleep {
    * and never once its space opted into sleeping, where only you start it.
    */
   mayStartOnItsOwn(id: string) {
-    return !this.host.asleep(id) && this.host.timeout(id) === null
+    return !this.isAsleep(id) && this.host.timeout(id) === null
   }
 
   /**
@@ -75,7 +104,7 @@ export class Sleep {
    * space opted into sleeping (only you start that one). A coordinator that is awake and running still hears the news.
    */
   mayTake(id: string) {
-    return !this.host.asleep(id) && (this.host.timeout(id) === null || this.host.running(id))
+    return !this.isAsleep(id) && (this.host.timeout(id) === null || this.host.running(id))
   }
 
   /** idle counts from now again (its timeout changed, or something it did showed it was at work) */
@@ -110,26 +139,52 @@ export class Sleep {
         return false
       }
       // already asleep: nothing to stop, nothing to say twice
-      if (this.host.asleep(id)) return true
+      if (this.isAsleep(id)) return true
+      await this.host.recheck?.()
       const busy = this.host.busy(id)
       if (busy) {
         if (manual) throw new Error(busy)
         return false
       }
       this.idle.delete(id)
-      // asleep before anything is closed: a message that arrives meanwhile wakes it rather than meeting a dying pane
+      const tasks = this.host.tasks
+      const keys = tasks?.candidates(id) ?? []
+      const coordinatorWasRunning = this.host.running(id)
+      // Durable intent before the first close: a reboot cannot forget a successfully suspended task.
+      tasks?.save(id, keys)
       this.host.setAsleep(id, true)
       this.host.changed(id)
-      if (this.host.running(id)) {
-        try {
-          await this.host.stop(id)
-        } catch (e) {
-          this.host.setAsleep(id, false)
-          this.host.changed(id)
-          // the card would say it sleeps while it still runs: a manual Sleep says why, and auto-sleep just waits
-          if (manual) throw new Error(`Couldn't stop its coordinator: ${why(e)}. It is still awake, and nothing else changed.`)
-          return false
+      try {
+        for (const key of keys) {
+          await this.host.recheck?.()
+          const changed = this.host.busy(id)
+          if (changed) throw new Error(changed)
+          if (tasks!.running(key)) await tasks!.stop(key)
         }
+        await this.host.recheck?.()
+        const changed = this.host.busy(id)
+        if (changed) throw new Error(changed)
+        if (this.host.running(id)) await this.host.stop(id)
+      } catch (e) {
+        // Roll back only this sleep's agents. A failed rollback keeps just its outstanding ownership for Wake.
+        // Agents that never closed are not relaunched and never receive replayed work.
+        await this.host.recheck?.().catch(() => undefined)
+        const outstanding = keys.filter((key) => !tasks!.running(key))
+        tasks?.save(id, outstanding)
+        const failures: string[] = []
+        if (coordinatorWasRunning && !this.host.running(id)) {
+          try { await this.host.start(id) }
+          catch (error) { failures.push(`coordinator: ${why(error)}`) }
+        }
+        this.host.setAsleep(id, failures.length > 0)
+        failures.push(...await this.resumeTasks(id))
+        this.host.changed(id)
+        const words = keys.length
+          ? `Couldn't sleep the space: ${why(e)}.${failures.length ? ` Resume failed: ${failures.join('; ')}. Choose Wake to retry.` : ' Its agents are awake again.'}`
+          : `Couldn't stop its coordinator: ${why(e)}. It is still awake, and nothing else changed.`
+        if (failures.length) this.host.post(id, words)
+        if (manual) throw new Error(words)
+        return false
       }
       const timeout = this.host.timeout(id)
       this.host.post(
@@ -142,6 +197,23 @@ export class Sleep {
     })
   }
 
+  private async resumeTasks(id: string) {
+    const tasks = this.host.tasks
+    const failures: string[] = []
+    for (const key of [...(tasks?.owned(id) ?? [])]) {
+      this.resuming.add(key)
+      try {
+        await tasks!.resume(key)
+        tasks!.save(id, tasks!.owned(id).filter((k) => k !== key))
+      } catch (e) {
+        failures.push(`${key}: ${why(e)}`)
+      } finally {
+        this.resuming.delete(key)
+      }
+    }
+    return failures
+  }
+
   /**
    * Wake it, on its own session: two wakes at once are one start. A start that fails leaves it asleep and says in its chat
    * why, so Wake or a message can be tried again; nothing of the human's is dropped. `quiet`: no card for the waking
@@ -151,7 +223,7 @@ export class Sleep {
     const on = this.waking.get(id)
     if (on) return on
     const p = this.serialize(id, async () => {
-      if (!this.host.asleep(id)) return
+      if (!this.isAsleep(id)) return
       // still asleep while it starts: nothing automatic reaches it (or is queued for it) until it is really up, and a
       // start that fails needs no putting back
       try {
@@ -162,8 +234,14 @@ export class Sleep {
         throw new Error(words)
       }
       this.host.setAsleep(id, false)
+      const failures = await this.resumeTasks(id)
       this.host.changed(id)
       this.idle.delete(id)
+      if (failures.length) {
+        const words = `Couldn't resume ${failures.join('; ')}. The other agents are awake; choose Wake or send again to retry the outstanding agents.`
+        this.host.post(id, words)
+        throw new Error(words)
+      }
       if (!o.quiet) this.host.post(id, 'Its coordinator is awake.')
     })
     this.waking.set(id, p)
@@ -184,13 +262,23 @@ export class Sleep {
         this.idle.delete(id)
         continue
       }
-      if (this.host.asleep(id)) {
+      if (this.isAsleep(id)) {
         this.idle.delete(id)
+        // A partial wake has live agents already. Retry only the outstanding ownership on a human Wake/Send.
+        if (!this.host.asleep(id)) continue
         // herdr restores each pane's last command after a reboot: a sleeping coordinator's shell may come back, and its
         // agent with it (Shepherdr was stopped before it could close it). It sleeps again, its own pane alone
-        if (!this.host.busy(id) && this.host.running(id)) {
+        if (!this.host.busy(id)) {
           await this.serialize(id, async () => {
-            if (this.host.asleep(id)) await this.host.stop(id)
+            await this.host.recheck?.()
+            if (!this.host.asleep(id) || this.host.busy(id)) return
+            for (const key of this.host.tasks?.owned(id) ?? []) {
+              await this.host.recheck?.()
+              if (this.host.busy(id)) return
+              if (this.host.tasks!.running(key)) await this.host.tasks!.stop(key)
+            }
+            await this.host.recheck?.()
+            if (!this.host.busy(id) && this.host.running(id)) await this.host.stop(id)
           }).catch(() => undefined)
         }
         continue
@@ -207,9 +295,7 @@ export class Sleep {
       }
       // not running at all: an opted-in space's coordinator is asleep, even if it had been awake before the restart
       if (!this.host.running(id)) {
-        this.idle.delete(id)
-        this.host.setAsleep(id, true)
-        this.host.changed(id)
+        await this.sleep(id, false)
         continue
       }
       const since = this.idle.get(id) ?? now

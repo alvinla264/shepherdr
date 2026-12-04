@@ -98,6 +98,18 @@ export class Places {
   /** spaces whose coordinator sleeps, and since when: only that it sleeps and since when is kept (sleep.json), so a
    *  manual Sleep outlasts a reboot. A home space, or a space on Autopilot, is never in it */
   sleeping: Record<string, number> = readJson('sleep.json', {})
+  /** Only agents owned by a space sleep; never task state, policy or queued messages. */
+  private sleepTasks: Record<string, string[]> = readJson('sleep-tasks.json', {})
+
+  sleepingTasks(id: string): string[] {
+    return [...(this.sleepTasks[id] ?? [])]
+  }
+
+  setSleepingTasks(id: string, keys: string[]) {
+    if (keys.length) this.sleepTasks[id] = [...new Set(keys)]
+    else delete this.sleepTasks[id]
+    writeJson('sleep-tasks.json', this.sleepTasks)
+  }
   /** the names the human gave machines and spaces in the sidebar, by id, every machine's: only what shows changes,
    *  never a folder, repo, herdr space or task id */
   names: Record<string, string> = readJson('names.json', {})
@@ -293,6 +305,7 @@ export class Places {
     this.spaces = this.spaces.filter((p) => p.name !== name)
     // a forgotten space's coordinator is not kept asleep for when it comes back: it starts when it is added again
     if (this.asleep(placeId.space(name))) this.setAsleep(placeId.space(name), false)
+    this.setSleepingTasks(placeId.space(name), [])
     this.save()
   }
 

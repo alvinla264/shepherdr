@@ -103,6 +103,8 @@ export class Retries {
 
   constructor(
     private hooks: {
+      /** A lifecycle gate can postpone a due retry without consuming it or changing retry policy. */
+      mayNudge?: (key: string) => boolean
       /** tell it to carry on */
       nudge: (key: string, text: string) => void
       /** it can't go on by itself: the human, or a backup agent */
@@ -152,6 +154,11 @@ export class Retries {
     this.hooks.changed(key)
   }
 
+  /** Reconsider a deferred retry after its lifecycle gate opens, without resetting its backoff or tries. */
+  recheck(key: string) {
+    if ((this.data[key]?.due ?? Infinity) <= Date.now()) this.due(key)
+  }
+
   stop() {
     for (const x of this.timers.values()) clearTimeout(x)
   }
@@ -169,9 +176,14 @@ export class Retries {
   }
 
   private due(key: string) {
+    clearTimeout(this.timers.get(key))
     this.timers.delete(key)
     const r = this.data[key]
     if (!r?.due) return
+    if (this.hooks.mayNudge?.(key) === false) {
+      this.arm(key, Date.now() + 30_000)
+      return
+    }
     r.due = undefined
     r.nudged = Date.now()
     this.save()

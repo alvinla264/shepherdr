@@ -346,6 +346,17 @@ describe('the kept state and the space’s setting', () => {
     expect(readJson<Record<string, number>>('sleep.json', {})[ID]).toBeUndefined()
   })
 
+  test('task resume ownership alone survives reboot, retaining only outstanding agents', () => {
+    const places = new Places()
+    places.setSleepingTasks(ID, ['T-1/Agent', 'T-2/Agent'])
+    expect(new Places().sleepingTasks(ID)).toEqual(['T-1/Agent', 'T-2/Agent'])
+    places.setSleepingTasks(ID, ['T-2/Agent'])
+    expect(new Places().sleepingTasks(ID)).toEqual(['T-2/Agent'])
+    places.setSleepingTasks(ID, [])
+    expect(new Places().sleepingTasks(ID)).toEqual([])
+    expect(readJson<Record<string, string[]>>('sleep-tasks.json', {})[ID]).toBeUndefined()
+  })
+
   test('a space forgotten is not kept asleep for when it is added again', () => {
     const places = new Places()
     places.spaces = [{ name: 'repo', path: '/tmp/repo', key: 'REP', github: null, base: 'main', added: 1 }]
