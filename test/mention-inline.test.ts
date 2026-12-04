@@ -2,7 +2,7 @@
 // it, and where that label goes in what was sent. An edit that touches the label takes the pair with it; an edit before
 // it moves it along; the words a coordinator reads never carry the label. Nothing here reads the words back as the pick.
 import { describe, expect, test } from 'bun:test'
-import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, refind, sentWords, tokenOf, type Picked } from '../src/mention.ts'
+import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Picked } from '../src/mention.ts'
 import type { TaskAgentChoice } from '../shared/types.ts'
 
 const luna: TaskAgentChoice = { agent: 'pi', name: 'pi', label: 'GPT-6.1-Luna', model: 'cliproxy-group/gpt-6.1-luna', provider: 'cliproxy-group' }
@@ -22,7 +22,7 @@ describe('the label sits where it was typed', () => {
     const first = placePick('Add a task @6.1', { start: 11, end: 15 }, luna.label)
     // the second is typed after the first one's label
     const typed = 'Add a task @GPT-6.1-Luna and @cod'
-    const second = placePick(typed, { start: 30, end: 34 }, codex.label, { start: first.start, length: tokenOf(luna.label).length })
+    const second = placePick(typed, { start: 29, end: 33 }, codex.label, { start: first.start, length: tokenOf(luna.label).length })
     expect(second.text).toBe('Add a task and @GPT-6-Luna')
     expect(second.text.match(/@/g)).toHaveLength(1)
   })
@@ -79,14 +79,13 @@ describe('an edit moves the label or takes the pair with it', () => {
     expect(afterEdit(`Fix ${label} bug`, `${label} bug`, 4, label.length, 0)).toBe(0)
   })
 
-  test('a change outside the box (dictation, a draft coming back) has its label found again where the words hold one', () => {
-    const label = 'GPT-6.1-Luna'
-    // dictated words before it: it moved, and it is the words' only one
-    expect(refind(`Fix the ${tokenOf(label)} bug`, label)).toBe(8)
-    // none, twice, or run into another word: no place to go, so the pair goes rather than ride on a look-alike
-    expect(refind('Fix the bug', label)).toBeNull()
-    expect(refind(`${tokenOf(label)} and ${tokenOf(label)}`, label)).toBeNull()
-    expect(refind(`see${tokenOf(label)}`, label)).toBeNull()
+  test('a change the box never announced (dictation, a draft coming back) is read from the words as they were', () => {
+    const label = tokenOf(luna.label)
+    // words dictated before the label move it along, exactly as typing them does
+    expect(afterEdit(`Fix the ${label} bug`, `Fix the whole ${label} bug`, 8, label.length)).toBe(14)
+    // the label replaced and a look-alike left elsewhere is an edit over it, so the pair goes rather than move onto words
+    // it did not make
+    expect(afterEdit(`Fix the ${label} bug`, `Fix the thing ${label}`, 8, label.length)).toBeNull()
   })
 
   test('a label that is no longer in the words is no pick: nothing rides on it', () => {

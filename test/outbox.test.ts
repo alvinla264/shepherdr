@@ -141,7 +141,7 @@ describe('over time', () => {
     const loaded = JSON.parse(JSON.stringify([o])) as Outgoing[]
     expect(partsOf(loaded[0])[0]).toMatchObject({ mention: pick })
     // a file of the same message is its own bubble: no words, no mention on it
-    expect(partsOf(out({ files: [{ name: 'a.png', path: '/in/a.png' }], mention: pick }))[0].mention).toBeUndefined()
+    expect(partsOf(out({ text: '', files: [{ name: 'a.png', path: '/in/a.png' }], mention: pick }))[0].mention).toBeUndefined()
     // the message that comes back shows the same place, as its log line says it
     const back: Message = { id: 'm1', who: 'you', text: 'Add a task', cid: 'c1', mention: pick }
     expect(settle([{ ...o, state: 'sent', serverAt: T }], chat(old, back))).toEqual([])

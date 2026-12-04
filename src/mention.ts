@@ -45,18 +45,6 @@ export function inWords(text: string, picked: Picked): boolean {
 }
 
 /**
- * Where the words hold a pick's label when something other than the box's own edits moved them (dictation, a draft coming
- * back): its one occurrence as a word of its own. None when they hold none or more than one, so the pair goes instead of
- * riding on a look-alike.
- */
-export function refind(text: string, label: string): number | null {
-  const token = tokenOf(label)
-  const at = text.indexOf(token)
-  if (at < 0 || text.indexOf(token, at + 1) >= 0) return null
-  return at === 0 || /\s/.test(text[at - 1]) ? at : null
-}
-
-/**
  * The words with a picked label taken out at [start, start + length), and where it goes back: the space on its left
  * stays, and the one on its right goes when both sides have one, so the words either side are neither run together nor
  * left with two spaces. `fix` maps a place in the words to where that place went.

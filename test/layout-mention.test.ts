@@ -110,8 +110,10 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
       expect(await el.inputValue()).toBe('Add a task @GPT-6.1-Luna')
       // it is inside the words, at the place the @ held: the same characters drawn with the label marked, not a chip apart
       expect(await inline(page).textContent()).toBe('@GPT-6.1-Luna')
+      // the same characters, drawn whole: what comes before the label and what follows it are the box's own words
+      expect(await mirror(page).evaluate((x) => x.textContent)).toBe(await el.inputValue())
       expect(await mirror(page).evaluate((x) => x.firstChild?.textContent)).toBe('Add a task ')
-      expect(await mirror(page).evaluate((x) => x.lastChild?.textContent)).toBe('')
+      expect((await mirror(page).evaluate((x) => x.textContent))!.endsWith('@GPT-6.1-Luna')).toBe(true)
       expect(await el.evaluate((x) => (x as HTMLTextAreaElement).selectionStart)).toBe('Add a task '.length + '@GPT-6.1-Luna'.length)
       const marked = (await inline(page).boundingBox())!
       const words = (await el.boundingBox())!

@@ -23,7 +23,7 @@ import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } fro
 import { typing, working } from './typing.ts'
 import { JobsSheet, JobsTag, LiveLine, TurnLine } from './activity.tsx'
 import { AgentControls, PlaceRestartItem, RestartSheet, TaskRestartItem } from '@client/restart.tsx'
-import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, refind, sentWords, tokenOf, type Picked } from '@client/mention.ts'
+import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Picked } from '@client/mention.ts'
 
 /* ---------- messages ---------- */
 
@@ -1929,13 +1929,20 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   // and sends nothing, and is dropped for good so no pair ever rides beside words that don't show it
   const mention = picked && inWords(text, picked) ? picked : undefined
   const mirror = useRef<HTMLDivElement>(null)
+  /** the key the box last heard: a change made by Delete is not the Backspace that takes a whole label */
+  const keyed = useRef<string | null>(null)
   // a change that comes from outside the box's own events (dictation, a draft coming back) moves the words without moving
-  // the pick: its label is found again where the words hold exactly one of it, and the pair goes where they don't
+  // the pick: the words as they were say what changed, by the same rule as the box's own edits, and the pair goes where
+  // that edit touched its label or cannot be told apart from one that did
+  const seen = useRef(text)
   useEffect(() => {
-    if (!picked || mention) return
-    const at = refind(text, picked.pick.label)
-    if (at === null) dropMention(chatKey)
-    else setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...picked, start: at } } }))
+    const before = seen.current
+    seen.current = text
+    if (!picked || mention || before === text) return
+    const was = picked.start
+    const moved = afterEdit(before, text, was, tokenOf(picked.pick.label).length)
+    if (moved === null || !text.startsWith(tokenOf(picked.pick.label), moved)) dropMention(chatKey)
+    else if (moved !== was) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...picked, start: moved } } }))
   }, [picked, mention, text, chatKey])
   // the spaces are all this needs of the snapshot: a snapshot's other parts don't redraw the box
   const snap = useSnapIn(['places'])
@@ -2125,9 +2132,14 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     const end = was.start + tokenOf(was.pick.label).length
     return after === before.slice(0, end - 1) + before.slice(end)
   }
-  /** the words drawn over the box follow its own scrolling: they are the same words, one over the other */
+  /** the words drawn over the box follow its own scrolling, and give up as much of their width as its scrollbar takes:
+   *  they are the same words, one over the other, wrapped as it wraps them */
   const syncMirror = (el: HTMLTextAreaElement) => {
-    if (mirror.current && mirror.current.scrollTop !== el.scrollTop) mirror.current.scrollTop = el.scrollTop
+    const m = mirror.current
+    if (!m) return
+    const gutter = `${el.offsetWidth - el.clientWidth}px`
+    if (m.style.paddingRight !== gutter) m.style.paddingRight = gutter
+    if (m.scrollTop !== el.scrollTop) m.scrollTop = el.scrollTop
   }
   return (
     // what goes with the box (send, +, a file's x, its menu) leaves the box the focus: a phone's keyboard stays up
@@ -2218,9 +2230,12 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       const next = e.target.value
                       const before = getDraft(chatKey) ?? ''
                       const was = getState().ui.mention[chatKey]
+                      // the key that made the change, when the box heard one: Delete or a cut takes that letter only
+                      const key = keyed.current
+                      keyed.current = null
                       if (was && before !== next && inWords(before, was)) {
                         // Backspace right after the label, from a phone as from a keyboard: the whole label goes, its @ stays
-                        if (tookLastLetter(was, before, next)) {
+                        if (key !== 'Delete' && tookLastLetter(was, before, next)) {
                           unlabel(was, before)
                           return
                         }
@@ -2260,6 +2275,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       if (getState().ui.focus === chatKey) setUI({ focus: null })
                     }}
                     onKeyDown={(e) => {
+                      keyed.current = e.key
                       // Backspace just after a picked label takes the whole label, never one letter of it
                       if (e.key === 'Backspace' && unlabelled()) {
                         e.preventDefault()
