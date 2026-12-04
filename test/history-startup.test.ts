@@ -94,6 +94,36 @@ describe('all chat CLI histories', () => {
     await settledHistory(chats, 'large')
   }, 30_000)
 
+  test('a newest file taking the whole quota resets cursors issued during rebuild, without leaving a paging gap', async () => {
+    const previous = files('moving-floor-previous').codex, newest = files('moving-floor-newest').claude
+    write(previous, Array.from({ length: 2200 }, (_, i) => record('codex', `previous-${i}`, `Previous ${i}`)).join(''))
+    write(newest, Array.from({ length: 10 }, (_, i) => record('claude', `initial-${i}`, `Initial ${i}`)).join(''))
+    const chats = chatsFor({ floor: { kind: 'claude', logs: [previous, newest] } })
+    await settledHistory(chats, 'floor')
+    const padding = (JSON.stringify({ type: 'bookkeeping', data: 'x'.repeat((1 << 20) - 100) }) + '\n').repeat(24)
+    appendFileSync(newest, Array.from({ length: 2500 }, (_, i) => record('claude', `appended-${i}`, `Appended ${i}`)).join('') + padding)
+    const rebuilding = chats.chat('floor')
+    const oldCursor = rebuilding.history!.before!
+    const page = await chats.older('floor', oldCursor)
+    expect(page.reset).toBeUndefined()
+    const current = await settledHistory(chats, 'floor')
+    expect(current.history!.generation).not.toBe(rebuilding.history!.generation)
+    expect((await chats.older('floor', oldCursor)).reset).toBe(true)
+    let messages = current.messages
+    let cursor = current.history!.before
+    while (cursor) {
+      const next = await chats.older('floor', cursor)
+      expect(next.reset).toBeUndefined()
+      messages = [...next.messages, ...messages]
+      cursor = next.before
+    }
+    expect(messages.map((m) => m.text)).toEqual([
+      ...Array.from({ length: 2200 }, (_, i) => `Previous ${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `Initial ${i}`),
+      ...Array.from({ length: 2500 }, (_, i) => `Appended ${i}`),
+    ])
+  }, 30_000)
+
   test('a known small newest file revalidates without dropping another file\'s verified visible window', async () => {
     const previous = files('quota-previous').codex, newest = files('quota-newest').claude
     write(previous, Array.from({ length: 1500 }, (_, i) => record('codex', `old-${i}`, `Previous ${i}`)).join(''))

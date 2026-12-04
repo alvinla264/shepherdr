@@ -296,6 +296,9 @@ export class FileHistory {
     if (limit === this.limit) return false
     const grow = limit > this.limit
     this.limit = limit
+    // A cursor issued before these events were displaced must not skip them after another file fills the cap.
+    // Growing the window is overlap-safe; advancing its oldest edge is not, so invalidate only on actual loss.
+    if (this.recent.length > limit) this.revision++
     this.recent = limit ? this.recent.slice(-limit) : []
     if (this.cached) { this.cached = { ...this.cached, recent: limit ? this.cached.recent.slice(-limit) : [], window: Math.min(this.cached.window, limit) } }
     if (this.forward) { this.forward.limit = limit; this.forward.recent = limit ? this.forward.recent.slice(-limit) : [] }

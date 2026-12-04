@@ -60,7 +60,9 @@ newest-first; a cold newest file cannot make an old harness's beginning appear c
 Claude/Codex file revalidates, its last verified count reserves space without discarding another file's unchanged
 visible window. A growing quota restores that file's independently validated disk window, not a needless BOF
 reparse. Aggregate cursors bind the
-whole ordered file list and every file generation. A rewrite resets the open view's cursor but does not invalidate
+whole ordered file list and every file generation. Displacing already visible events when quotas shrink advances
+a file's in-memory cursor revision too: a page issued while the newer file was rebuilding must reset, not skip
+the displaced span. Quota growth remains overlap-safe. A rewrite resets the open view's cursor but does not invalidate
 other file caches. Captured job paths are projected at the Chats seam, including older pages, not persisted into
 source caches.
 
