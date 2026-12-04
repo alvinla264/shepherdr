@@ -787,7 +787,8 @@ export class Chats {
 
   private turn(key: string, ev: LogEvent[]): ReturnType<typeof turnOf> {
     const latest = this.histories.get(this.files(key).at(-1) ?? '')
-    if (latest?.rebuilding && !latest.recent.length) return { kind: 'unknown' }
+    // While a turn's ownership is unverified, say so instead of reading the tail of its events as a finished turn.
+    if (latest?.rebuilding && !latest.context) return { kind: 'unknown' }
     const flow = latest?.context?.flow
     if (!flow || (!flow.start && !flow.end)) return turnOf(ev, this.agents.sentLately(key))
     if (this.agents.sentLately(key).some((o) => o.at > (flow.end?.at ?? -Infinity))) return { kind: 'yours' }

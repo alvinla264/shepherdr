@@ -194,7 +194,7 @@ class Forward {
 
   constructor(private file: string, readonly source: Stamp, public limit: number, private adapter: HistoryAdapter, cache?: Cache, hash?: Hash, private before?: PiPosition, private visit?: (events: LogEvent[]) => void, private requestedTurn?: string) {
     this.reader = adapter.create()
-    if (!adapter.reverse) this.context = new ContextFold(cache?.context && structuredClone(cache.context))
+    this.context = new ContextFold(cache?.context && structuredClone(cache.context))
     if (cache && hash) {
       this.pos = this.complete = cache.complete
       this.reader.restore(file, cache.state)
@@ -223,7 +223,7 @@ class Forward {
       this.fragments = []
       const events = this.reader.parse([{ text, offset }], this.file)
       this.visit?.(events)
-      this.context?.add(events.filter((e) => e.kind !== 'agent' || !this.owners.has(`agent:${e.id}`) || this.context?.activity.result().open?.reply === e.id))
+      this.context?.add(events)
       events.forEach((event, index) => {
         let at: PiPosition = { offset, end: this.complete, index }
         const key = !this.adapter.reverse ? replacementKey(event) : undefined
@@ -277,6 +277,9 @@ export class FileHistory {
   private tailOnly = false
   private revision = 0
   private verifiedCount?: number
+  /** Pi's derived flow stays in memory, never changes the existing v1 payload. */
+  private verifiedContext?: HistoryContext
+  private cachedContext?: HistoryContext
 
   constructor(readonly file: string, private dir: string, private adapter: HistoryAdapter = historyAdapter('pi')!) { this.refresh() }
 
@@ -287,7 +290,7 @@ export class FileHistory {
   }
 
   get context(): HistoryContext | undefined {
-    return this.ready && this.cached && same(this.cached.stamp, this.source) ? this.cached.context : undefined
+    return this.ready && this.cached && same(this.cached.stamp, this.source) ? this.verifiedContext ?? this.cached.context : undefined
   }
 
   openQuestion() {
@@ -343,13 +346,24 @@ export class FileHistory {
     this.recent = []
     this.runtime = []
     this.tokens = 0
+    this.verifiedContext = undefined
     this.ready = this.recentReady = this.tailOnly = false
     this.reverse = this.forward = this.verify = undefined
     this.loaded = false
     this.error = next ? undefined : 'Transcript unavailable; retrying.'
     this.retryAt = next ? 0 : Date.now() + 1000
-    if (old && next && !identity(old, next)) this.cached = undefined
+    if (old && next && !identity(old, next)) { this.cached = undefined; this.cachedContext = undefined }
     return true
+  }
+
+  private piContext(c: Cache): HistoryContext | undefined {
+    const events = c.recent.map((x) => x.event)
+    const first = c.recent[0]
+    if (!first && c.complete) return
+    if ((first && (first.offset > 0 || first.index > 0)) && !events.some((e) => e.kind === 'turn-start' || e.kind === 'turn-end')) return
+    const context = new ContextFold()
+    context.add(events)
+    return context.result()
   }
 
   private cachePath(s: Stamp) { return join(this.dir, `${sha(JSON.stringify([this.file, s.dev, s.ino]))}.json`) }
@@ -406,7 +420,18 @@ export class FileHistory {
           this.tokens = c.tokens
           this.ready = true
           this.verifiedCount = this.recent.length
+          this.verifiedContext = c.context
           this.recentReady = c.window >= this.limit
+          if (this.adapter.reverse && this.limit) {
+            this.verifiedContext = this.cachedContext ?? this.piContext(c)
+            if (this.verifiedContext) this.cachedContext = this.verifiedContext
+            else {
+              // Pi v1 has no human/agent turn-ownership field. A long open turn with its marker outside the
+              // cached window needs yielding context replay, not a guessed "own"/"over" status or a schema change.
+              this.ready = false
+              this.forward = new Forward(this.file, s, this.limit, this.adapter)
+            }
+          }
           if (!this.recentReady) {
             if (this.adapter.reverse) this.reverse = new Backward(this.file, s, this.limit)
             else this.forward = new Forward(this.file, s, this.limit, this.adapter)
@@ -432,8 +457,9 @@ export class FileHistory {
         v.pos += data.length
         if (v.pos === c.stamp.size) {
           const valid = v.hash.copy().digest('hex') === c.digest
-          const resume = valid && (this.adapter.reverse || c.window >= this.limit)
-          this.forward = new Forward(this.file, s, this.limit, this.adapter, resume ? c : undefined, resume ? v.hash : undefined)
+          const context = c.context ?? (this.adapter.reverse ? this.cachedContext ?? this.piContext(c) : undefined)
+          const resume = valid && (this.adapter.reverse || c.window >= this.limit) && (!this.adapter.reverse || !!context || !this.limit)
+          this.forward = new Forward(this.file, s, this.limit, this.adapter, resume ? { ...c, context } : undefined, resume ? v.hash : undefined)
           this.tailOnly = resume
           if (valid && this.adapter.reverse) {
             this.recent = merged(c.recent, this.recent, this.limit)
@@ -458,6 +484,7 @@ export class FileHistory {
         this.tokens = c.tokens
         this.ready = this.recentReady = true
         this.verifiedCount = this.recent.length
+        this.verifiedContext = this.cachedContext = f.context?.result()
         this.forward = undefined
         this.reverse = undefined
         this.save(c)
@@ -474,6 +501,7 @@ export class FileHistory {
     this.recent = []
     this.runtime = []
     this.tokens = 0
+    this.verifiedContext = undefined
     this.ready = this.recentReady = false
     this.error = 'Transcript changed or could not be read; rebuilding.'
     this.retryAt = Date.now() + 1000
@@ -509,7 +537,8 @@ export class FileHistory {
   async activity(turn: string): Promise<HistoryContext | undefined> {
     this.refresh()
     const s = this.source
-    if (!s || this.adapter.reverse) return
+    // A requested old turn is always a forward replay: Pi's reverse scanner is for the newest window only.
+    if (!s) return
     const scan = new Forward(this.file, s, 0, this.adapter, undefined, undefined, undefined, undefined, turn)
     try {
       while (!scan.done) {

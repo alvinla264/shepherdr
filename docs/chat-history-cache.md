@@ -25,7 +25,7 @@ Old cursors reset rather than mix snapshots. Unrelated files keep their valid ca
 
 | Reader | Complete-record checkpoint | Safe recent/older replay |
 | --- | --- | --- |
-| Pi | Existing `session` and `ended` booleans. | Existing reverse scanner resolves assistant retry/turn-start state from a preceding user/assistant boundary or BOF. No Pi disk schema change. |
+| Pi | Existing `session` and `ended` booleans. | Existing reverse scanner resolves assistant retry/turn-start state from a preceding user/assistant boundary or BOF. No Pi disk schema change: its derived turn-flow/activity context stays in memory, and a window that cannot prove ownership replays forward while messages show as verified. |
 | Claude Code | Session flag, last 20 split-reply texts, asked/open question IDs and open question items, ended flag, slash-command deduplication, pending steps/seen tools and task-output folder. Maps/Sets serialize as arrays. | A user message, `end_turn` or `turn_duration` does **not** reset these dependencies. Only BOF or a validated checkpoint is safe. Repeated agent/usage IDs replace their original position; token totals use deltas, not repeated-usage sums. |
 | Codex | Session flag, asked/open questions and their sync-output/async-next-user resolution mode and items, pending calls, and the persistent `item_completed` mode. | `task_started`/`task_complete` are not resets: a question/call may cross them and completed-item mode survives. Only BOF or a validated checkpoint is safe. |
 
@@ -56,7 +56,9 @@ and derived context are independently validated before restore; entries lacking 
 The context retains a still-open turn's tool steps and running jobs even if their source records leave the recent
 cap. Closed turns survive only while a retained prompt/reply refers to them; opening an older turn or output uses
 a yielding request-local replay. This is derived activity state, not an unbounded retained transcript event array.
-Flow summaries preserve human/agent ownership and landed replies for typing/pending-turn decisions.
+Flow summaries preserve human/agent ownership and landed replies for typing/pending-turn decisions; a rebuild
+with no verified flow reports an unknown turn instead of guessing one finished. Pi carries the same in-memory
+context only, so its v1 payload shape and append checkpoint are untouched.
 A future incompatible adapter change must bump that reader's cache
 namespace/version; never migrate transcript, chat or task storage. Oversized state is simply not persisted.
 
@@ -77,5 +79,8 @@ source caches.
 54 MiB fixtures, piece accounting, cold/warm startup, per-file invalidation, prefix rewrite plus append, partial
 UTF-8/CRLF lines, cache failures, split replies/usage, mixed-harness pagination, stable IDs/search and handoff.
 `layout-chat-search.test.ts` covers automatic paging/search progress for all three harnesses and failed searches.
+`pi-history.test.ts` and `pi-startup.test.ts` cover Pi's in-memory flow beyond the cap, old-turn replay and the
+unchanged v1 payload; `history-startup.test.ts` covers long pending Claude/Codex turns and running jobs across
+the cap and a warm restore.
 Existing Pi regression coverage remains in place. Tests and performance fixtures run only in CI; locally only
 `bun run typecheck` is permitted. Cold Claude/Codex suffix acceleration and indexed old-page seeking are not claimed.

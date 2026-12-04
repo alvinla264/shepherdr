@@ -19,7 +19,7 @@ function chatsFor(records: Record<string, string[]>) {
     background: () => undefined,
     reviewers: { list: () => [] },
     sentLately: () => [], waiting: () => [], typedSince: () => [], failedLately: () => [],
-    holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined,
+    holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined, stillRuns: () => undefined,
   }
   return new Chats(agents as never, (key) => key, () => 'You', cache)
 }
@@ -145,3 +145,41 @@ describe('Pi startup and browsing', () => {
     await settled(chats, 'many')
   })
 })
+
+describe('Pi turn ownership beyond the recent cap', () => {
+  test('a long tool-only turn stays the human\'s own turn instead of reading its tail as finished', async () => {
+    const file = join(home, 'long-turn.jsonl')
+    const toolUse = (i: number) => JSON.stringify({ type: 'message', id: `tool-${i}`, message: { role: 'assistant', content: '', stopReason: 'toolUse' } }) + '\n'
+    writeFileSync(file, line('human', 'Keep going') + Array.from({ length: 2200 }, (_, i) => toolUse(i)).join(''))
+    const chats = forLongTurn({ long: [file] })
+    // Verified messages first, while the turn's ownership is replayed in the background.
+    expect(chats.chat('long').history?.rebuilding).toBe(true)
+    const c = await settled(chats, 'long')
+    expect(c.messages.map((m) => m.text)).toEqual(['Keep going'])
+    expect(chats.turnOver('long')).toBe(false)
+    expect(chats.lastReply('long')).toBeUndefined()
+  })
+
+  test("an older page's turn opens from a verified replay, not “no longer in its log”", async () => {
+    const file = join(home, 'old-turns.jsonl')
+    const assistant = (id: string) => JSON.stringify({ type: 'message', id: `a-${id}`, message: { role: 'assistant', content: `Done ${id}`, stopReason: 'stop' } }) + '\n'
+    writeFileSync(file, Array.from({ length: 1200 }, (_, i) => line(`u${i}`, `Ask ${i}`) + assistant(String(i))).join(''))
+    const chats = chatsFor({ old: [file] })
+    const c = await settled(chats, 'old')
+    expect(c.messages.some((m) => m.text === 'Ask 0')).toBe(false)
+    expect(await chats.activity({ chat: 'old', what: 'turn', id: 'start-u0' })).toEqual({ steps: [] })
+  })
+})
+
+/** a chat whose agent is still working, for turn-ownership reads */
+function forLongTurn(records: Record<string, string[]>) {
+  const agents = {
+    record: (key: string) => records[key] ? { kind: 'pi', logs: records[key], started: 0 } : undefined,
+    status: () => 'working',
+    background: () => undefined,
+    reviewers: { list: () => [] },
+    sentLately: () => [], waiting: () => [], typedSince: () => [], failedLately: () => [],
+    holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined, stillRuns: () => undefined,
+  }
+  return new Chats(agents as never, (key) => key, () => 'You', cache)
+}
