@@ -1933,19 +1933,26 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const keyed = useRef<string | null>(null)
   /** the range the box said it would change before it changed it, where its browser says so (a native beforeinput) */
   const announced = useRef<Edit | null>(null)
+  /** the words the box has already read a change for: what it moved without its own events is what is left over */
+  const seen = useRef(text)
+  /** where the caret was before the change being read: a Backspace after the label is a caret at its end, not a selection
+   *  (none until the box has said, and then anything goes: the same as before it said) */
+  const sel = useRef<[number, number] | null>(null)
   // a change that comes from outside the box's own events (dictation, a draft coming back) moves the words without moving
   // the pick: the words as they were say what changed, by the same rule as the box's own edits, and the pair goes where
   // that edit touched its label or cannot be told apart from one that did
-  const seen = useRef(text)
   useEffect(() => {
     const before = seen.current
     seen.current = text
-    if (!picked || mention || before === text) return
+    // the box's own edits are read as they happen (below): only a change it never announced is read here, from the words
+    // as they were and the caret they left, so a look-alike left where the label was cannot take its pair
+    if (!picked || before === text) return
     const was = picked.start
-    const moved = afterEdit(before, text, was, tokenOf(picked.pick.label).length)
+    const length = tokenOf(picked.pick.label).length
+    const moved = afterEdit(before, text, was, length, undefined, ref.current?.selectionStart ?? undefined)
     if (moved === null || !text.startsWith(tokenOf(picked.pick.label), moved)) dropMention(chatKey)
     else if (moved !== was) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...picked, start: moved } } }))
-  }, [picked, mention, text, chatKey])
+  }, [picked, text, chatKey])
   // the spaces are all this needs of the snapshot: a snapshot's other parts don't redraw the box
   const snap = useSnapIn(['places'])
   // a task agent is picked in a regular repository space's coordinator chat only: Home, task chats and Autopilot keep
@@ -2067,6 +2074,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     const pick = t && !t.startsWith('/') ? chosen : undefined
     setAt(null)
     const reply = getState().ui.reply[chatKey]
+    seen.current = ''
     setText('')
     setUI((u) => {
       const { [chatKey]: _, ...replies } = u.reply
@@ -2110,6 +2118,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     const former = was && inWords(value, was) ? { start: was.start, length: tokenOf(was.pick.label).length } : undefined
     const placed = placePick(value, { start, end }, c.label, former)
     setAt(null)
+    // the words this screen wrote itself: the change it makes is the label going in, not one to read a second time
+    seen.current = placed.text
     setText(placed.text)
     setUI((u) => ({ mention: { ...u.mention, [chatKey]: { pick: c, start: placed.start } } }))
     const after = placed.start + tokenOf(c.label).length
@@ -2125,6 +2135,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const unlabel = (was: Picked, value: string) => {
     const next = value.slice(0, was.start) + '@' + value.slice(was.start + tokenOf(was.pick.label).length)
     dropMention(chatKey)
+    seen.current = next
     setText(next)
     follow(next, was.start + 1)
     requestAnimationFrame(() => ref.current?.setSelectionRange(was.start + 1, was.start + 1))
@@ -2250,22 +2261,25 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                       keyed.current = null
                       const said = announced.current
                       announced.current = null
-                      if (was && before !== next && inWords(before, was)) {
+                      // an edit that leaves the very same words (the label pasted over itself) still says it replaced it
+                      if (was && inWords(before, was) && (before !== next || said)) {
                         // Backspace right after the label, from a phone as from a keyboard: the whole label goes, its @ stays.
-                        // The box's own input type says which key it was where the browser tells; a key the box heard says it
-                        // otherwise, so Delete over the same letter stays the one-letter edit it is
+                        // It is the caret sitting at the label's end before the change (not a selection over a letter of it),
+                        // and where the box says which key it was, that too: Delete over the same letter is a one-letter edit
                         const end = was.start + tokenOf(was.pick.label).length
-                        const back = said ? said.input === 'deleteContentBackward' && said.from === end - 1 && said.to === end : key !== 'Delete' && tookLastLetter(was, before, next)
+                        const atEnd = sel.current === null || (sel.current[0] === end && sel.current[1] === end)
+                        const back = said ? atEnd && said.input === 'deleteContentBackward' && said.from === end - 1 && said.to === end : atEnd && key !== 'Delete' && tookLastLetter(was, before, next)
                         if (back) {
                           unlabel(was, before)
                           return
                         }
                         // otherwise the label moves with the words before it, and an edit or a selection over any of it takes
                         // the pair away with it, so no stale pair is left beside words that no longer show it
-                        const moved = afterEdit(before, next, was.start, tokenOf(was.pick.label).length, announced.current ?? undefined, e.target.selectionStart ?? undefined)
+                        const moved = afterEdit(before, next, was.start, tokenOf(was.pick.label).length, said ?? undefined, e.target.selectionStart ?? undefined)
                         if (moved === null || !next.startsWith(tokenOf(was.pick.label), moved)) dropMention(chatKey)
                         else if (moved !== was.start) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...was, start: moved } } }))
                       }
+                      seen.current = next
                       setText(next)
                       follow(next, e.target.selectionStart ?? next.length)
                     }}
@@ -2283,6 +2297,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                     // the caret moved (an arrow key, a tap, a letter typed, after which a phone scrolls to the caret
                     // itself, short of the padding): its line comes into full view
                     onSelect={(e) => {
+                      sel.current = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
                       reveal(e.currentTarget)
                       fades(e.currentTarget)
                       syncMirror(e.currentTarget)
