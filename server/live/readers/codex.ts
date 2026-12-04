@@ -24,12 +24,22 @@ const NO_STEP = new Set(['sleep', 'wait', 'wait_agent', 'send_message', 'list_ag
 
 interface FileState {
   session: boolean
+  asked: Set<string>
+  questions: Map<string, CliQuestionItem[]>
   /** open questions: call id -> answered by the tool's output (sync) or by the human's next message (async) */
   open: Map<string, 'output' | 'next-user'>
   /** calls shown as a step while they run, not over yet */
   calls: Set<string>
   /** it logs its items once over: a call only stands in for them while it runs */
   items: boolean
+}
+
+/** JSON-safe continuation; questions and calls may outlive task_complete. */
+export interface CodexCheckpoint extends Omit<FileState, 'open' | 'calls' | 'asked' | 'questions'> {
+  asked: string[]
+  questions: [string, CliQuestionItem[]][]
+  open: [string, 'output' | 'next-user'][]
+  calls: string[]
 }
 
 const parseLine = (text: string): Json => {
@@ -89,10 +99,19 @@ export class CodexReader implements Reader {
     this.files.delete(file)
   }
 
+  checkpoint(file: string): CodexCheckpoint {
+    const s = this.state(file)
+    return { ...s, asked: [...s.asked], questions: structuredClone([...s.questions]), open: [...s.open], calls: [...s.calls] }
+  }
+
+  restore(file: string, s: CodexCheckpoint) {
+    this.files.set(file, { ...s, asked: new Set(s.asked), questions: new Map(structuredClone(s.questions)), open: new Map(s.open), calls: new Set(s.calls) })
+  }
+
   private state(file: string): FileState {
     let s = this.files.get(file)
     if (!s) {
-      s = { session: false, open: new Map(), calls: new Set(), items: false }
+      s = { session: false, asked: new Set(), questions: new Map(), open: new Map(), calls: new Set(), items: false }
       this.files.set(file, s)
     }
     return s
@@ -129,6 +148,7 @@ export class CodexReader implements Reader {
           for (const [id, how] of s.open) {
             if (how !== 'next-user') continue
             s.open.delete(id)
+            s.questions.delete(id)
             out.push({ kind: 'answered', id, at: t })
           }
           out.push({ kind: 'user', id: String(p.id ?? `u${offset}`), at: t, text: words })
@@ -138,8 +158,10 @@ export class CodexReader implements Reader {
         } else if ((p.type === 'function_call' || p.type === 'custom_tool_call') && QUESTION_TOOLS.has(p.name)) {
           const id = String(p.call_id ?? p.id ?? `q${offset}`)
           if (s.open.has(id)) continue
+          s.asked.add(id)
           s.open.set(id, p.name === 'request_user_input_async' ? 'next-user' : 'output')
           const items = questionItems(parseArgs(p.arguments ?? p.input))
+          s.questions.set(id, items)
           out.push({ kind: 'question', id, at: t, tool: p.name, items })
         } else if ((p.type === 'function_call' || p.type === 'custom_tool_call') && !NO_STEP.has(p.name)) {
           const id = String(p.call_id ?? p.id ?? `c${offset}`)
@@ -153,6 +175,7 @@ export class CodexReader implements Reader {
           if (s.calls.delete(id)) out.push({ kind: 'step-end', id, at: t, out: { file, offset }, drop: s.items || undefined })
           if (s.open.get(id) !== 'output') continue
           s.open.delete(id)
+          s.questions.delete(id)
           out.push({ kind: 'answered', id, at: t })
         }
       } else if (l.type === 'event_msg' && p.type === 'item_completed') {

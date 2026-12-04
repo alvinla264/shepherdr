@@ -1,0 +1,160 @@
+// Chats/startup/paging integration. All large fixtures run in CI only.
+import { describe, expect, test } from 'bun:test'
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { record, settledHistory } from './history-fixtures.ts'
+import type { HistoryKind } from '../server/live/readers/history-adapters.ts'
+
+const home = mkdtempSync(join(tmpdir(), 'mixed-history-startup-'))
+process.env.SHEPHERDR_HOME = home
+process.env.CLAUDE_CONFIG_DIR = join(home, '.claude')
+process.env.CODEX_HOME = join(home, '.codex')
+process.env.PI_CODING_AGENT_DIR = join(home, '.pi', 'agent')
+const { Chats } = await import('../server/live/chats.ts')
+const { FileHistory, HISTORY_RECENT } = await import('../server/live/readers/history.ts')
+const { historyAdapter } = await import('../server/live/readers/history-adapters.ts')
+const { findIn } = await import('../plugins/chat/days.ts')
+
+const files = (name: string) => ({
+  pi: join(process.env.PI_CODING_AGENT_DIR!, 'sessions', `${name}.jsonl`),
+  claude: join(process.env.CLAUDE_CONFIG_DIR!, 'projects', 'fixture', `${name}.jsonl`),
+  codex: join(process.env.CODEX_HOME!, 'sessions', `${name}.jsonl`),
+})
+function write(file: string, text: string) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
+const cache = join(home, 'cache', 'pi-history-v1')
+function chatsFor(records: Record<string, { kind: string; logs: string[] }>) {
+  const agents = {
+    record: (key: string) => records[key], status: () => 'idle', background: () => undefined,
+    reviewers: { list: () => [] }, sentLately: () => [], waiting: () => [], typedSince: () => [], failedLately: () => [],
+    holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined,
+  }
+  return new Chats(agents as never, (key) => key, () => 'You', cache)
+}
+
+describe('all chat CLI histories', () => {
+  test('one 2000-event window across Pi, Claude and Codex switches; older pages and search keep order and stable IDs', async () => {
+    const f = files('mixed')
+    const kinds: HistoryKind[] = ['pi', 'claude', 'codex']
+    const logs = kinds.map((kind) => f[kind])
+    for (const kind of kinds) write(f[kind], Array.from({ length: 1100 }, (_, i) => record(kind, `${kind}-${i}`, `${kind} entry ${i}`)).join(''))
+    const chats = chatsFor({ mixed: { kind: 'codex', logs } })
+    expect(chats.chat('mixed').messages).toEqual([])
+    expect(chats.chat('mixed').history?.rebuilding).toBe(true)
+    const current = await settledHistory(chats, 'mixed')
+    expect(current.messages.at(-1)?.text).toBe('codex entry 1099')
+    expect(current.messages.some((m) => m.text === 'pi entry 0')).toBe(false)
+    expect(current.messages.length).toBeLessThanOrEqual(HISTORY_RECENT)
+    const before = current.history!.before!
+    const generation = current.history!.generation
+    let cursor: string | undefined = before
+    const seen = new Set<string>()
+    let messages = current.messages
+    while (cursor) {
+      expect(seen.has(cursor)).toBe(false)
+      seen.add(cursor)
+      const page = await chats.older('mixed', cursor)
+      expect(page.reset).toBeUndefined()
+      expect(page.generation).toBe(generation)
+      messages = [...page.messages, ...messages]
+      cursor = page.before
+    }
+    expect(messages.map((m) => m.text)).toEqual(kinds.flatMap((kind) => Array.from({ length: 1100 }, (_, i) => `${kind} entry ${i}`)))
+    expect(new Set(messages.map((m) => m.id)).size).toBe(messages.length)
+    expect(findIn(messages, 'claude entry 20')).toContain('claude-20')
+    expect((await chats.older('mixed', before)).messages).toEqual((await chats.older('mixed', before)).messages)
+    expect(chats.chat('mixed').messages).toEqual(current.messages)
+    const warm = chatsFor({ mixed: { kind: 'codex', logs } })
+    expect((await settledHistory(warm, 'mixed')).messages).toEqual(current.messages)
+    write(f.claude, record('claude', 'replacement', 'Rewritten middle session'))
+    expect((await chats.older('mixed', before)).reset).toBe(true)
+    await settledHistory(chats, 'mixed')
+  })
+
+  for (const kind of ['claude', 'codex'] as const) test(`${kind}: a 54 MiB rebuild never blocks another chat's independent warm cache`, async () => {
+    const large = files(`large-${kind}`)[kind], small = files(`small-${kind}`)[kind]
+    const padding = (JSON.stringify({ type: 'bookkeeping', data: 'x'.repeat((1 << 20) - 100) }) + '\n').repeat(54)
+    write(large, record(kind, 'old', 'Before') + padding)
+    write(small, record(kind, 'small', 'Independent'))
+    const dir = join(dirname(cache), `${kind}-history-v1`)
+    for (const file of [large, small]) {
+      const h = new FileHistory(file, dir, historyAdapter(kind)!)
+      while (h.behind) h.step()
+    }
+    write(large, record(kind, 'new', 'After!') + padding + record(kind, 'latest', 'Latest'))
+    const chats = chatsFor({ large: { kind, logs: [large] }, small: { kind, logs: [small] } })
+    expect(chats.chat('large').messages).toEqual([])
+    expect(chats.chat('small').messages).toEqual([])
+    expect((await settledHistory(chats, 'small')).messages.map((m) => m.text)).toEqual(['Independent'])
+    expect(chats.chat('large').history?.rebuilding).toBe(true)
+    expect((await settledHistory(chats, 'large')).messages.map((m) => m.text)).toEqual(['After!', 'Latest'])
+    write(large, record(kind, 'truncated', 'Truncated'))
+    expect(chats.chat('large').messages).toEqual([])
+    expect(chats.chat('small').messages.map((m) => m.text)).toEqual(['Independent'])
+    await settledHistory(chats, 'large')
+  }, 30_000)
+
+  test('a concurrent page rewrite clears both the file and the chat aggregate before publishing current events', async () => {
+    const file = files('page-race').codex
+    write(file, Array.from({ length: 2200 }, (_, i) => record('codex', `old-${i}`, `Old ${i}`)).join(''))
+    const chats = chatsFor({ race: { kind: 'codex', logs: [file] } })
+    const current = await settledHistory(chats, 'race')
+    const page = chats.older('race', current.history!.before!)
+    write(file, record('codex', 'replacement', 'Current generation'))
+    expect((await page).reset).toBe(true)
+    expect(chats.chat('race').messages).toEqual([])
+    expect((await settledHistory(chats, 'race')).messages.map((m) => m.text)).toEqual(['Current generation'])
+  })
+
+  test('Claude split reply append keeps ordering, IDs, token totals, question answers and pending turns', async () => {
+    const file = files('split').claude
+    const row = (v: object) => JSON.stringify({ timestamp: '2025-01-01T00:00:00Z', ...v }) + '\n'
+    write(file, record('claude', 'u', 'Please help') + row({ type: 'assistant', message: { id: 'reply', content: [{ type: 'text', text: 'First' }, { type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] } }], usage: { input_tokens: 3 } } }))
+    const chats = chatsFor({ split: { kind: 'claude', logs: [file] } })
+    const first = await settledHistory(chats, 'split')
+    expect(first.messages.find((m) => m.id === 'reply')?.text).toBe('First')
+    expect(chats.openQuestion('split')?.id).toBe('q')
+    expect(chats.turnOver('split')).toBe(false)
+    appendFileSync(file, record('claude', 'mid', 'Mid-turn') + row({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q', content: 'A' }] } }) + row({ type: 'assistant', message: { id: 'reply', content: [{ type: 'text', text: 'Second' }], usage: { input_tokens: 3, output_tokens: 2 }, stop_reason: 'end_turn' } }))
+    expect(chats.chat('split').messages).toEqual([])
+    const last = await settledHistory(chats, 'split')
+    expect(last.messages.filter((m) => m.text).map((m) => [m.id, m.text])).toEqual([['u', 'Please help'], ['reply', 'First\n\nSecond'], ['mid', 'Mid-turn']])
+    expect(chats.tokens('split')).toBe(5)
+    expect(chats.openQuestion('split')).toBeUndefined()
+    expect(last.messages.find((m) => m.question?.id === 'q')?.question?.sent).toBe(-1)
+    expect(chats.turnOver('split')).toBe(true)
+  })
+
+  test('a Codex question before the recent window remains pending, and an answer on a later page settles it', async () => {
+    const file = files('old-question').codex
+    const row = (v: object) => JSON.stringify({ timestamp: '2025-01-01T00:00:00Z', ...v }) + '\n'
+    const question = row({ type: 'response_item', payload: { type: 'function_call', name: 'request_user_input', call_id: 'old-q', arguments: '{"questions":[{"question":"Keep the API?"}]}' } })
+    const padding = Array.from({ length: 2100 }, (_, i) => record('codex', `a-${i}`, `Progress ${i}`, true)).join('')
+    write(file, question + padding)
+    const chats = chatsFor({ question: { kind: 'codex', logs: [file] } })
+    await settledHistory(chats, 'question')
+    expect(chats.openQuestion('question')?.id).toBe('old-q')
+    appendFileSync(file, row({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'old-q', output: 'yes' } }))
+    const current = await settledHistory(chats, 'question')
+    expect(chats.openQuestion('question')).toBeUndefined()
+    let cursor = current.history!.before
+    let found = false
+    while (cursor) {
+      const page = await chats.older('question', cursor)
+      const q = page.messages.find((m) => m.question?.id === 'old-q')
+      if (q) { expect(q.question?.sent).toBe(-1); found = true }
+      cursor = page.before
+    }
+    expect(found).toBe(true)
+  })
+
+  test('handoff reads first human constraints on demand, not just the capped recent window', async () => {
+    const file = files('handoff').codex
+    write(file, record('codex', 'brief', 'The brief') + record('codex', 'constraint', 'Keep the original API. '.repeat(60)) + Array.from({ length: 2200 }, (_, i) => record('codex', `later-${i}`, `Later ${i}`)).join(''))
+    const chats = chatsFor({ handoff: { kind: 'codex', logs: [file] } })
+    const current = await settledHistory(chats, 'handoff')
+    expect(current.messages.some((m) => m.id === 'constraint')).toBe(false)
+    expect(await chats.firstHuman('handoff', 'The brief')).toStartWith('Keep the original API.')
+    expect(chats.chat('handoff').messages).toEqual(current.messages)
+  })
+})

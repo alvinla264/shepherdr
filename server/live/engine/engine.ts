@@ -22,7 +22,7 @@ import { hidden, ROUTING_FAILURE, type Agents, type Spec } from '../agents.ts'
 import type { Chats } from '../chats.ts'
 import { HOST, placeId, type Places, type Space } from '../places.ts'
 import { privatePrompt, goLine, handOverLine, restartLine, resumedLine, settingsBlock, prNewsLine, queuedLine, splitBrief, taskFirst, taskPrompt, finalNoteAsk } from '../prompts.ts'
-import { cap, HANDOFF_CAPS, humanFirst, redact, statusFacts, type Handoff, type HandoffNote } from '../handoff.ts'
+import { cap, HANDOFF_CAPS, redact, statusFacts, type Handoff, type HandoffNote } from '../handoff.ts'
 import { inMins, type Retry } from '../retry.ts'
 import { pastTimes } from '../estimates.ts'
 import { CLI_NAME, kindOf, type Settings } from '../settings.ts'
@@ -1298,7 +1298,7 @@ export class Engine extends Emitter<Events> {
     const brief = taskFirst(t)
     return {
       brief,
-      human: humanFirst(this.chats.chat(key).messages, brief.trim()),
+      human: await this.chats.firstHuman(key, brief.trim()),
       note: t.handoff,
       commits: await out('log', '--oneline', `${t.base}..HEAD`),
       changes: await out('status', '--short'),

@@ -14,6 +14,7 @@ export const { writeJson } = await import('../server/store.ts')
 export const { fakeHerdr } = await import('./fake-herdr.ts')
 export const G = await import('../server/live/engine/git.ts')
 export type Said = import('../server/live/readers/hooks.ts').Said
+const { humanFirst } = await import('../server/live/handoff.ts')
 
 export const sh = (cmd: string, cwd: string) => execSync(cmd, { cwd, shell: '/bin/sh', encoding: 'utf8' }).trim()
 
@@ -100,6 +101,7 @@ export function world(herdr?: ReturnType<typeof fakeHerdr>, o: { boot?: string; 
     menu: (key: string) => (status[key] === 'blocked' ? { title: 'Allow: rm -rf build' } : undefined),
     forget: (key: string) => forgot.push(`chat ${key}`),
     chat: () => ({ messages: chat.messages ?? [] }),
+    firstHuman: async (_key: string, skip?: string) => humanFirst((chat.messages ?? []).map((m, i) => ({ ...m, id: String(i) })) as never, skip),
   }
   const places = new Places()
   const settings = new Settings()
