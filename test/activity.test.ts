@@ -243,6 +243,7 @@ describe('codex reader: steps and background work', () => {
 })
 
 /* ---------- a chat built from a log ---------- */
+import { settledHistory } from './history-fixtures.ts'
 
 function world(kind: 'claude' | 'codex', status: () => string, runs: () => string | undefined = () => undefined) {
   const dir = mkdtempSync(join(tmpdir(), 'shep-act-log-'))
@@ -270,7 +271,7 @@ function world(kind: 'claude' | 'codex', status: () => string, runs: () => strin
 }
 
 describe('a chat from its log', () => {
-  test('a turn’s rows sit just before its last reply; its steps and output come when asked', () => {
+  test('a turn’s rows sit just before its last reply; its steps and output come when asked', async () => {
     let st = 'working'
     const w = world('claude', () => st)
     w.add(
@@ -281,12 +282,12 @@ describe('a chat from its log', () => {
       use('a3', 'toolu_2', 'Edit', { file_path: '/work/app/a.ts', old_string: 'x', new_string: 'y' }),
     )
     // the turn runs: its step on now
-    let c = w.chats.chat('T-1/Agent')
+    let c = await settledHistory(w.chats, 'T-1/Agent')
     expect(c.live).toMatchObject({ steps: 2, now: { id: 'toolu_2', kind: 'edit', doing: 'Editing a.ts' } })
     expect(c.messages.some((m) => m.activity)).toBe(false)
     w.add(result('u3', 'toolu_2', 'ok', { structuredPatch: [{ oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: ['-x', '+y'] }] }), said('a4', 'msg_r2', { type: 'text', text: 'Fixed.' }, 'end_turn'), turnEnd('s1'))
     st = 'idle'
-    c = w.chats.chat('T-1/Agent')
+    c = await settledHistory(w.chats, 'T-1/Agent')
     expect(c.live).toBeUndefined()
     const at = c.messages.findIndex((m) => m.activity)
     expect(c.messages.map((m) => m.text ?? 'activity')).toEqual(['Fix the test', 'Looking.', 'activity', 'Fixed.'])
@@ -295,17 +296,17 @@ describe('a chat from its log', () => {
       ['Ran tests: 1 failed', undefined, undefined, undefined],
       ['Edited a.ts', undefined, 1, 1],
     ])
-    const steps = w.chats.activity({ chat: 'T-1/Agent', what: 'turn', id: a.id })
+    const steps = await w.chats.activity({ chat: 'T-1/Agent', what: 'turn', id: a.id })
     expect('steps' in steps && steps.steps.map((s) => [s.kind, s.title, s.detail, s.output])).toEqual([
       ['run', 'Ran tests', 'bun test', true],
       ['edit', 'Edited a.ts', '/work/app/a.ts', true],
     ])
-    expect(w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_1' })).toEqual({ output: '1 fail\nexpected 2' })
+    expect(await w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_1' })).toEqual({ output: '1 fail\nexpected 2' })
     // an edit's output is its diff
-    expect(w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_2' })).toEqual({ output: '@@ -3,1 +3,1 @@\n-x\n+y' })
+    expect(await w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_2' })).toEqual({ output: '@@ -3,1 +3,1 @@\n-x\n+y' })
   })
 
-  test('news it answered with nothing shows no line', () => {
+  test('news it answered with nothing shows no line', async () => {
     const w = world('claude', () => 'idle')
     w.add(
       user('u1', '<shepherdr><heartbeat>Look around.</heartbeat></shepherdr>', { origin: { kind: 'human' } }),
@@ -314,10 +315,10 @@ describe('a chat from its log', () => {
       said('a2', 'msg_r1', { type: 'text', text: '<no-reply>nothing to do</no-reply>' }, 'end_turn'),
       turnEnd('s1'),
     )
-    expect(w.chats.chat('p:x').messages.filter((m) => m.activity)).toEqual([])
+    expect((await settledHistory(w.chats, 'p:x')).messages.filter((m) => m.activity)).toEqual([])
   })
 
-  test('background work shows while it runs, with what each does now, and opens to its steps or output', () => {
+  test('background work shows while it runs, with what each does now, and opens to its steps or output', async () => {
     let runs: string | undefined = 'agents'
     const w = world('claude', () => 'idle', () => runs)
     const sub = join(w.dir, S, 'subagents')
@@ -334,13 +335,13 @@ describe('a chat from its log', () => {
       said('a3', 'msg_r1', { type: 'text', text: 'Both run.' }, 'end_turn'),
       turnEnd('s1'),
     )
-    const c = w.chats.chat('T-2/Agent')
+    const c = await settledHistory(w.chats, 'T-2/Agent')
     expect(c.jobs?.map((j) => [j.kind, j.title, j.now, j.more])).toEqual([
       ['shell', 'Running tests', '✓ mute keeps the call', 'output'],
       ['agent', 'Review the mute fix', 'Reading call.ts', 'steps'],
     ])
-    expect(w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'bsh1' })).toEqual({ output: '✓ starts a call\n✓ mute keeps the call' })
-    const steps = w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'ag1' })
+    expect(await w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'bsh1' })).toEqual({ output: '✓ starts a call\n✓ mute keeps the call' })
+    const steps = await w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'ag1' })
     expect('steps' in steps && steps.steps.map((s) => s.title)).toEqual(['Read call.ts'])
     // a push only when something changed
     expect(w.chats.jobsChanged('T-2/Agent')).toBe(true)
@@ -361,21 +362,19 @@ describe('a long chat log', () => {
     for (let i = 0; i < 600; i++) w.add(user(`u${i}`, `prompt ${i}`, typed), said(`a${i}`, `msg_${i}`, { type: 'text', text: `reply ${i} ${pad}` }, 'end_turn'))
     let ticks = 0
     const tick = setInterval(() => ticks++, 0)
-    const done = new Promise<void>((r) => (w.chats.onRead = () => r()))
     expect(w.chats.pull('T-1/Agent')).toBe(true)
-    // the first pull read only a piece
-    const first = w.chats.chat('T-1/Agent').messages.length
-    expect(first).toBeGreaterThan(0)
-    expect(first).toBeLessThan(1200)
-    await done
+    // Startup only schedules work. No unverified beginning of the old log is shown as recent.
+    expect(w.chats.chat('T-1/Agent').messages).toEqual([])
+    const c = await settledHistory(w.chats, 'T-1/Agent')
     clearInterval(tick)
     expect(ticks).toBeGreaterThan(1)
-    const msgs = w.chats.chat('T-1/Agent').messages
-    expect(msgs).toHaveLength(1200)
+    const msgs = c.messages
+    expect(msgs.length).toBeLessThan(1200)
+    expect(c.history?.before).toBeDefined()
     expect(msgs.at(-1)?.text).toStartWith('reply 599 ')
     // what it writes next is read as before
     w.add(user('u600', 'one more', typed))
     expect(w.chats.pull('T-1/Agent')).toBe(true)
-    expect(w.chats.chat('T-1/Agent').messages.at(-1)?.text).toBe('one more')
+    expect((await settledHistory(w.chats, 'T-1/Agent')).messages.at(-1)?.text).toBe('one more')
   })
 })

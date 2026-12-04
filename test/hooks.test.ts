@@ -11,6 +11,7 @@ process.env.SHEPHERDR_HOME ??= mkdtempSync(join(tmpdir(), 'shep-hooks-'))
 const { foldHook, hookSettings, HookLogs, HOOK_EVENTS, pickHook, record } = await import('../server/live/readers/hooks.ts')
 const { Agents, statusFrom } = await import('../server/live/agents.ts')
 const { Chats } = await import('../server/live/chats.ts')
+const { settledHistory } = await import('./history-fixtures.ts')
 type Said = import('../server/live/readers/hooks.ts').Said
 
 const SAMPLES = join(import.meta.dir, 'samples')
@@ -283,13 +284,15 @@ describe('a turn cut short runs no hook: its transcript says it is over', () => 
     record(events, INPUTS[16], at('2026-10-25T22:36:26.440Z'))
     record(events, INPUTS[17], at('2026-10-25T22:36:27.700Z'))
     record(events, INPUTS[18], at('2026-10-25T22:36:27.720Z'))
-    const { a, key } = oneAgent(events, log, 'blocked')
+    const { a, key, chats } = oneAgent(events, log, 'blocked')
+    await settledHistory(chats, key)
     expect(a.status(key)).toBe('blocked')
     expect(a.said(key)?.kind).toBe('permission')
     // you said no: the tool result, the interrupt, the turn's end, and not one hook
     appendFileSync(log, `${lines.slice(6).join('\n')}\n`)
     a.live.get('t-9')!.agent_status = 'idle'
     // read again a moment later
+    await settledHistory(chats, key)
     await Bun.sleep(300)
     expect(a.status(key)).toBe('idle')
     expect(a.said(key)?.kind).toBeUndefined()
@@ -332,15 +335,19 @@ describe('what it has not read yet', () => {
       record: () => ({ key: 'T-9/Agent', name: 't-9', kind: 'claude', cwd: '/x', workspace: 'w', logs: [log], started: 0 }),
       waiting: () => waiting,
       typedSince: (_k: string, at: number) => typed.filter((o) => o.at > at),
+      status: () => 'working', sentLately: () => [], failedLately: () => [], holdOf: () => undefined, info: () => undefined,
+      background: () => undefined, reviewers: { list: () => [] }, runtime: () => undefined, runtimeHook: () => undefined,
     }
     const chats = new Chats(agents as never, (k) => k, () => 'Elias')
     // typed in mid-turn, not taken in yet; a reaction and Shepherdr's hidden news don't count
+    await settledHistory(chats, 'T-9/Agent')
     expect(words(chats.unseen('T-9/Agent'))).toEqual(['Also add a line to the README'])
     // it took it in at its next step: the log has it
     appendFileSync(
       log,
       `${JSON.stringify({ type: 'attachment', uuid: 'q1', isSidechain: false, timestamp: new Date(turn + 2500).toISOString(), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Also add a line to the README', timestamp: new Date(turn + 2500).toISOString() } })}\n`,
     )
+    await settledHistory(chats, 'T-9/Agent')
     expect(chats.unseen('T-9/Agent')).toEqual([])
     // one still waiting for the agent to take it
     waiting = [{ id: '5', key: 'T-9/Agent', text: 'And merge after', at: turn + 3000 }]

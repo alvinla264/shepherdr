@@ -2,7 +2,8 @@
 // marked; the arrows (or Enter and Shift+Enter) step through them, each one brought into view (opened, if folded) and
 // lit up. Esc or the x closes it.
 import { useEffect, useMemo, useRef } from 'react'
-import { getState, setUI, useStore, useUI } from '@client/kernel.ts'
+import { getState, setUI, useUI } from '@client/kernel.ts'
+import type { Message } from '@shared/types.ts'
 import { DownIcon, ic, IconButton, roundBtn, SearchIcon, XIcon } from '@client/ui.tsx'
 import { findIn } from './days.ts'
 import { jumpTo } from './reply.ts'
@@ -38,9 +39,9 @@ function mark(chat: string, q: string) {
   reg.set('find', new H(...ranges))
 }
 
-export function FindBar({ chatKey }: { chatKey: string }) {
+export function FindBar({ chatKey, messages, searching = false, error }: { chatKey: string; messages: Message[]; searching?: boolean; error?: string }) {
   const f = useUI((u) => (u.find?.chat === chatKey ? u.find : null))
-  const msgs = useStore((s) => s.chats[chatKey]?.messages)
+  const msgs = messages
   const input = useRef<HTMLInputElement>(null)
   const q = f?.q ?? ''
   const found = useMemo(() => findIn(msgs ?? [], q), [msgs, q])
@@ -101,7 +102,7 @@ export function FindBar({ chatKey }: { chatKey: string }) {
         />
         {q.trim() ? (
           <span role="status" className="shrink-0 px-1 text-[0.75rem] whitespace-nowrap text-fg2 tabular-nums phone:text-[0.8125rem]">
-            {found.length ? `${pos + 1} of ${found.length}` : 'No matches'}
+            {error ? 'Search incomplete' : searching ? 'Searching history…' : found.length ? `${pos + 1} of ${found.length}` : 'No matches'}
           </span>
         ) : null}
         <IconButton label="Older match" disabled={found.length < 2} className={roundBtn} onClick={() => step(1)}>

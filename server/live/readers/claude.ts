@@ -23,6 +23,7 @@ interface FileState {
   /** questions shown, and those still waiting for their answer */
   asked: Set<string>
   open: Set<string>
+  questions: Map<string, CliQuestionItem[]>
   /** the turn-end for the current turn was sent (end_turn and turn_duration both mark it; send one); the next turn's
    *  start is sent once, too */
   ended: boolean
@@ -33,6 +34,16 @@ interface FileState {
   seen: Set<string>
   /** the folder its background shells write their output to, learned from one */
   tasks?: string
+}
+
+/** JSON-safe continuation at a complete JSONL record, not a turn boundary. */
+export interface ClaudeCheckpoint extends Omit<FileState, 'replies' | 'asked' | 'open' | 'steps' | 'seen' | 'questions'> {
+  replies: [string, string[]][]
+  asked: string[]
+  open: string[]
+  questions: [string, CliQuestionItem[]][]
+  steps: [string, { tool: string; title: string; test?: boolean }][]
+  seen: string[]
 }
 
 /** steps remembered as not over: one cut off (Esc) never gets its result */
@@ -143,10 +154,19 @@ export class ClaudeReader implements Reader {
     this.files.delete(file)
   }
 
+  checkpoint(file: string): ClaudeCheckpoint {
+    const s = this.state(file)
+    return { ...s, replies: [...s.replies].map(([id, text]) => [id, [...text]]), asked: [...s.asked], open: [...s.open], questions: structuredClone([...s.questions]), steps: [...s.steps].map(([id, step]) => [id, { ...step }]), seen: [...s.seen], command: s.command && { ...s.command } }
+  }
+
+  restore(file: string, s: ClaudeCheckpoint) {
+    this.files.set(file, { ...s, replies: new Map(s.replies.map(([id, text]) => [id, [...text]])), asked: new Set(s.asked), open: new Set(s.open), questions: new Map(structuredClone(s.questions)), steps: new Map(s.steps.map(([id, step]) => [id, { ...step }])), seen: new Set(s.seen), command: s.command && { ...s.command } })
+  }
+
   private state(file: string): FileState {
     let s = this.files.get(file)
     if (!s) {
-      s = { session: false, replies: new Map(), asked: new Set(), open: new Set(), ended: true, steps: new Map(), seen: new Set() }
+      s = { session: false, replies: new Map(), asked: new Set(), open: new Set(), questions: new Map(), ended: true, steps: new Map(), seen: new Set() }
       this.files.set(file, s)
     }
     return s
@@ -177,7 +197,7 @@ export class ClaudeReader implements Reader {
 
     for (const { text, offset } of lines) {
       // skip the big bookkeeping lines without parsing them
-      if (s.session && !/"type":\s*"(user|assistant|system|queued_command)"/.test(text)) continue
+      if (s.session && !/"type":\s*"(user|assistant|system|attachment|queued_command)"/.test(text)) continue
       const l = parseLine(text)
       if (!l || typeof l !== 'object') continue
       const t = timeOf(l)
@@ -202,6 +222,7 @@ export class ClaudeReader implements Reader {
           for (const b of c) {
             if (b?.type === 'tool_result' && s.open.has(b.tool_use_id)) {
               s.open.delete(b.tool_use_id)
+              s.questions.delete(b.tool_use_id)
               out.push({ kind: 'answered', id: b.tool_use_id, at: t })
             }
           }
@@ -267,7 +288,9 @@ export class ClaudeReader implements Reader {
           if (b?.type !== 'tool_use' || b.name !== 'AskUserQuestion' || s.asked.has(b.id)) continue
           s.asked.add(b.id)
           s.open.add(b.id)
-          out.push({ kind: 'question', id: String(b.id), at: t, tool: 'AskUserQuestion', items: questionItems(b.input) })
+          const items = questionItems(b.input)
+          s.questions.set(String(b.id), items)
+          out.push({ kind: 'question', id: String(b.id), at: t, tool: 'AskUserQuestion', items })
         }
         // the reply's text line carries the final stop reason; turn_duration (below) covers replies without text
         if (m.stop_reason === 'end_turn' && texts.length) turnEnd(`turn-${id}`, t)

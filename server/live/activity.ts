@@ -46,64 +46,92 @@ export const shown = ({ where, ...s }: StepRec): Step => ({ ...s, output: !!wher
  * CLI marks no turns) and ends at its turn-end, the next turn's start or a new session. A step-end with `drop` takes its
  * stand-in step away. Background work is what started and has not said it is over, in the session it runs in now.
  */
-export function activityOf(ev: LogEvent[]): { turns: Turn[]; open?: Turn; jobs: JobRec[] } {
-  const turns: Turn[] = []
-  let cur: Turn | undefined
-  const byId = new Map<string, { t: Turn; s: StepRec }>()
-  const jobs = new Map<string, JobRec>()
-  const close = (at?: number) => {
-    if (!cur) return
-    cur.end = at ?? Math.max(cur.at, ...cur.steps.map((s) => s.end ?? s.at))
-    turns.push(cur)
-    cur = undefined
+export interface ActivityState { turns: Turn[]; open?: Turn; jobs: JobRec[] }
+
+/** Incremental derived activity, separate from the bounded transcript-event window. */
+export class ActivityFold {
+  private turns: Turn[]
+  private cur?: Turn
+  private byId = new Map<string, { t: Turn; s: StepRec }>()
+  private jobs: Map<string, JobRec>
+
+  constructor(state: ActivityState = { turns: [], jobs: [] }) {
+    this.turns = state.turns
+    this.cur = state.open
+    this.jobs = new Map(state.jobs.map((j) => [j.id, j]))
+    for (const t of [...this.turns, ...(this.cur ? [this.cur] : [])]) for (const s of t.steps) this.byId.set(s.id, { t, s })
   }
-  for (const e of ev) {
-    switch (e.kind) {
-      case 'session':
-        close()
-        jobs.clear()
-        break
-      case 'turn-start':
-        close(e.at)
-        cur = { id: e.id, at: e.at, steps: [] }
-        break
-      case 'turn-end':
-        if (cur) close(e.at)
-        break
-      case 'user':
-        if (cur && !cur.asked && !cur.steps.length) cur.asked = e.id
-        break
-      case 'agent':
-        if (cur) cur.reply = e.id
-        break
-      case 'step': {
-        if (byId.has(e.id)) break
-        cur ??= { id: `turn-${e.id}`, at: e.at, steps: [] }
-        const { kind: _k, step, out, ...rest } = e
-        const s: StepRec = { ...rest, kind: step, where: out }
-        cur.steps.push(s)
-        byId.set(e.id, { t: cur, s })
-        break
+
+  private close(at?: number) {
+    if (!this.cur) return
+    this.cur.end = at ?? this.cur.steps.reduce((at, s) => Math.max(at, s.end ?? s.at), this.cur.at)
+    this.turns.push(this.cur)
+    this.cur = undefined
+  }
+
+  add(ev: LogEvent[]) {
+    for (const e of ev) {
+      switch (e.kind) {
+        case 'session':
+          this.close()
+          this.jobs.clear()
+          break
+        case 'turn-start':
+          this.close(e.at)
+          this.cur = { id: e.id, at: e.at, steps: [] }
+          break
+        case 'turn-end':
+          if (this.cur) this.close(e.at)
+          break
+        case 'user':
+          if (this.cur && !this.cur.asked && !this.cur.steps.length) this.cur.asked = e.id
+          break
+        case 'agent':
+          if (this.cur) this.cur.reply = e.id
+          break
+        case 'step': {
+          if (this.byId.has(e.id)) break
+          this.cur ??= { id: `turn-${e.id}`, at: e.at, steps: [] }
+          const { kind: _k, step, out, ...rest } = e
+          const s: StepRec = { ...rest, kind: step, where: out }
+          this.cur.steps.push(s)
+          this.byId.set(e.id, { t: this.cur, s })
+          break
+        }
+        case 'step-end': {
+          const x = this.byId.get(e.id)
+          if (!x) break
+          if (e.drop) {
+            x.t.steps.splice(x.t.steps.indexOf(x.s), 1)
+            this.byId.delete(e.id)
+          } else Object.assign(x.s, { end: e.at, failed: e.failed, where: e.out ?? x.s.where }, e.result ? { result: e.result } : {})
+          break
+        }
+        case 'job':
+          this.jobs.set(e.id, { id: e.id, kind: e.job, title: e.title, at: e.at, log: e.log, output: e.output, more: e.log ? 'steps' : e.output ? 'output' : undefined })
+          break
+        case 'job-end':
+          this.jobs.delete(e.id)
+          break
       }
-      case 'step-end': {
-        const x = byId.get(e.id)
-        if (!x) break
-        if (e.drop) {
-          x.t.steps.splice(x.t.steps.indexOf(x.s), 1)
-          byId.delete(e.id)
-        } else Object.assign(x.s, { end: e.at, failed: e.failed, where: e.out ?? x.s.where }, e.result ? { result: e.result } : {})
-        break
-      }
-      case 'job':
-        jobs.set(e.id, { id: e.id, kind: e.job, title: e.title, at: e.at, log: e.log, output: e.output, more: e.log ? 'steps' : e.output ? 'output' : undefined })
-        break
-      case 'job-end':
-        jobs.delete(e.id)
-        break
     }
+    return this
   }
-  return { turns, open: cur, jobs: [...jobs.values()] }
+
+  /** Closed turns only belong here while a visible reply/prompt (or a requested activity) refers to them.
+   * The active turn and running jobs are never evicted just because their source records left the recent cap. */
+  retain(ids: Set<string>, turn?: string) {
+    this.turns = this.turns.filter((t) => {
+      if (t.id === turn || (turn && t.steps.some((s) => s.id === turn)) || (t.reply && ids.has(t.reply)) || (t.asked && ids.has(t.asked))) return true
+      for (const s of t.steps) this.byId.delete(s.id)
+      return false
+    })
+  }
+
+  result(): ActivityState { return { turns: this.turns, open: this.cur, jobs: [...this.jobs.values()] } }
 }
+
+export function activityOf(ev: LogEvent[]): ActivityState { return new ActivityFold().add(ev).result() }
 
 /* ---------- reading what was left in files ---------- */
 
@@ -192,7 +220,11 @@ function diffOf(r: Json): string | undefined {
 /** a step's raw output, from the log line that holds it: Claude Code's tool result, Codex's item or call output */
 export function outputAt(where: OutputAt, id: string): string | undefined {
   const raw = lineAt(where.file, where.offset)
-  if (!raw) return undefined
+  return raw ? outputOf(raw, id) : undefined
+}
+
+/** Decode a complete validated record; file ownership/validation belongs to the caller. */
+export function outputOf(raw: string, id: string): string | undefined {
   let l: Json
   try {
     l = JSON.parse(raw)

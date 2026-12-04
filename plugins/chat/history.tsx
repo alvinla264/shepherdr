@@ -14,7 +14,7 @@ function merge(pages: Pages | undefined, recent: Message[]): Message[] {
 }
 
 /** Older pages belong to this open view, not the server's recent-event window or a persisted store. */
-export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
+export function useHistory(chat: Chat, searching = false): { chat: Chat; controls: ReactNode; searching: boolean; searchError?: string } {
   const history = chat.history
   const generation = history?.generation ?? ''
   const [pages, setPages] = useState<Pages>({ generation, messages: [], transcripts: new Set(), loaded: false })
@@ -87,11 +87,21 @@ export function useHistory(chat: Chat): { chat: Chat; controls: ReactNode } {
     return () => el.removeEventListener('scroll', scroll)
   }, [chat.key, !!history])
 
-  if (!history) return { chat, controls: null }
-  const messages = merge(current, chat.messages)
   const changed = stale === generation
+  // Search is an explicit request for older history too. Walk the same validated cursors rather than silently
+  // reporting "No matches" for a word that lies outside the startup window. Pages remain view-local.
+  useEffect(() => {
+    if (!searching || !before || loading || error || history?.error || changed) return
+    const timer = setTimeout(() => loadRef.current(), 200)
+    return () => clearTimeout(timer)
+  }, [searching, before, loading, error, history?.error, changed])
+
+  if (!history) return { chat, controls: null, searching: false }
+  const messages = merge(current, chat.messages)
   return {
     chat: { ...chat, messages: changed ? [] : messages },
+    searching: searching && !!(before || loading || history.rebuilding || changed),
+    searchError: history.error || error || undefined,
     controls: <div ref={head} data-history className="mx-auto flex w-full max-w-read flex-col items-center gap-2 px-5 pt-3 text-[0.8125rem] text-fg2">
       {history.rebuilding || changed ? <p role="status">Rebuilding history… Showing verified messages as they load.</p> : null}
       {history.error || error ? <p role="status">{history.error || error}</p> : null}

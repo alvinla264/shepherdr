@@ -2966,12 +2966,13 @@ function StickToBottom({ chatKey, children }: { chatKey: string; children: React
 function ChatView({ chatKey, placeholder, unreachable }: { chatKey: string; placeholder: string; unreachable?: string }) {
   const from = useStore((s) => chatName(s.snap!, chatKey))
   const chat = useChat(chatKey)
-  const history = useHistory(chat ?? { key: chatKey, cli: 'Claude Code', messages: [] })
+  const searching = useUI((u) => u.find?.chat === chatKey && !!u.find.q.trim())
+  const history = useHistory(chat ?? { key: chatKey, cli: 'Claude Code', messages: [] }, searching)
   const override = useUI((u) => registry.chatBody.find((b) => b.when(u, chatKey)))
   if (override) return <override.View chatKey={chatKey} />
   return (
     <DropFiles chatKey={chatKey}>
-      <FindBar chatKey={chatKey} />
+      <FindBar chatKey={chatKey} messages={history.chat.messages} searching={history.searching} error={history.searchError} />
       <StickToBottom key={chatKey} chatKey={chatKey}>
         {unreachable ? (
           <div className="mx-auto w-full max-w-read px-5 pt-4">

@@ -38,6 +38,34 @@ describe('disposable Pi history', () => {
     expect(warm.tokens).toBe(14)
   })
 
+  test('a long human-owned pending turn recovers flow beyond the cap without changing the Pi v1 cache shape', () => {
+    const { file, cache } = fixture()
+    const progress = Array.from({ length: 2200 }, (_, i) => JSON.stringify({ type: 'message', id: `a${i}`, message: { role: 'assistant', content: '', stopReason: 'toolUse', usage: { totalTokens: 1 } } }) + '\n').join('')
+    writeFileSync(file, line('human', 'Original human request') + progress)
+    const cold = new PiHistory(file, cache)
+    finish(cold)
+    expect(cold.recent).toHaveLength(PI_RECENT)
+    expect(cold.context?.flow).toMatchObject({ start: { id: 'start-human' }, human: true })
+    const entry = JSON.parse(readFileSync(join(cache, readdirSync(cache)[0]!), 'utf8'))
+    const payload = JSON.parse(entry.payload)
+    expect(payload.context).toBeUndefined()
+    expect(payload.owners).toBeUndefined()
+    expect(payload.reader).toBeUndefined()
+    expect(payload.state).toEqual({ session: false, ended: false })
+    const warm = new PiHistory(file, cache)
+    warm.step()
+    expect(warm.recent).toHaveLength(PI_RECENT) // verified messages first, while extra flow context rebuilds
+    expect(warm.rebuilding).toBe(true)
+    finish(warm)
+    expect(warm.context?.flow).toMatchObject({ start: { id: 'start-human' }, human: true })
+    const parsed = warm.parsedBytes
+    const tail = JSON.stringify({ type: 'message', id: 'tail', message: { role: 'assistant', content: 'Still working', stopReason: 'toolUse' } }) + '\n'
+    appendFileSync(file, tail)
+    warm.refresh(); finish(warm)
+    expect(warm.parsedBytes - parsed).toBe(Buffer.byteLength(tail))
+    expect(warm.context?.flow.human).toBe(true)
+  })
+
   test('a 54 MiB in-place rewrite invalidates only its own cache, including restored mtime', () => {
     const a = fixture(), b = fixture()
     const padding = JSON.stringify({ type: 'message', message: { role: 'toolResult', content: 'x'.repeat((1 << 20) - 100) } }) + '\n'

@@ -1,6 +1,7 @@
 # Pi transcript history cache
 
 Transcripts remain authoritative. This is a new disposable local cache, not a migration of chat logs or agent records.
+The shared implementation and Claude Code/Codex checkpoint invariants are in [Chat history caches](chat-history-cache.md).
 
 ## File-local schema and validation
 
@@ -32,8 +33,8 @@ validation reuses a valid prefix/checkpoint and parses only its new tail. Totals
 verified. Incomplete final lines are not parsed, and are reread from their start after append. A file change during
 any job cancels that generation; a new generation starts from the new source, never a mixture of snapshots.
 
-Chats retain at most 2,000 recent Pi events across their files, in transcript order. Existing non-Pi readers keep
-their behavior. Each file cache is independently useful, so one 54 MiB rewrite cannot invalidate other chats.
+Chats retain at most 2,000 recent events across all Pi, Claude Code and Codex files, in transcript order, including
+harness switches. Each file cache is independently useful, so one 54 MiB rewrite cannot invalidate other chats.
 
 ## Pagination and screen
 
