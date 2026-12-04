@@ -1,9 +1,9 @@
 // What an agent does, calmly and in words, in a real browser (layout.ts): a turn's steps as a few quiet rows, what it
 // does now in one line, and a tag above the message box while background work runs, each opening one level deeper.
 import { describe, expect, test } from 'bun:test'
-import { layout } from './layout.ts'
+import { layout, settled } from './layout.ts'
 
-const { browser, server } = await layout()
+const { browser, server, world } = await layout()
 const at = (q: string) => `http://127.0.0.1:${server?.port}/?${q}`
 const HP202 = at('place=p%3Avm-str%3Aherdr-projects&task=HP-202')
 const GTM15 = at('place=p%3Avm-str%3Agtm&task=GTM-15')
@@ -110,5 +110,67 @@ describe.skipIf(!browser)('activity', () => {
     expect(await row.locator('[data-jobs]').count()).toBe(0)
     expect(await row.innerText()).not.toMatch(/agent|shell|running/)
     await page.close()
+  }, 30_000)
+
+  // a turn's first step reaches its log a moment after herdr says it works: until then the chat shows three dots where
+  // the live line goes. The two take one height, so a working turn going from one to the other never moves the messages
+  // above it (a coordinator chat jumped 16px, 24px on a phone, at each swap, and read as a flicker while it worked).
+  test('a working coordinator chat holds still: its dots and its live line take one height, so what shows never moves (phone)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    const key = 'p:vm-str:herdr-projects'
+    const chat = world.chats[key]
+    // its agent works on a turn, as it does for minutes at a time
+    const turn = { ...world.chats['HP-202/Agent'].live!, at: Date.now() - 300_000 }
+    chat.working = true
+    chat.live = turn
+    try {
+      await page.goto(at('place=p%3Avm-str%3Aherdr-projects'))
+      await page.locator('[data-live] > button').waitFor()
+      await settled(page)
+      /** it follows its newest message: where a chat above it would sit while it does */
+      const atNewest = () =>
+        page.waitForFunction(() => {
+          const list = [...document.querySelectorAll('[data-messages]')].find((l) => l.querySelector('[data-live], .typing'))
+          const box = list?.parentElement?.parentElement
+          return !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 2
+        })
+      /** what shows: each message's place on screen, how tall the list and the turn's room at its end are, and how far the
+       *  chat ends short of its newest message (0 while it follows it) */
+      const seen = () =>
+        page.evaluate(() => {
+          const list = [...document.querySelectorAll('[data-messages]')].find((l) => l.querySelector('[data-live], .typing'))!
+          const box = list.parentElement!.parentElement!
+          const slot = list.querySelector<HTMLElement>('[data-live], .typing')!.parentElement!
+          return {
+            slot: Math.round(slot.getBoundingClientRect().height),
+            list: Math.round(list.getBoundingClientRect().height),
+            short: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+            rows: [...list.querySelectorAll('[data-arrive]')].map((r) => +r.getBoundingClientRect().top.toFixed(1)),
+          }
+        })
+      await atNewest()
+      const line = await seen()
+      // its log says nothing of the turn for a moment (before its first step, and again between steps): the dots, in the
+      // same room, over and over, as a turn's updates come and go
+      for (let i = 0; i < 3; i++) {
+        chat.live = undefined
+        world.emit('chat', key)
+        await page.locator('.typing').waitFor()
+        await settled(page)
+        expect(await seen()).toEqual(line)
+        // its step lands again: the line, and nothing above it moved either
+        chat.live = turn
+        world.emit('chat', key)
+        await page.locator('[data-live]').waitFor()
+        await settled(page)
+        expect(await seen()).toEqual(line)
+      }
+    } finally {
+      // as it was, and closed: no other test of this file reads a chat this one left working
+      chat.working = undefined
+      chat.live = undefined
+      world.emit('chat', key)
+      await page.close()
+    }
   }, 30_000)
 })
