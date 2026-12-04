@@ -152,9 +152,12 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     expect(await until(async () => el.inputValue(), (v) => v === 'Fix the flaky test @')).toBe('Fix the flaky test @')
     expect(await el.evaluate((x) => (x as HTMLTextAreaElement).selectionStart)).toBe('Fix the flaky test @'.length)
     await list(page).getByRole('option').first().waitFor()
-    // words either side of it keep their own spacing when a selection takes a whole label away
-    await el.fill('Fix @luna the bug')
+    // words either side of it keep their own spacing when a selection takes a whole label away: the box offers only at a
+    // caret that ends the @token, so the words after the label are typed once it is in
+    await el.fill('Fix @luna')
     await pick(page, /^pi .*GPT-6\.1-Luna/)
+    await el.press('End')
+    await el.pressSequentially(' the bug')
     expect(await el.inputValue()).toBe('Fix @GPT-6.1-Luna the bug')
     await el.evaluate((x) => (x as HTMLTextAreaElement).setSelectionRange(4, 4 + '@GPT-6.1-Luna'.length))
     await page.keyboard.press('Backspace')
