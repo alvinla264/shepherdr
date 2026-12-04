@@ -43,6 +43,18 @@ describe('a space and its task agents sleep together', () => {
     expect([...w.alive].sort()).toEqual(['T-1/Agent', 'T-2/Agent', ID, 'other/Agent'].sort())
   })
 
+  test('reboot between ownership intent and the asleep write recovers awake without closing live agents', async () => {
+    const w = group()
+    w.host.tasks!.save(ID, ['T-1/Agent', 'T-2/Agent'])
+    const reboot = new Sleep(w.host)
+    await reboot.tick(0)
+    expect(w.saved[ID]).toEqual([])
+    expect(reboot.isAsleep(ID)).toBe(false)
+    expect(w.stopped).toEqual([])
+    expect(w.started).toEqual([])
+    expect([...w.alive]).toContain('other/Agent')
+  })
+
   test('one busy task blocks manual and automatic sleep without changing any agent or ownership', async () => {
     const w = group()
     for (const reason of ['working', 'native prompt', 'background work', 'pending input', 'starting', 'merging']) {

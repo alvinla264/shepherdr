@@ -1691,18 +1691,18 @@ export class Agents extends Emitter<Events> {
    * What you send waits for the agent that starts next. Throws with herdr's words when it couldn't be stopped, having
    * changed nothing.
    */
-  async sleepStop(key: string, groupBusy?: () => string | undefined): Promise<void> {
+  async sleepStop(key: string, groupBusy?: () => string | undefined | Promise<string | undefined>): Promise<void> {
     if (this.busy(key)) throw new Error(`${key} is changing: try again in a moment.`)
     const a = this.info(key)
     const safe = async () => {
+      const busy = await groupBusy?.()
+      if (busy) throw new Error(busy)
       const pane = a && await this.panes.info(a.pane_id)
       const current = this.info(key)
       if (a && (!current || current.pane_id !== a.pane_id)) throw new Error(`${key}'s pane changed: try again.`)
       if (pane && paneState(this.records[key]?.kind ?? a!.agent ?? '', pane) !== 'agent') throw new Error(`${key}'s pane no longer holds its agent; it was left alone.`)
       if (a && (!['idle', 'done'].includes(this.status(key)) || !['idle', 'done'].includes(current?.agent_status ?? '') || this.menuUp?.(key) || this.stillRuns(key) || this.waiting(key).length))
         throw new Error(`${key} is no longer safely idle.`)
-      const busy = groupBusy?.()
-      if (busy) throw new Error(busy)
     }
     this.stopping.add(key)
     try {

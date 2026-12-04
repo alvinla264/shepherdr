@@ -1,4 +1,5 @@
-// A space's coordinator and its running task agents sleep together, with sessions, chats and work kept. Only a repository space's regular coordinator sleeps: by hand from its space menu, or after the
+// A space's coordinator and its running task agents sleep together, with sessions, chats and work kept.
+// Only a repository space's regular coordinator sleeps: by hand from its space menu, or after the
 // space's own idle timeout (Settings → Coordinators → Sleep when idle, off by default). Only you start it again, by
 // writing in its chat or choosing Wake; Shepherdr never starts a sleeping coordinator by itself, and once a space has a
 // timeout Shepherdr starts its coordinator only for you (a reboot does not bring it back).
@@ -28,7 +29,7 @@ export interface SleepHost {
   places(): string[]
   tasks?: SleepTasks
   /** Refresh lifecycle observations before preflight and each destructive step. */
-  recheck?(): Promise<void>
+  recheck?(id: string): Promise<void>
   /** herdr answers, and answered lately: without it nothing can be stopped or known to be idle, so the look waits */
   ready(): boolean
   /** why this place's coordinator can't sleep at all (a home space, Autopilot, another machine's), in the human's words */
@@ -140,7 +141,7 @@ export class Sleep {
       }
       // already asleep: nothing to stop, nothing to say twice
       if (this.isAsleep(id)) return true
-      await this.host.recheck?.()
+      await this.host.recheck?.(id)
       const busy = this.host.busy(id)
       if (busy) {
         if (manual) throw new Error(busy)
@@ -156,19 +157,19 @@ export class Sleep {
       this.host.changed(id)
       try {
         for (const key of keys) {
-          await this.host.recheck?.()
+          await this.host.recheck?.(id)
           const changed = this.host.busy(id)
           if (changed) throw new Error(changed)
           if (tasks!.running(key)) await tasks!.stop(key)
         }
-        await this.host.recheck?.()
+        await this.host.recheck?.(id)
         const changed = this.host.busy(id)
         if (changed) throw new Error(changed)
         if (this.host.running(id)) await this.host.stop(id)
       } catch (e) {
         // Roll back only this sleep's agents. A failed rollback keeps just its outstanding ownership for Wake.
         // Agents that never closed are not relaunched and never receive replayed work.
-        await this.host.recheck?.().catch(() => undefined)
+        await this.host.recheck?.(id).catch(() => undefined)
         const outstanding = keys.filter((key) => !tasks!.running(key))
         tasks?.save(id, outstanding)
         const failures: string[] = []
@@ -264,20 +265,35 @@ export class Sleep {
       }
       if (this.isAsleep(id)) {
         this.idle.delete(id)
-        // A partial wake has live agents already. Retry only the outstanding ownership on a human Wake/Send.
-        if (!this.host.asleep(id)) continue
+        // Ownership is written before the asleep flag. A crash in between means no close began: relinquish
+        // agents still running, recovering awake rather than claiming they sleep forever. This also reconciles a
+        // partial wake whose start succeeded just before the process stopped; absent agents remain outstanding.
+        if (!this.host.asleep(id)) {
+          await this.serialize(id, async () => {
+            await this.host.recheck?.(id)
+            if (this.host.asleep(id)) return
+            const tasks = this.host.tasks
+            const owned = tasks?.owned(id) ?? []
+            const pending = owned.filter(key => !tasks!.running(key))
+            if (pending.length !== owned.length) {
+              tasks!.save(id, pending)
+              this.host.changed(id)
+            }
+          }).catch(() => undefined)
+          continue
+        }
         // herdr restores each pane's last command after a reboot: a sleeping coordinator's shell may come back, and its
         // agent with it (Shepherdr was stopped before it could close it). It sleeps again, its own pane alone
         if (!this.host.busy(id)) {
           await this.serialize(id, async () => {
-            await this.host.recheck?.()
+            await this.host.recheck?.(id)
             if (!this.host.asleep(id) || this.host.busy(id)) return
             for (const key of this.host.tasks?.owned(id) ?? []) {
-              await this.host.recheck?.()
+              await this.host.recheck?.(id)
               if (this.host.busy(id)) return
               if (this.host.tasks!.running(key)) await this.host.tasks!.stop(key)
             }
-            await this.host.recheck?.()
+            await this.host.recheck?.(id)
             if (!this.host.busy(id) && this.host.running(id)) await this.host.stop(id)
           }).catch(() => undefined)
         }

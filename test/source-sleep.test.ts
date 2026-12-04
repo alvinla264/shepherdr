@@ -45,12 +45,13 @@ function setup() {
     prompt: async (target, text) => { typed.push({ key: target, text }) },
     text: async () => undefined, keys: async () => undefined, run: async () => undefined,
   }
-  const close = herdr.closePane
+  const close = herdr.closePane, visible = herdr.visible
+  herdr.visible = async () => ''
   herdr.closePane = async pane => {
     closed.push(pane)
     for (const [name, agent] of src.agents.live) if (agent.pane_id === pane) src.agents.live.delete(name)
   }
-  return { src, t, id, key, path, typed, started, closed, fail: (key: string) => { failed = key }, cleanup: () => { src.stop(); herdr.closePane = close } }
+  return { src, t, id, key, path, typed, started, closed, seed, fail: (key: string) => { failed = key }, cleanup: () => { src.stop(); herdr.closePane = close; herdr.visible = visible } }
 }
 
 describe('a human sending to a task suspended by its space', () => {
@@ -89,6 +90,41 @@ describe('a human sending to a task suspended by its space', () => {
       await w.src.act(send)
       expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Please continue' }])
       expect(w.started.filter(k => k === w.id)).toHaveLength(1)
+    } finally { w.cleanup() }
+  })
+
+  test('retrying a send to an already resumed task retries the other failed group member first', async () => {
+    const w = setup()
+    try {
+      const other = { ...w.t, id: 'GR-2', n: 2 }
+      const otherKey = `${other.id}/Agent`
+      w.src.engine.tasks.push(other)
+      w.seed(otherKey)
+      await w.src.act({ type: 'sleep', place: w.id })
+      w.fail(otherKey)
+      const send = { type: 'send' as const, chat: w.key, text: 'Resume our work', cid: 'partial-group-send' }
+      await expect(w.src.act(send)).rejects.toThrow(otherKey)
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([otherKey])
+      expect(w.typed).toEqual([])
+      w.fail('')
+      await w.src.act(send)
+      await w.src.act(send)
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([])
+      expect(w.started).toEqual([w.id, w.key, otherKey])
+      expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Resume our work' }])
+    } finally { w.cleanup() }
+  })
+
+  test('a fresh native prompt blocks Sleep even when lifecycle still says idle and the menu is unparsed', async () => {
+    const w = setup()
+    try {
+      herdr.visible = async pane => pane === `pane-${w.key}` ? 'A new confirmation screen\nPress enter to continue' : ''
+      const refusal = await w.src.act({ type: 'sleep', place: w.id }) as { error: string }
+      expect(refusal.error).toContain('GR-1')
+      expect(refusal.error).toContain('terminal')
+      expect(w.closed).toEqual([])
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([])
+      expect(w.src.agents.status(w.key)).toBe('idle')
     } finally { w.cleanup() }
   })
 

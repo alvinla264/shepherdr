@@ -166,13 +166,13 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     ready: () => this.agents.reachable && Date.now() - this.agents.lastReach < 10_000,
     refused: (id) => this.sleepRefusal(id),
     busy: (id) => this.sleepBusy(id),
-    recheck: () => this.agents.refresh(),
+    recheck: (id) => this.sleepRecheck(id),
     tasks: {
       candidates: (id) => this.engine.sleepCandidates(id),
       owned: (id) => this.places.sleepingTasks(id),
       save: (id, keys) => this.places.setSleepingTasks(id, keys),
       running: (key) => !!this.agents.info(key),
-      stop: (key) => this.agents.sleepStop(key, () => this.sleepBusy(this.engine.task(key.split('/')[0])!.project, key)),
+      stop: (key) => this.stopForSleep(this.engine.task(key.split('/')[0])!.project, key),
       resume: (key) => this.engine.resumeSleeping(key),
     },
     // a space's own timeout, and never for a home space or one on Autopilot: Autopilot keeps its own heartbeat and
@@ -181,7 +181,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     asleep: (id) => this.places.asleep(id),
     setAsleep: (id, on) => this.places.setAsleep(id, on),
     running: (id) => !!this.agents.info(id),
-    stop: (id) => this.agents.sleepStop(id, () => this.sleepBusy(id, id)),
+    stop: (id) => this.stopForSleep(id, id),
     start: (id) => this.coordinator(id, { wake: true }).then(() => undefined),
     post: (id, text) => this.sleepSaid(id, text),
     changed: (id) => {
@@ -1316,6 +1316,20 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   /** why it can't sleep right now, or nothing: no turn, no prompt in its terminal, nothing it started still running, no
    *  message waiting to go in, and no start, stop, switch or handover under way */
+  private async sleepRecheck(id: string) {
+    await this.agents.refresh()
+    // Native menus can appear between turns without lifecycle hooks (some CLIs still report idle).
+    for (const key of [id, ...this.engine.sleepCandidates(id)]) await this.chats.readMenu(key, true, true)
+    await this.agents.refresh()
+  }
+
+  private stopForSleep(id: string, key: string) {
+    return this.agents.sleepStop(key, async () => {
+      await this.sleepRecheck(id)
+      return this.sleepBusy(id, key)
+    })
+  }
+
   private sleepBusy(id: string, stopping?: string): string | undefined {
     const coordinator = this.sleepAgentBusy(id, stopping)
     if (coordinator) return coordinator
@@ -2746,11 +2760,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   /** Only a direct human Send wakes a task's space; automatic input never crosses this seam. */
   private async wakeForSend(key: string) {
     if (!key.includes('/')) {
-      if (this.sleep.isAsleep(key)) await this.sleep.wake(key, { quiet: true })
+      if (this.sleep.isAsleep(key)) await this.startCoordinator(key)
       return
     }
     const t = this.engine.task(key.split('/')[0])
-    if (t && this.sleep.taskAsleep(t.project, key)) await this.sleep.wake(t.project, { quiet: true })
+    if (t && (this.sleep.taskAsleep(t.project, key) || (!this.places.asleep(t.project) && this.sleep.isAsleep(t.project))))
+      await this.sleep.wake(t.project, { quiet: true })
   }
 
   private resumeTaskAgent(key: string) {
