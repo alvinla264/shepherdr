@@ -108,6 +108,22 @@ for (const kind of ['claude', 'codex'] as const) describe(`${kind} validated fil
     expect(words(warm)).toEqual(['Changed during page'])
   })
 
+  test('a tool-output read rejects a concurrent rewrite instead of trusting an old byte offset', async () => {
+    const f = fixture()
+    const result = (text: string) => JSON.stringify(kind === 'claude'
+      ? { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: text }] } }
+      : { type: 'response_item', payload: { type: 'function_call_output', call_id: 'tool', output: text } }) + '\n'
+    writeFileSync(f.file, result('Original output'))
+    const h = history(f)
+    finish(h)
+    expect(await h.output(0, 'tool', h.generation)).toBe('Original output')
+    const request = h.output(0, 'tool', h.generation)
+    writeFileSync(f.file, result('Replaced output'))
+    expect(await request).toBeUndefined()
+    h.refresh(); finish(h)
+    expect(await h.output(0, 'tool', h.generation)).toBe('Replaced output')
+  })
+
   test('append and rewrite between rebuild pieces discard the old generation without exposing its events', () => {
     const f = fixture()
     writeFileSync(f.file, record(kind, 'old', 'x'.repeat(3 << 20)))

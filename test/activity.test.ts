@@ -296,14 +296,14 @@ describe('a chat from its log', () => {
       ['Ran tests: 1 failed', undefined, undefined, undefined],
       ['Edited a.ts', undefined, 1, 1],
     ])
-    const steps = w.chats.activity({ chat: 'T-1/Agent', what: 'turn', id: a.id })
+    const steps = await w.chats.activity({ chat: 'T-1/Agent', what: 'turn', id: a.id })
     expect('steps' in steps && steps.steps.map((s) => [s.kind, s.title, s.detail, s.output])).toEqual([
       ['run', 'Ran tests', 'bun test', true],
       ['edit', 'Edited a.ts', '/work/app/a.ts', true],
     ])
-    expect(w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_1' })).toEqual({ output: '1 fail\nexpected 2' })
+    expect(await w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_1' })).toEqual({ output: '1 fail\nexpected 2' })
     // an edit's output is its diff
-    expect(w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_2' })).toEqual({ output: '@@ -3,1 +3,1 @@\n-x\n+y' })
+    expect(await w.chats.activity({ chat: 'T-1/Agent', what: 'output', id: 'toolu_2' })).toEqual({ output: '@@ -3,1 +3,1 @@\n-x\n+y' })
   })
 
   test('news it answered with nothing shows no line', async () => {
@@ -340,8 +340,8 @@ describe('a chat from its log', () => {
       ['shell', 'Running tests', '✓ mute keeps the call', 'output'],
       ['agent', 'Review the mute fix', 'Reading call.ts', 'steps'],
     ])
-    expect(w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'bsh1' })).toEqual({ output: '✓ starts a call\n✓ mute keeps the call' })
-    const steps = w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'ag1' })
+    expect(await w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'bsh1' })).toEqual({ output: '✓ starts a call\n✓ mute keeps the call' })
+    const steps = await w.chats.activity({ chat: 'T-2/Agent', what: 'job', id: 'ag1' })
     expect('steps' in steps && steps.steps.map((s) => s.title)).toEqual(['Read call.ts'])
     // a push only when something changed
     expect(w.chats.jobsChanged('T-2/Agent')).toBe(true)

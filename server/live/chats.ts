@@ -6,7 +6,7 @@ import { dirname, join, relative } from 'node:path'
 import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
-import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
+import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, yours, type Parsed } from './chatlines.ts'
 import { shortUrl } from '../../shared/browser.ts'
 import { herdr } from './herdr.ts'
 import { capturedTranscript, privateRuntimePath } from './autopilot-sandbox.ts'
@@ -24,7 +24,7 @@ import { launchHarness } from './restart.ts'
 import { CLI_NAME } from './settings.ts'
 import { HANDOFF_CAPS, humanFirst } from './handoff.ts'
 import { replyOnScreen } from './streaming.ts'
-import { activityOf, codexThreadLog, cutOutput, headlessJob, JobLogs, lastLine, lineOf, outputAt, shown as shownStep, tailOf, type JobRec } from './activity.ts'
+import { activityOf, codexThreadLog, cutOutput, headlessJob, JobLogs, lastLine, lineOf, outputAt, shown as shownStep, tailOf, type JobRec, type ActivityState } from './activity.ts'
 
 /** a chat line of yours that shows as words: a page's Send and words about an artifact under what they answer, a secret,
  *  a note with what it is on (answers are read on their own, one line each, by answersAs) */
@@ -42,12 +42,6 @@ function answersAs(answers: { title: string; text: string; card?: string }[]): {
   if (answers.length === 1) return { title: `Answered “${answers[0].title}”`, text: answers[0].text }
   return { title: `Answered “${answers[0].card ?? 'your questions'}”`, text: answers.map((x) => `${x.title} → ${x.text}`).join('\n') }
 }
-
-/** a line of yours the agent will answer: words of yours, not Shepherdr's hidden news and not only reactions */
-const yours = (text: string) =>
-  stripHidden(text)
-    .split('\n')
-    .some((ln) => ln.trim() && !['react', 'unreact'].includes(parseUserLine(ln.trim())?.kind ?? ''))
 
 /** The turn the agent is in, by its log: one your message started ('yours'), one it started itself on Shepherdr's news,
  *  an automation or its background work waking it ('own', with that turn's id), or none ('over': its reply ended the
@@ -565,7 +559,7 @@ export class Chats {
     const postsTo = events.length ? Math.max(...events.map((e) => e.at)) : undefined
     const reactions = [...this.reactionsIn(this.events.get(key) ?? []), ...list].slice(-RX_KEPT)
     const transcripts = new Set<string>()
-    const messages = this.chat(key, events, { postsTo, reactions, transcripts }).messages
+    const messages = this.chat(key, events, { postsTo, reactions, transcripts, activity: page.context?.activity }).messages
     return { generation: current.generation, messages, transcript: [...transcripts], before }
   }
 
@@ -618,7 +612,7 @@ export class Chats {
    *  once a second, until it has; true when that changes what the chat shows */
   async readReply(key: string): Promise<boolean> {
     const r = this.agents.record(key)
-    const turn = turnOf(this.events.get(key) ?? [], this.agents.sentLately(key))
+    const turn = this.turn(key, this.events.get(key) ?? [])
     if (!r || this.agents.status(key) !== 'working' || turn.kind !== 'own') {
       const had = this.shown.get(key)?.on ?? false
       this.shown.delete(key)
@@ -744,7 +738,7 @@ export class Chats {
    *  integration reports no state at all */
   turnOver(key: string): boolean {
     this.pull(key)
-    return turnOf(this.events.get(key) ?? [], this.agents.sentLately(key)).kind === 'over'
+    return this.turn(key, this.events.get(key) ?? []).kind === 'over'
   }
 
   /** its log shows a turn that ended after this time */
@@ -777,7 +771,30 @@ export class Chats {
    * say is over, and the headless agents it runs. Nothing once it is gone; with Claude Code, nothing once its turn is
    * over and its session says nothing runs (a log may miss an end).
    */
-  jobs(key: string, act = activityOf(this.events.get(key) ?? [])): JobRec[] {
+  private activityState(key: string): ActivityState {
+    const files = this.files(key)
+    const states = files.map((f) => this.histories.get(f)?.context?.activity ?? activityOf(this.histories.get(f)?.recent.map((x) => x.event) ?? []))
+    if (!files.length) return activityOf(this.events.get(key) ?? [])
+    return {
+      turns: states.flatMap((s, i) => [...s.turns, ...(i < states.length - 1 && s.open ? [{ ...s.open, end: s.open.at }] : [])]),
+      open: states.at(-1)?.open,
+      jobs: (states.at(-1)?.jobs ?? []).map((j) => {
+        const mapped = this.mappedEvent(files.at(-1)!, { kind: 'job', id: j.id, at: j.at, job: j.kind, title: j.title, log: j.log, output: j.output }, this.agents.record(key)?.kind ?? 'claude')
+        return mapped.kind === 'job' ? { ...j, log: mapped.log, output: mapped.output } : j
+      }),
+    }
+  }
+
+  private turn(key: string, ev: LogEvent[]): ReturnType<typeof turnOf> {
+    const latest = this.histories.get(this.files(key).at(-1) ?? '')
+    if (latest?.rebuilding && !latest.recent.length) return { kind: 'unknown' }
+    const flow = latest?.context?.flow
+    if (!flow || (!flow.start && !flow.end)) return turnOf(ev, this.agents.sentLately(key))
+    if (this.agents.sentLately(key).some((o) => o.at > (flow.end?.at ?? -Infinity))) return { kind: 'yours' }
+    return flow.start ? flow.human ? { kind: 'yours' } : { kind: 'own', id: flow.start.id } : { kind: 'over' }
+  }
+
+  jobs(key: string, act = this.activityState(key)): JobRec[] {
     const st = this.agents.status(key)
     if (st === 'gone') return []
     const r = this.agents.record(key)
@@ -809,9 +826,18 @@ export class Chats {
   }
 
   /** what the screen opens: a turn's steps, a step's raw output, a background job's own steps or output */
-  activity(a: ActivityAsk): ActivityAnswer {
+  async activity(a: ActivityAsk): Promise<ActivityAnswer> {
     this.pull(a.chat)
-    const act = activityOf(this.events.get(a.chat) ?? [])
+    let act = this.activityState(a.chat)
+    if (a.what === 'turn' || a.what === 'output') {
+      const has = () => [...act.turns, ...(act.open ? [act.open] : [])].some((t) => a.what === 'turn' ? t.id === a.id : t.steps.some((s) => s.id === a.id))
+      if (!has()) for (const f of this.files(a.chat).slice().reverse()) {
+        // A completed turn on an old page is request-local too, not a reason to retain all old steps forever.
+        const context = await this.histories.get(f)?.activity(a.id)
+        if (context) act = { turns: [...context.activity.turns, ...act.turns], open: context.activity.open ?? act.open, jobs: act.jobs }
+        if (has()) break
+      }
+    }
     const turns = [...act.turns, ...(act.open ? [act.open] : [])]
     if (a.what === 'turn') {
       const t = turns.find((x) => x.id === a.id)
@@ -820,7 +846,8 @@ export class Chats {
     }
     if (a.what === 'output') {
       const s = turns.flatMap((t) => t.steps).find((x) => x.id === a.id)
-      const out = s?.where && outputAt(s.where, s.id)
+      const history = s?.where && this.histories.get(s.where.file)
+      const out = s?.where && (history ? await history.output(s.where.offset, s.id, history.generation) : outputAt(s.where, s.id))
       return out === undefined || out === '' ? { error: s?.where ? 'It printed nothing.' : 'Its output is not in its log.' } : cutOutput(out)
     }
     const j = this.jobs(a.chat, act).find((x) => x.id === a.id)
@@ -832,7 +859,7 @@ export class Chats {
 
   /* ---------- the chat as the screen draws it ---------- */
 
-  chat(key: string, historyEvents?: LogEvent[], opts?: { postsTo?: number; reactions?: RxSource[]; transcripts?: Set<string> }): Chat {
+  chat(key: string, historyEvents?: LogEvent[], opts?: { postsTo?: number; reactions?: RxSource[]; transcripts?: Set<string>; activity?: ActivityState }): Chat {
     if (!historyEvents) this.pull(key)
     const r = this.agents.record(key)
     const kind = r?.kind ?? 'claude'
@@ -1055,7 +1082,7 @@ export class Chats {
     }
     // each turn's steps fold into one line just before its last reply; a turn nobody sees (news it answered with
     // nothing) shows none
-    const act = activityOf(ev)
+    const act = opts?.activity ?? (historyEvents ? activityOf(ev) : this.activityState(key))
     for (const t of act.turns) {
       if (!t.steps.length) continue
       const reply = t.reply ? msgs.find((m) => m.id === t.reply) : undefined
@@ -1156,9 +1183,10 @@ export class Chats {
   }
 
   private replying(key: string, ev: LogEvent[]) {
-    const turn = turnOf(ev, this.agents.sentLately(key))
+    const turn = this.turn(key, ev)
     const s = this.shown.get(key)
-    return replying(turn, !!s?.on && s.turn === turn.id, ev)
+    const flow = this.histories.get(this.files(key).at(-1) ?? '')?.context?.flow
+    return replying(turn, (!!s?.on && s.turn === turn.id) || !!flow?.landed, ev)
   }
 
   private controls(key: string, kind: string): ChatControls {

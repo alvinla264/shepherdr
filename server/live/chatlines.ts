@@ -1,3 +1,9 @@
+/** The same hidden-line rule is used by transcript summaries and the visible chat. */
+export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
+
+/** A human prompt (not merely a reaction or Shepherdr's hidden instructions). */
+export const yours = (text: string) => stripHidden(text).split('\n').some((ln) => ln.trim() && !['react', 'unreact'].includes(parseUserLine(ln.trim())?.kind ?? ''))
+
 // Chat lines: everything the screen draws beyond text travels as plain lines both ways, taught by one skill every
 // agent gets (like an iPhone sending a reaction to an Android phone as text). Each is an XML-style tag on a line of its
 // own: its facts as attributes (double quotes in them made curly, so the tag stays whole), any words between its tags.

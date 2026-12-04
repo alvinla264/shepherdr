@@ -23,9 +23,9 @@ const files = (name: string) => ({
 })
 function write(file: string, text: string) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text) }
 const cache = join(home, 'cache', 'pi-history-v1')
-function chatsFor(records: Record<string, { kind: string; logs: string[] }>) {
+function chatsFor(records: Record<string, { kind: string; logs: string[] }>, status = 'idle') {
   const agents = {
-    record: (key: string) => records[key], status: () => 'idle', background: () => undefined, stillRuns: () => undefined,
+    record: (key: string) => records[key], status: () => status, background: () => undefined, stillRuns: () => undefined,
     reviewers: { list: () => [] }, sentLately: () => [], waiting: () => [], typedSince: () => [], failedLately: () => [],
     holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined,
   }
@@ -169,6 +169,43 @@ describe('all chat CLI histories', () => {
     expect(last.messages.find((m) => m.question?.id === 'q')?.question?.sent).toBe(-1)
     expect(chats.turnOver('split')).toBe(true)
   })
+
+  for (const kind of ['claude', 'codex'] as const) test(`${kind}: a pending turn, early tool and running job survive the recent cap and a warm cache`, async () => {
+    const file = files(`active-${kind}`)[kind]
+    const row = (v: object) => JSON.stringify({ timestamp: '2025-01-01T00:00:00Z', ...v }) + '\n'
+    const initial = kind === 'claude'
+      ? record(kind, 'u', 'Work on this') + row({ type: 'assistant', message: { id: 'tools', content: [{ type: 'tool_use', id: 'early', name: 'Bash', input: { command: 'echo early' } }, { type: 'tool_use', id: 'background', name: 'Bash', input: { command: 'sleep 100', run_in_background: true } }] } }) + row({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'background', content: '' }] }, toolUseResult: { backgroundTaskId: 'running-job' } })
+      : row({ type: 'event_msg', payload: { type: 'task_started', turn_id: 't' } }) + row({ type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'early', arguments: '{"cmd":"echo early"}' } }) + row({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'SubAgentActivity', kind: 'started', id: 'spawn', agent_thread_id: 'running-job', agent_path: 'Review' } } })
+    // No end marker: this is one long pending turn, not 2,100 independent completed turns.
+    const progress = Array.from({ length: 2100 }, (_, i) => kind === 'claude'
+      ? row({ type: 'assistant', message: { id: `progress-${i}`, content: [{ type: 'text', text: `Working ${i}` }] } })
+      : record(kind, `progress-${i}`, `Working ${i}`, true)).join('')
+    write(file, initial + progress)
+    const chats = chatsFor({ active: { kind, logs: [file] } }, 'working')
+    const current = await settledHistory(chats, 'active')
+    expect(current.live?.steps).toBe(2)
+    expect(current.jobs?.map((j) => j.id)).toContain('running-job')
+    expect(chats.turnOver('active')).toBe(false)
+    const turn = kind === 'claude' ? 'start-u' : 'start-t'
+    const steps = await chats.activity({ chat: 'active', what: 'turn', id: turn })
+    expect('steps' in steps && steps.steps.some((s) => s.id === 'early')).toBe(true)
+    const warm = chatsFor({ active: { kind, logs: [file] } }, 'working')
+    const restored = await settledHistory(warm, 'active')
+    expect(restored.live).toEqual(current.live)
+    expect(restored.jobs?.map((j) => j.id)).toContain('running-job')
+    const completion = kind === 'claude'
+      ? row({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'early', content: 'early output' }] } }) + row({ type: 'system', subtype: 'turn_duration', uuid: 'end' })
+      : row({ type: 'response_item', payload: { type: 'function_call_output', call_id: 'early', output: 'early output' } }) + row({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 't' } })
+    appendFileSync(file, completion)
+    await settledHistory(warm, 'active')
+    expect(warm.turnOver('active')).toBe(true)
+    expect(await warm.activity({ chat: 'active', what: 'output', id: 'early' })).toEqual({ output: 'early output' })
+    // Displace the completed turn as well: its activity still opens on demand without retaining its old events.
+    appendFileSync(file, Array.from({ length: 2100 }, (_, i) => record(kind, `later-${i}`, `Later ${i}`)).join(''))
+    await settledHistory(warm, 'active')
+    const old = await warm.activity({ chat: 'active', what: 'turn', id: turn })
+    expect('steps' in old && old.steps.some((s) => s.id === 'early')).toBe(true)
+  }, 30_000)
 
   test('a Codex question before the recent window remains pending, and an answer on a later page settles it', async () => {
     const file = files('old-question').codex

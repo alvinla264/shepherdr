@@ -342,7 +342,7 @@ export const forwardedNews = (cid?: string) => !!cid && cid.startsWith('forwarde
 /** a news line Shepherdr carries that may no longer be said: the source said so after its pane was looked at, before
  *  anything was typed (see put), so the line is dropped rather than typed or kept */
 class NotWanted extends Error {}
-export const stripHidden = (s: string) => s.replace(/<shepherdr(?:\s+[\w-]+="[^"]*")*\s*>[\s\S]*?<\/shepherdr>\s*/g, '').trim()
+export { stripHidden } from './chatlines.ts'
 
 /**
  * A launch's first words, in the order the agent reads them: the instructions a CLI has no flag for, then what waited

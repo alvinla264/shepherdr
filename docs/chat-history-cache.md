@@ -51,8 +51,13 @@ Search incomplete rather than falsely reporting No matches.
 
 Pi keeps `cache/pi-history-v1` and its version-1 envelope/payload, with its old compatibility import. New disposable
 `cache/claude-history-v1` and `cache/codex-history-v1` entries use the same integrity-checked envelope plus a reader
-tag and replacement ownership anchors (first byte/event position, and previous usage amount). Reader checkpoints
-are independently validated before restore. A future incompatible adapter change must bump that reader's cache
+tag and replacement ownership anchors (first byte/event position, and previous usage amount), plus derived activity/turn-flow state. Reader checkpoints
+and derived context are independently validated before restore; entries lacking the new context are misses.
+The context retains a still-open turn's tool steps and running jobs even if their source records leave the recent
+cap. Closed turns survive only while a retained prompt/reply refers to them; opening an older turn or output uses
+a yielding request-local replay. This is derived activity state, not an unbounded retained transcript event array.
+Flow summaries preserve human/agent ownership and landed replies for typing/pending-turn decisions.
+A future incompatible adapter change must bump that reader's cache
 namespace/version; never migrate transcript, chat or task storage. Oversized state is simply not persisted.
 
 The chat's ordered log list selects each file's own reader, not the current agent's harness. Quotas reserve space

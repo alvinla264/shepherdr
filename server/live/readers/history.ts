@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { PiReader } from './pi.ts'
 import { historyAdapter, type HistoryAdapter, type HistoryReader } from './history-adapters.ts'
 import type { LogEvent } from './types.ts'
+import { ContextFold, validContext, type HistoryContext } from './history-context.ts'
+import { outputOf } from '../activity.ts'
 
 export const HISTORY_PIECE = 2 << 20
 export const HISTORY_RECENT = 2000
@@ -30,6 +32,7 @@ interface Cache {
   /** Only the new Claude/Codex caches carry replacement anchors. Pi v1 stays byte-shape compatible. */
   reader?: string
   owners?: [string, Owner][]
+  context?: HistoryContext
   recent: PiLocated[]
   window: number
   tokens: number
@@ -184,12 +187,14 @@ class Forward {
   runtime: LogEvent[] = []
   reader: HistoryReader
   owners = new Map<string, Owner>()
+  context?: ContextFold
   hash: Hash = createHash('sha256')
   hashFrom = 0
   private fragments: Buffer[] = []
 
-  constructor(private file: string, readonly source: Stamp, public limit: number, private adapter: HistoryAdapter, cache?: Cache, hash?: Hash, private before?: PiPosition, private visit?: (events: LogEvent[]) => void) {
+  constructor(private file: string, readonly source: Stamp, public limit: number, private adapter: HistoryAdapter, cache?: Cache, hash?: Hash, private before?: PiPosition, private visit?: (events: LogEvent[]) => void, private requestedTurn?: string) {
     this.reader = adapter.create()
+    if (!adapter.reverse) this.context = new ContextFold(cache?.context && structuredClone(cache.context))
     if (cache && hash) {
       this.pos = this.complete = cache.complete
       this.reader.restore(file, cache.state)
@@ -218,6 +223,7 @@ class Forward {
       this.fragments = []
       const events = this.reader.parse([{ text, offset }], this.file)
       this.visit?.(events)
+      this.context?.add(events.filter((e) => e.kind !== 'agent' || !this.owners.has(`agent:${e.id}`) || this.context?.activity.result().open?.reply === e.id))
       events.forEach((event, index) => {
         let at: PiPosition = { offset, end: this.complete, index }
         const key = !this.adapter.reverse ? replacementKey(event) : undefined
@@ -245,6 +251,7 @@ class Forward {
     }
     if (from < data.length) this.fragments.push(Buffer.from(data.subarray(from)))
     if (this.recent.length > this.limit) this.recent = this.limit ? this.recent.slice(-this.limit) : []
+    this.context?.retain(this.recent.map((x) => x.event), this.requestedTurn)
     return data.length
   }
 }
@@ -277,6 +284,10 @@ export class FileHistory {
   answered(id: string): boolean {
     this.refresh()
     return this.ready && !!this.cached && same(this.cached.stamp, this.source) && this.adapter.answered(this.cached.state, id)
+  }
+
+  get context(): HistoryContext | undefined {
+    return this.ready && this.cached && same(this.cached.stamp, this.source) ? this.cached.context : undefined
   }
 
   openQuestion() {
@@ -352,7 +363,7 @@ export class FileHistory {
       const c: Cache = JSON.parse(envelope.payload)
       if (c.version !== VERSION || c.file !== this.file || !identity(c.stamp, s) || !Number.isSafeInteger(c.stamp.size) || c.stamp.size < 0 ||
         !Number.isSafeInteger(c.complete) || c.complete < 0 || c.complete > c.stamp.size || !/^[a-f0-9]{64}$/.test(c.digest) ||
-        !this.adapter.valid(c.state) || (this.adapter.kind !== 'pi' && (c.reader !== this.adapter.kind || !Array.isArray(c.owners))) || !Array.isArray(c.recent) || c.recent.length > PI_RECENT ||
+        !this.adapter.valid(c.state) || (this.adapter.kind !== 'pi' && (c.reader !== this.adapter.kind || !Array.isArray(c.owners) || !validContext(c.context))) || !Array.isArray(c.recent) || c.recent.length > PI_RECENT ||
         !Number.isSafeInteger(c.window) || c.window < 0 || c.window > PI_RECENT || !Number.isFinite(c.tokens) || c.tokens < 0 || !Array.isArray(c.runtime) || c.runtime.length > 2) return
       if (c.recent.some((e) => !Number.isSafeInteger(e.offset) || !Number.isSafeInteger(e.end) || !Number.isSafeInteger(e.index) || e.offset < 0 || e.end > c.complete || e.offset >= e.end || e.index < 0 || !e.event || typeof e.event.id !== 'string' || typeof e.event.kind !== 'string')) return
       if (c.owners?.some((p) => !Array.isArray(p) || p.length !== 2 || typeof p[0] !== 'string' || !p[1] || !Number.isSafeInteger(p[1].offset) || !Number.isSafeInteger(p[1].end) || !Number.isSafeInteger(p[1].index) || p[1].offset < 0 || p[1].end > c.complete || p[1].end <= p[1].offset || p[1].index < 0 || (p[1].tokens !== undefined && (!Number.isFinite(p[1].tokens) || p[1].tokens! < 0)))) return
@@ -440,7 +451,7 @@ export class FileHistory {
       if (this.forward.done) {
         if (!same(stamp(this.file), s)) throw new Error('Transcript changed')
         const f = this.forward
-        const c: Cache = { version: VERSION, file: this.file, stamp: s, edge: edge(this.file, s), digest: f.hash.digest('hex'), complete: f.complete, state: f.reader.checkpoint(this.file), ...(this.adapter.kind === 'pi' ? {} : { reader: this.adapter.kind, owners: [...f.owners] }), recent: this.cached && this.cached.window < this.limit && this.reverse?.done ? this.reverse.result() : f.recent, window: this.limit, tokens: f.tokens, runtime: f.runtime }
+        const c: Cache = { version: VERSION, file: this.file, stamp: s, edge: edge(this.file, s), digest: f.hash.digest('hex'), complete: f.complete, state: f.reader.checkpoint(this.file), ...(this.adapter.kind === 'pi' ? {} : { reader: this.adapter.kind, owners: [...f.owners], context: f.context?.result() }), recent: this.cached && this.cached.window < this.limit && this.reverse?.done ? this.reverse.result() : f.recent, window: this.limit, tokens: f.tokens, runtime: f.runtime }
         this.cached = c
         this.recent = c.recent
         this.runtime = c.runtime
@@ -471,6 +482,45 @@ export class FileHistory {
     this.reverse = this.forward = this.verify = undefined
   }
 
+  /** Tool output uses the same snapshot checks and yielding pieces, not an unchecked offset in a rewritten file. */
+  async output(offset: number, id: string, generation: string): Promise<string | undefined> {
+    this.refresh()
+    const s = this.source
+    if (!s || generation !== this.generation || !Number.isSafeInteger(offset) || offset < 0 || offset >= s.size) return
+    const parts: Buffer[] = []
+    let at = offset
+    try {
+      while (at < s.size && at - offset < (8 << 20)) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        const bytes = readPiece(this.file, s, at, Math.min(PI_PIECE, s.size - at, (8 << 20) - (at - offset)))
+        const nl = bytes.indexOf(10)
+        parts.push(nl < 0 ? bytes : bytes.subarray(0, nl))
+        at += bytes.length
+        if (nl >= 0) {
+          const out = outputOf(Buffer.concat(parts).toString('utf8'), id)
+          if (!same(stamp(this.file), s) || generation !== this.generation) return
+          return out
+        }
+      }
+    } catch { this.failed(); this.refresh() }
+  }
+
+  /** Old-page turn/output requests replay on demand, without retaining all completed activity forever. */
+  async activity(turn: string): Promise<HistoryContext | undefined> {
+    this.refresh()
+    const s = this.source
+    if (!s || this.adapter.reverse) return
+    const scan = new Forward(this.file, s, 0, this.adapter, undefined, undefined, undefined, undefined, turn)
+    try {
+      while (!scan.done) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        scan.step(PI_PIECE)
+      }
+      if (!same(stamp(this.file), s)) { this.refresh(); return }
+      return scan.context?.result()
+    } catch { this.failed(); this.refresh(); return }
+  }
+
   /** Handoff asks for the human's FIRST constraints, not whatever happens to remain in the recent window.
    * Request-local prefix work yields just like paging and never installs old events as current history. */
   async firstUsers(enough: (users: LogEvent[]) => boolean): Promise<{ events: LogEvent[]; reset?: boolean }> {
@@ -495,7 +545,7 @@ export class FileHistory {
   }
 
   /** A cursor belongs only to this file snapshot. Older pages are request-local, never retained recent history. */
-  async older(before: PiPosition | undefined, generation: string, limit = PI_PAGE): Promise<{ events: PiLocated[]; before?: PiPosition; reset?: boolean }> {
+  async older(before: PiPosition | undefined, generation: string, limit = PI_PAGE): Promise<{ events: PiLocated[]; before?: PiPosition; context?: HistoryContext; reset?: boolean }> {
     this.refresh()
     const s = this.source
     if (!s || generation !== this.generation || (before && (!Number.isSafeInteger(before.offset) || !Number.isSafeInteger(before.end) || !Number.isSafeInteger(before.index) || before.offset < 0 || before.end <= before.offset || before.end > s.size || before.index < 0))) return { events: [], reset: true }
@@ -511,7 +561,7 @@ export class FileHistory {
       if (!same(stamp(this.file), s)) return { events: [], reset: true }
       const events = scan instanceof Backward ? scan.result() : scan.recent
       const first = events[0]
-      return { events, before: first && (first.offset > 0 || first.index > 0) ? position(first) : undefined }
+      return { events, before: first && (first.offset > 0 || first.index > 0) ? position(first) : undefined, ...(scan instanceof Forward ? { context: scan.context?.result() } : {}) }
     } catch {
       this.failed()
       this.refresh()
