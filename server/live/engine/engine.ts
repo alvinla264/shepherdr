@@ -836,11 +836,11 @@ export class Engine extends Emitter<Events> {
    * Queued tasks: each whose tasks are all done is told to go; the rest show what they wait for, or that one of them
    * ended without being done (then it waits for you).
    */
-  recheck() {
+  recheck(project?: string) {
     if (this.checking) return
     this.checking = true
     try {
-      for (const t of this.tasks.filter((t) => this.queued(t))) {
+      for (const t of this.tasks.filter((t) => (!project || t.project === project) && this.queued(t))) {
         if (!this.mayStartTask(t)) continue
         if (!this.open(t).length) this.goWhenRoom(t, goLine(t.after!, this.notes(t.after!)), `${t.after!.join(', ')} ${t.after!.length === 1 ? 'is' : 'are'} done`)
         else if (this.statusOf(t) !== t.told) this.settleOne(t)
@@ -853,16 +853,17 @@ export class Engine extends Emitter<Events> {
   /**
    * After a start: a go that never reached its agent (a restart cut it off) is sent again; then the queue is checked.
    */
-  resumeQueue() {
+  resumeQueue(project?: string) {
+    // A wake rechecks only its own space. Persisted go replay belongs to reboot recovery alone.
     // Tasks added while asleep have no worktree yet. Re-evaluate normal capacity and policy after Wake/reboot.
-    for (const t of this.tasks.filter(t => !t.worktree && !ended(t) && !t.stopped && !t.archived && !t.trouble && !t.held && !this.starting.has(t.id) && this.mayStartTask(t))) {
+    for (const t of this.tasks.filter(t => (!project || t.project === project) && !t.worktree && !ended(t) && !t.stopped && !t.archived && !t.trouble && !t.held && !this.starting.has(t.id) && this.mayStartTask(t))) {
       const room = this.queued(t) || t.todo ? {} : this.room()
       if (room.why) this.hold(t, room.why)
       else this.startTask(t).catch(e => this.troubled(t, e))
     }
-    for (const t of this.tasks.filter((t) => this.mayStartTask(t) && t.going && !ended(t) && !t.stopped && this.agents.status(this.key(t)) !== 'working'))
+    for (const t of this.tasks.filter((t) => !project && this.mayStartTask(t) && t.going && !ended(t) && !t.stopped && this.agents.status(this.key(t)) !== 'working'))
       this.agents.send(this.key(t), hidden(t.going!, 'go'), { ensure: () => this.launch(t) }).catch(() => undefined)
-    this.recheck()
+    this.recheck(project)
   }
 
   /** what each task it waited for said when it was done */
@@ -1031,17 +1032,17 @@ export class Engine extends Emitter<Events> {
    * the load average takes a moment to show what a task adds. Called on each health sample and status change, with
    * that sample's time; every other caller (a task settling, a Setting changed) reads the engine's own.
    */
-  release(now = this.time()) {
+  release(now = this.time(), project?: string) {
     if (this.releasing) return
     this.releasing = true
     try {
       const byLoad = this.settings.machine().startLoad !== null
-      for (const t of this.heldTasks()) {
+      for (const t of this.heldTasks().filter(t => !project || t.project === project)) {
         if (!this.mayStartTask(t)) continue
         const r = this.room()
         if (r.why) {
           // each one waits for the same reason: its line says the one that holds them now
-          const stale = this.heldTasks().filter((x) => x.held!.why !== r.why)
+          const stale = this.heldTasks().filter((x) => (!project || x.project === project) && x.held!.why !== r.why)
           for (const x of stale) x.held!.why = r.why
           if (stale.length) this.save()
           return

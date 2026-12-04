@@ -77,6 +77,22 @@ describe('a human sending to a task suspended by its space', () => {
     } finally { w.cleanup() }
   })
 
+  test('Wake rechecks only this space without replaying any previously sent go', async () => {
+    const w = setup()
+    try {
+      Object.assign(w.t, { going: 'An already delivered go in this space' })
+      const other = { ...w.t, id: 'OTHER-1', n: 2, project: placeId.space('other'), going: 'An already delivered go in another space' }
+      w.src.engine.tasks.push(other)
+      const before = JSON.stringify(other)
+      await w.src.act({ type: 'sleep', place: w.id })
+      expect(await w.src.act({ type: 'wake', place: w.id })).toEqual({ ok: true })
+      expect(w.typed).toEqual([])
+      expect(w.started).toEqual([w.id, w.key])
+      expect(w.closed).not.toContain('pane-OTHER-1/Agent')
+      expect(JSON.stringify(other)).toBe(before)
+    } finally { w.cleanup() }
+  })
+
   test('failed wake sends nothing, keeps its outstanding owner and a retry delivers once', async () => {
     const w = setup()
     try {

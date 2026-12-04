@@ -192,8 +192,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     post: (id, text) => this.sleepSaid(id, text),
     changed: (id) => {
       if (!this.sleep.isAsleep(id)) {
-        this.engine.resumeQueue()
-        this.engine.release()
+        this.engine.resumeQueue(id)
+        this.engine.release(undefined, id)
         for (const t of this.engine.tasks.filter(t => t.project === id)) {
           const key = `${t.id}/Agent`, retry = this.retries.get(key)
           if (retry?.over) this.cannotGoOn(key, retry)
