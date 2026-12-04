@@ -945,6 +945,7 @@ export class Engine extends Emitter<Events> {
    */
   queue(id: string, refs: string[], opts: { self?: boolean } = {}): { queued: string[]; went?: boolean } {
     const t = this.req(id)
+    if (!this.mayStartTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake before changing its queue.`)
     if (ended(t)) throw new Error(`${t.id} is Done already (${t.closed ? 'nothing to merge' : 'merged'})`)
     const after = this.checkAfter(t.id, refs)
     const was = this.queued(t) ? t.after! : []

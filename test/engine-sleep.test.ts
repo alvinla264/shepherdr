@@ -15,6 +15,8 @@ describe('task eligibility while its repository space sleeps', () => {
       const before = w.sent.length
       w.engine.recheck()
       expect(queued.after).toEqual([t.id])
+      expect(() => w.engine.queue(queued.id, [])).toThrow('choose Wake before changing its queue')
+      expect(queued.after).toEqual([t.id])
       expect(w.sent).toHaveLength(before)
       // Automations use the same public add/start seam, with no special policy flag.
       const auto = w.engine.add({ project: p.name, title: 'Timed automation', by: 'the automation “Nightly”' })
