@@ -1,0 +1,102 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>SHEP-25: Proof</title>
+<style>
+  h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
+  p { margin: .35rem 0; color: var(--fg2); }
+  h2 { font-size: 1rem; margin: 1.25rem 0 .25rem; }
+  ul { margin: .35rem 0; padding-left: 1.1rem; color: var(--fg2); }
+  li { margin: .2rem 0; }
+  img { width: 100%; border-radius: .5rem; box-shadow: 0 0 0 1px var(--line2); }
+  pre { overflow-x: auto; background: var(--well); border-radius: .5rem; padding: .6rem .75rem; font-size: .78rem; line-height: 1.45; color: var(--fg); white-space: pre-wrap; }
+  .ok { color: var(--ready); }
+  .no { color: var(--need); }
+</style>
+</head>
+<body>
+<h1>SHEP-25: Proof</h1>
+<p>A space's regular coordinator now has its space's own shared browser in its environment, drives it with
+<code>bin/agent-browser</code> with the panel open or closed, and opening the panel later joins that same live page.</p>
+<p>While you drive it, its own commands may read the page (<code>snapshot</code>, <code>screenshot</code>,
+<code>get</code>) but not click, type, scroll or navigate until Hand back; after Hand back its next command that would
+act is refused until it snapshots. The check is on its command path, not only in its instructions. Autopilot and task
+browsers are as they were.</p>
+<p>Every picture is the isolated demo preview (its own port, home, namespace and profile, harmless data), driven
+through the shipped panel.</p>
+
+<h2>1. Started with the panel closed, then opened: the same live page</h2>
+<p>The coordinator's own command (below) started the space's browser with no panel open. Opening the panel chose that
+session and page (address bar) rather than opening a blank one.</p>
+<pre>$ AGENT_BROWSER_SESSION='space_vm-str~gtm' &lt;worktree&gt;/bin/agent-browser open "http://127.0.0.1:7841/?place=vm-str/home"
+<span class="ok">✓ Shepherdr — http://127.0.0.1:7841/?place=vm-str%2Fhome</span></pre>
+<img src="/tmp/p25/p25-closed-then-open.png" alt="The space Browser panel showing the page the coordinator opened, with the bar saying Coordinator is driving" />
+
+<h2>2. Take over: you drive at once, the coordinator waits</h2>
+<p>With the panel open, Take over changed the bar to You're driving · the coordinator waits and wrote the hold marker
+for that space's profile (the coordinator's own command path reads it).</p>
+<img src="/tmp/p25/p25-taken-over.png" alt="The panel after Take over: You're driving, the coordinator waits, Hand back" />
+<pre>$ cat /tmp/shepherdr-demo/browser/space_vm-str~gtm.hold
+<span class="ok">1796370032735</span>
+
+$ ...bin/agent-browser snapshot        <span class="ok">exit 0  (reading is allowed)</span>
+$ ...bin/agent-browser click e1        <span class="no">exit 9</span>
+The human is driving this browser (they took it over in its Browser panel): read it, don't move it. Also not this
+command. Until they hand it back, snapshot, screenshot and get work; clicks, typing, scrolling, navigation and
+settings do not. If the request needs the page moved, say what you would do and wait, or ask them to hand it back.
+
+$ ...bin/agent-browser open http://127.0.0.1:7841/   <span class="no">exit 9 (same refusal)</span>
+$ ...bin/agent-browser get url
+<span class="ok">http://127.0.0.1:7841/?place=vm-str%2Fhome</span>   (the page did not move)</pre>
+
+<h2>3. Hand back: the coordinator drives again, and is told to snapshot</h2>
+<p>Hand back cleared the marker. Its next command carries the hand-back advice once (it was idle, so nothing woke it
+for it) and navigated the page again.</p>
+<img src="/tmp/p25/p25-handed-back.png" alt="The panel after Hand back: Coordinator is driving again" />
+<pre>$ ...bin/agent-browser open "http://127.0.0.1:7841/?place=vm-str/herdr-projects"
+The human used this browser and handed it back, so the page may have changed: snapshot again before you act on it.
+This command was not run.                    <span class="no">exit 10</span>
+
+$ ...bin/agent-browser screenshot x.png      <span class="ok">exit 0 (reads still work)</span>
+$ ...bin/agent-browser snapshot              <span class="ok">exit 0 (the fresh look; the note goes)</span>
+$ ...bin/agent-browser open "http://127.0.0.1:7841/?place=vm-str/herdr-projects"
+<span class="ok">✓ Shepherdr — http://127.0.0.1:7841/?place=vm-str%2Fherdr-projects (exit 0)</span>
+$ ...bin/agent-browser get url
+<span class="ok">http://127.0.0.1:7841/?place=vm-str%2Fherdr-projects</span></pre>
+
+<h2>4. Autopilot: nobody drives it, manual only, as before</h2>
+<p>The same open panel flipped to Nobody is driving when the space went on Autopilot (no reload). Taking it over there
+is manual only: Done, no waits text, and no marker is written.</p>
+<img src="/tmp/p25/p25-autopilot-nobody.png" alt="The panel saying Nobody is driving while the space is on Autopilot" />
+<img src="/tmp/p25/p25-autopilot-taken.png" alt="Taken over on an Autopilot space: You're driving with a Done control and no marker" />
+
+<h2>5. A take-over left open across a mode change follows the new driver</h2>
+<p>Taken over on Autopilot (nobody to hold), then switched back to a regular coordinator with the panel still in your
+hands: the panel now says the coordinator waits, and the marker appeared for it.</p>
+<img src="/tmp/p25/p25-mode-change-hold.png" alt="You're driving with the coordinator waiting, after the space came back from Autopilot" />
+<pre>$ ls /tmp/shepherdr-demo/browser/space_vm-str~gtm.hold      <span class="ok">present after the switch</span></pre>
+
+<h2>6. The same honest bar on a phone</h2>
+<p>The space's Browser sheet at 390×844: Coordinator is driving, with Take over.</p>
+<img src="/tmp/p25/p25-phone-panel.png" alt="The phone Browser sheet saying Coordinator is driving with Take over" />
+
+<h2>Checks</h2>
+<ul>
+  <li><code>bun run typecheck</code>: passed (no errors).</li>
+  <li>Tests written, not run on this machine (AGENTS.md): see the facts.</li>
+</ul>
+
+<h2>Not proven</h2>
+<ul>
+  <li>Another machine's space: the peer path is covered by a fixture only; no real peer machine was driven.</li>
+  <li>A real coordinator CLI turn: the demo has no agents, so no chat line or turn was produced; routing is covered
+    by the server's tests.</li>
+  <li>A real signed-in site, a purchase or a takeover in the live app: not done, on purpose.</li>
+  <li>OS-level isolation: the check is on the supported command path (documented), not a boundary around the machine.</li>
+  <li>A hold that cannot be written or cleared: covered by the new unit test and the panel's wording; not staged by hand.</li>
+  <li>Idle close, Mark up, Servers and the task browser by hand: their code is untouched; the task panel's label and
+    save/close behaviour are covered by the existing tests.</li>
+</ul>
+</body>
+</html>
