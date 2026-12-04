@@ -2,7 +2,7 @@
 // it, and where that label goes in what was sent. An edit that touches the label takes the pair with it; an edit before
 // it moves it along; the words a coordinator reads never carry the label. Nothing here reads the words back as the pick.
 import { describe, expect, test } from 'bun:test'
-import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Picked } from '../src/mention.ts'
+import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, refind, sentWords, tokenOf, type Picked } from '../src/mention.ts'
 import type { TaskAgentChoice } from '../shared/types.ts'
 
 const luna: TaskAgentChoice = { agent: 'pi', name: 'pi', label: 'GPT-6.1-Luna', model: 'cliproxy-group/gpt-6.1-luna', provider: 'cliproxy-group' }
@@ -11,7 +11,7 @@ const codex: TaskAgentChoice = { agent: 'codex', name: 'Codex', label: 'GPT-6-Lu
 describe('the label sits where it was typed', () => {
   test('a typed @query becomes the catalog label, inline, and the caret goes after it', () => {
     // "@6.1-luna" typed at the end of the words
-    const placed = placePick('Add a task @6.1-luna', { start: 11, end: 19 }, luna.label)
+    const placed = placePick('Add a task @6.1-luna', { start: 11, end: 20 }, luna.label)
     expect(placed).toEqual({ text: 'Add a task @GPT-6.1-Luna', start: 11 })
     // and in the middle of them
     const middle = placePick('Fix @luna the bug', { start: 4, end: 9 }, 'Luna')
@@ -68,6 +68,27 @@ describe('an edit moves the label or takes the pair with it', () => {
     expect(afterEdit(words, 'Fix something the bug', start, token.length)).toBeNull()
   })
 
+  test('two equal labels: the caret says which one a deletion took, so the pair goes with the one that did', () => {
+    const twice = `@GPT-6.1-Luna @GPT-6.1-Luna`
+    const label = tokenOf(luna.label)
+    // the first one deleted: the words still show a label where the pick was, and the pair is gone with the one taken
+    expect(afterEdit(twice, label, 0, label.length, 0)).toBeNull()
+    // the second one deleted, the caret left after the first: the pick's own label is untouched, so the pair stays
+    expect(afterEdit(twice, label, 0, label.length, label.length)).toBe(0)
+    // and the same deletion of a shorter word before it still only moves it
+    expect(afterEdit(`Fix ${label} bug`, `${label} bug`, 4, label.length, 0)).toBe(0)
+  })
+
+  test('a change outside the box (dictation, a draft coming back) has its label found again where the words hold one', () => {
+    const label = 'GPT-6.1-Luna'
+    // dictated words before it: it moved, and it is the words' only one
+    expect(refind(`Fix the ${tokenOf(label)} bug`, label)).toBe(8)
+    // none, twice, or run into another word: no place to go, so the pair goes rather than ride on a look-alike
+    expect(refind('Fix the bug', label)).toBeNull()
+    expect(refind(`${tokenOf(label)} and ${tokenOf(label)}`, label)).toBeNull()
+    expect(refind(`see${tokenOf(label)}`, label)).toBeNull()
+  })
+
   test('a label that is no longer in the words is no pick: nothing rides on it', () => {
     const picked: Picked = { pick: luna, start: 4 }
     expect(inWords('Fix the bug', picked)).toBe(false)
@@ -96,6 +117,9 @@ describe('what Send hands over, and what the bubble draws back', () => {
     expect(mentionParts('fix the bug', { at: 0, label: 'GPT-6.1-Luna' })).toEqual({ before: '', label: '@GPT-6.1-Luna', after: ' fix the bug' })
     // a place past the words (an older message, an edited one) is the end of them
     expect(mentionParts('Done', { at: 99, label: 'GPT-6.1-Luna' })).toEqual({ before: 'Done ', label: '@GPT-6.1-Luna', after: '' })
+    // punctuation needs no space: the bubble reads as the box does, whatever was typed against the label
+    expect(mentionParts('!', { at: 0, label: 'GPT-6.1-Luna' })).toEqual({ before: '', label: '@GPT-6.1-Luna', after: '!' })
+    expect(mentionParts('(see)', { at: 5, label: 'GPT-6.1-Luna' })).toEqual({ before: '(see)', label: '@GPT-6.1-Luna', after: '' })
   })
 })
 
@@ -103,7 +127,7 @@ describe('the typed @ and what it offers, as before', () => {
   test('only an @ typed at the caret opens the list, and its query runs to the next space', () => {
     expect(mentionAt('Add a task @', 12)).toEqual({ start: 11, end: 12, q: '' })
     expect(mentionAt('Add a task @luna', 16)).toEqual({ start: 11, end: 16, q: 'luna' })
-    expect(mentionAt('Add a task @luna now', 16)).toEqual({ start: 11, end: 20, q: 'luna' })
+    expect(mentionAt('Add a task @luna now', 16)).toEqual({ start: 11, end: 16, q: 'luna' })
     // an address in the middle of a word is no mention
     expect(mentionAt('Mail me@home', 12)).toBeNull()
     // nor is a typed or pasted @word the caret has left: it stays ordinary text

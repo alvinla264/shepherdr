@@ -61,17 +61,14 @@ async function pick(page: Page, name: RegExp) {
   await list(page).waitFor({ state: 'detached' })
 }
 
-/** a phone's Backspace, as its keyboard sends it: beforeinput, its keydown often unnamed, and nothing more when the
- *  box took it. Returns whether the box handled it (the keyboard then leaves the words alone) */
-const backspaceKey = (page: Page) =>
+/** a phone's Backspace, as its keyboard lands it: the letter before the caret taken out of the box and the input event
+ *  it announces (its keydown is often unnamed, so nothing else arrives). The box is left to read what changed */
+const phoneBackspace = (page: Page) =>
   box(page).evaluate((el) => {
     const x = el as HTMLTextAreaElement
     const at = x.selectionEnd
-    const fired = !x.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }))
-    if (fired) return true
     x.setRangeText('', at - 1, at, 'end')
     x.dispatchEvent(new InputEvent('input', { bubbles: true }))
-    return false
   })
 
 describe.skipIf(!browser)('picking a task agent with @, inline in the words', () => {
@@ -148,9 +145,9 @@ describe.skipIf(!browser)('picking a task agent with @, inline in the words', ()
     await el.fill('Fix the flaky test @luna')
     await pick(page, /^pi .*gpt-6\.1-luna/)
     expect(await inline(page).textContent()).toBe('@GPT-6.1-Luna')
-    // a phone's keyboard says Backspace with beforeinput: one letter of the label is never left behind
-    expect(await backspaceKey(page)).toBe(true)
-    expect(await el.inputValue()).toBe('Fix the flaky test @')
+    // a phone's keyboard only takes a letter and says input changed: one letter of the label is never left behind
+    await phoneBackspace(page)
+    expect(await until(async () => el.inputValue(), (v) => v === 'Fix the flaky test @')).toBe('Fix the flaky test @')
     expect(await el.evaluate((x) => (x as HTMLTextAreaElement).selectionStart)).toBe('Fix the flaky test @'.length)
     await list(page).getByRole('option').first().waitFor()
     // words either side of it keep their own spacing when a selection takes a whole label away

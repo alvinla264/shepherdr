@@ -2597,7 +2597,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // a CLI Shepherdr passes no model to is a pair on its own; one with a catalog is only ever the model it offered
     if (!asked) {
       if (catalog) throw new Error(`${label} takes one of its models: pick the task agent again.`)
-      return line.mention({ agent: kind, at: labelAt })
+      // the label its box offered for that pair, so the chat draws the same words back once it is sent
+      return line.mention({ agent: kind, label: taskAgentChoices([kind])[0]?.label, at: labelAt })
     }
     if (!catalog) throw new Error(`${label} runs on its own: it takes no model from Shepherdr.`)
     const junk = refuse('task.model', asked)

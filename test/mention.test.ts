@@ -16,7 +16,7 @@ const { LiveSource } = await import('../server/live/source.ts')
 const { placeId } = await import('../server/live/places.ts')
 const { stripHidden } = await import('../server/live/agents.ts')
 const { setModels, setPending, TABLE } = await import('../server/live/models.ts')
-const { parseMentionIn } = await import('../server/live/chatlines.ts')
+const { parseMentionIn, line } = await import('../server/live/chatlines.ts')
 const { Worktrees } = await import('../server/live/engine/worktrees.ts')
 const { fakeHerdr } = await import('./fake-herdr.ts')
 
@@ -135,6 +135,9 @@ describe("sending the pick to the coordinator", () => {
     expect(waiting(place).find((o) => o.cid === 'plain-2')?.text).toBe('Add one more\n<shepherdr><mention agent="codex" model="gpt-6-luna" label="GPT-6-Luna"/></shepherdr>')
     // an older message's line (no place in it) draws nothing: it stays the plain words it was
     expect(parseMentionIn(waiting(place).find((o) => o.cid === 'plain-2')!.text)).toBeNull()
+    // a pair on a CLI's own model is a pair without a model, and its label is the one its box offered: the chat draws it
+    // back after the message comes from the log, as it did while it was on its way
+    expect(parseMentionIn(line.mention({ agent: 'gemini', label: 'Its own model', at: 3 }))).toEqual({ at: 3, label: 'Its own model' })
     // a CLI that lists models is only ever a pair with one: no model is not a pair its box offered
     await expect(src.act({ type: 'send', chat: place, text: 'Add another', target: { agent: 'codex' }, cid: 'pick-2' })).rejects.toThrow(/takes one of its models/)
     expect(waiting(place).some((o) => o.cid === 'pick-2')).toBe(false)

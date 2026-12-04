@@ -45,6 +45,18 @@ export function inWords(text: string, picked: Picked): boolean {
 }
 
 /**
+ * Where the words hold a pick's label when something other than the box's own edits moved them (dictation, a draft coming
+ * back): its one occurrence as a word of its own. None when they hold none or more than one, so the pair goes instead of
+ * riding on a look-alike.
+ */
+export function refind(text: string, label: string): number | null {
+  const token = tokenOf(label)
+  const at = text.indexOf(token)
+  if (at < 0 || text.indexOf(token, at + 1) >= 0) return null
+  return at === 0 || /\s/.test(text[at - 1]) ? at : null
+}
+
+/**
  * The words with a picked label taken out at [start, start + length), and where it goes back: the space on its left
  * stays, and the one on its right goes when both sides have one, so the words either side are neither run together nor
  * left with two spaces. `fix` maps a place in the words to where that place went.
@@ -83,19 +95,27 @@ export function placePick(text: string, query: { start: number; end: number }, l
 
 /**
  * Where the pick sits after an edit: its label moves with the words before it, and an edit that touches any of it takes
- * the whole pick away (null), so no pair is ever sent beside words that no longer show its label.
+ * the whole pick away (null), so no pair is ever sent beside words that no longer show its label. `caret` (where the box
+ * left it) says which part of a repeated label a deletion took: `@Luna @Luna` → `@Luna` with the caret at 0 took the
+ * first one, with it after the first one took the second, and the two texts alone cannot tell.
  */
-export function afterEdit(before: string, after: string, start: number, length: number): number | null {
+export function afterEdit(before: string, after: string, start: number, length: number, caret?: number): number | null {
   if (before === after) return start
   const end = start + length
-  // what the edit changed: the words untouched before it and after it
+  const delta = after.length - before.length
+  // a deletion says where it began by where the caret is left; taken only when it rebuilds the words exactly, so a
+  // selection replaced by shorter words is still read as the edit it is
+  const cut = delta < 0 && caret !== undefined && before.slice(0, caret) + before.slice(caret - delta) === after ? ([caret, caret - delta] as const) : null
+  // what the edit changed otherwise: the words untouched before it and after it
   let head = 0
-  while (head < before.length && head < after.length && before[head] === after[head]) head++
   let tail = 0
-  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++
-  const took = [head, before.length - tail]
+  if (!cut) {
+    while (head < before.length && head < after.length && before[head] === after[head]) head++
+    while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++
+  }
+  const took = cut ?? [head, before.length - tail]
   // the edit ended before the label: the label and its place move with the words before it
-  if (took[1] <= start) return start + (after.length - before.length)
+  if (took[1] <= start) return start + delta
   // it began after the label: nothing of the label moved
   if (took[0] >= end) return start
   return null
@@ -115,13 +135,16 @@ export function sentWords(text: string, picked?: Picked): { text: string; mentio
   return { text: words, mention: { at: Math.max(0, Math.min(out.at - lead, words.length)), label: picked.pick.label } }
 }
 
+/** a word of its own (a letter, a digit, an underscore): what a label must not be run into, as punctuation needs no space */
+const wordy = (c: string | undefined) => !!c && /[\p{L}\p{N}_]/u.test(c)
+
 /** a message's words with its picked mention put back inline: the label goes at its place, with the space that keeps it a
  *  word of its own (the words themselves were sent without it) */
 export function mentionParts(text: string, mention: MentionRef): { before: string; label: string; after: string } {
   const at = Math.max(0, Math.min(mention.at, text.length))
   return {
-    before: text.slice(0, at) + (at > 0 && text[at - 1] !== ' ' ? ' ' : ''),
+    before: text.slice(0, at) + (wordy(text[at - 1]) ? ' ' : ''),
     label: tokenOf(mention.label),
-    after: (text[at] && text[at] !== ' ' ? ' ' : '') + text.slice(at),
+    after: (wordy(text[at]) ? ' ' : '') + text.slice(at),
   }
 }
