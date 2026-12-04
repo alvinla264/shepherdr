@@ -1684,6 +1684,12 @@ export class Agents extends Emitter<Events> {
     await this.refresh()
   }
 
+  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot. */
+  async sleepResumed(key: string) {
+    const agent = this.info(key)
+    return !!agent && this.status(key) !== 'gone' && agent.interactive_ready !== false && this.routed(key) && (await this.paneOf(key))?.state === 'agent'
+  }
+
   /**
    * Stop this chat's coordinator for sleep: its own pane alone, its session, chat and record kept, and never a workspace,
    * a worktree group or another pane. Herdr refuses to close the last pane of a workspace that holds a linked worktree
@@ -1691,13 +1697,25 @@ export class Agents extends Emitter<Events> {
    * What you send waits for the agent that starts next. Throws with herdr's words when it couldn't be stopped, having
    * changed nothing.
    */
-  async sleepStop(key: string): Promise<void> {
+  async sleepStop(key: string, groupBusy?: () => string | undefined | Promise<string | undefined>): Promise<void> {
+    if (this.busy(key)) throw new Error(`${key} is changing: try again in a moment.`)
     const a = this.info(key)
+    const safe = async () => {
+      const busy = await groupBusy?.()
+      if (busy) throw new Error(busy)
+      const pane = a && await this.panes.info(a.pane_id)
+      const current = this.info(key)
+      if (a && (!current || current.pane_id !== a.pane_id)) throw new Error(`${key}'s pane changed: try again.`)
+      if (pane && paneState(this.records[key]?.kind ?? a!.agent ?? '', pane) !== 'agent') throw new Error(`${key}'s pane no longer holds its agent; it was left alone.`)
+      if (a && (!['idle', 'done'].includes(this.status(key)) || !['idle', 'done'].includes(current?.agent_status ?? '') || this.menuUp?.(key) || this.stillRuns(key) || this.waiting(key).length))
+        throw new Error(`${key} is no longer safely idle.`)
+    }
     this.stopping.add(key)
     try {
       if (a) {
         const pane = a.pane_id
         try {
+          await safe()
           await herdr.closePane(pane)
         } catch (e) {
           const code = (e as HerdrError).code
@@ -1711,6 +1729,8 @@ export class Agents extends Emitter<Events> {
             if (spare) await this.panes.info(spare).catch(() => ((spare = undefined), undefined))
             spare ??= (await herdr.createTab(a.workspace_id, r?.tab ?? r?.name ?? key, r?.cwd ?? a.cwd ?? '', r?.env ?? {})).root_pane.pane_id
             this.spares.set(key, spare)
+            // Reserving a shell crossed awaits: recheck both the agent and the whole group before closing.
+            await safe()
             // the group and its other panes stay: only the agent's own pane goes
             await herdr.closePane(pane)
           } else throw e

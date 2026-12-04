@@ -632,7 +632,7 @@ export class Chats {
 
   /** a blocked agent's terminal menu, or one a slash command opened, read from its screen (refreshed at most every
    *  2s) */
-  async readMenu(key: string, force = false): Promise<boolean> {
+  async readMenu(key: string, force = false, conservative = false): Promise<boolean> {
     const st = this.agents.status(key)
     if (!force && (st === 'working' || st === 'gone') && !this.commandMenus.has(key)) {
       const had = this.menus.delete(key)
@@ -647,7 +647,7 @@ export class Chats {
     // Some herdr versions call startup checkbox menus idle. Require a live menu footer before parsing those.
     const waiting = /(?:enter.*(?:confirm|select|continue)|space to select.*esc to reject|\[y\/n\]|\(y\/n\))/i.test(text.trimEnd().split('\n').slice(-3).join('\n'))
     const parsed = st === 'blocked' || this.commandMenus.has(key) || waiting ? parseMenu(text) : null
-    const m = parsed ? { ...parsed, screen: parsed.screen ?? text.trim() } : st === 'blocked' && text.trim() ? { title: 'The terminal is waiting for you', choices: [], cursor: 0, screen: text.trim() } : null
+    const m = parsed ? { ...parsed, screen: parsed.screen ?? text.trim() } : (st === 'blocked' || conservative && waiting) && text.trim() ? { title: 'The terminal is waiting for you', choices: [], cursor: 0, screen: text.trim() } : null
     const before = JSON.stringify(this.menus.get(key) ?? null)
     if (m) this.menus.set(key, m)
     else this.menus.delete(key)

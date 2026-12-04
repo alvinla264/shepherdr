@@ -101,6 +101,24 @@ describe('waits and tries', () => {
     expect(w.r.get('B')).toBeUndefined()
   })
 
+  test('a sleeping space defers retries without consuming backoff, then rechecks when awake', async () => {
+    let awake = false
+    const nudged: string[] = []
+    const r = new Retries({ mayNudge: () => awake, nudge: (key) => { nudged.push(key) }, over: () => undefined, changed: () => undefined }, [10])
+    try {
+      r.seen('sleep-task/Agent', cut('sleep-cut'))
+      const saved = { ...r.get('sleep-task/Agent')! }
+      await Bun.sleep(40)
+      expect(nudged).toEqual([])
+      expect(r.get('sleep-task/Agent')).toEqual(saved)
+      awake = true
+      r.recheck('sleep-task/Agent')
+      r.recheck('sleep-task/Agent')
+      expect(nudged).toEqual(['sleep-task/Agent'])
+      expect(r.get('sleep-task/Agent')?.tries).toBe(1)
+    } finally { r.clear('sleep-task/Agent'); r.stop() }
+  })
+
   test('an error waiting cannot fix gives up at once', () => {
     const w = world()
     w.r.seen('C', cut('e1', "You've hit your session limit · resets 5pm", 429))

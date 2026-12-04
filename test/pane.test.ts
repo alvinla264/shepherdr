@@ -9,7 +9,7 @@ import { paneProgram, paneState } from '../server/live/pane.ts'
 
 process.env.SHEPHERDR_HOME = mkdtempSync(join(tmpdir(), 'shep-pane-'))
 const { Agents, hidden, launchItems, launchOpening } = await import('../server/live/agents.ts')
-const { HerdrError } = await import('../server/live/herdr.ts')
+const { HerdrError, herdr } = await import('../server/live/herdr.ts')
 type ProcessInfo = import('../server/live/herdr.ts').ProcessInfo
 
 /** a process in the pane's foreground, as herdr reports it */
@@ -82,6 +82,54 @@ function oneAgent(info: () => Promise<ProcessInfo>) {
 
 const claude: ProcessInfo = { shell_pid: 100, foreground_process_group_id: 400, foreground_processes: [proc(['claude'])] }
 const vim: ProcessInfo = { shell_pid: 100, foreground_process_group_id: 300, foreground_processes: [proc(['vim', 'a.ts'])] }
+
+describe('sleep closes only a safely idle agent pane', () => {
+  test('an editor, a shell, a terminal prompt or a newly working agent is never closed', async () => {
+    const close = herdr.closePane
+    const closed: string[] = []
+    herdr.closePane = async pane => { closed.push(pane) }
+    try {
+      for (const foreground of [vim, shellAtPrompt()]) {
+        const { a, key } = oneAgent(async () => foreground)
+        try { await expect(a.sleepStop(key)).rejects.toThrow('left alone') }
+        finally { a.stop() }
+      }
+      const { a, key } = oneAgent(async () => {
+        a.live.get('shep-she-20')!.agent_status = 'working'
+        return claude
+      })
+      try { await expect(a.sleepStop(key)).rejects.toThrow('safely idle') }
+      finally { a.stop() }
+      const prompt = oneAgent(async () => claude)
+      prompt.a.menuUp = () => true
+      try { await expect(prompt.a.sleepStop(prompt.key)).rejects.toThrow('safely idle') }
+      finally { prompt.a.stop() }
+      expect(closed).toEqual([])
+    } finally { herdr.closePane = close }
+  })
+
+  test('sleep retains the session and record, and the whole group is rechecked after reserving a shell', async () => {
+    const close = herdr.closePane, tab = herdr.createTab
+    const closed: string[] = []
+    let reserved = false
+    const { a, key } = oneAgent(async () => claude)
+    const before = JSON.stringify(a.record(key))
+    herdr.closePane = async pane => {
+      if (!reserved) throw new HerdrError('confirmation_required', 'linked group')
+      closed.push(pane)
+    }
+    herdr.createTab = async () => { reserved = true; return { tab: { tab_id: 'spare-tab' }, root_pane: { pane_id: 'spare' } } }
+    try {
+      await expect(a.sleepStop(key, () => reserved ? 'T-2 is working' : undefined)).rejects.toThrow('T-2 is working')
+      expect(closed).toEqual([])
+      expect(JSON.stringify(a.record(key))).toBe(before)
+      // Retry reuses the reserved shell and still closes only this agent's pane.
+      await a.sleepStop(key)
+      expect(closed).toEqual(['p1'])
+      expect(JSON.stringify(a.record(key))).toBe(before)
+    } finally { a.stop(); herdr.closePane = close; herdr.createTab = tab }
+  })
+})
 
 describe('nothing is typed into a pane that is not the agent', () => {
   /** the next agent, on its own conversation: a new launch holds what waited for it (outbox.json, carried over) */
