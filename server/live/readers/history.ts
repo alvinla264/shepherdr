@@ -269,6 +269,7 @@ export class FileHistory {
   private retryAt = 0
   private tailOnly = false
   private revision = 0
+  private verifiedCount?: number
 
   constructor(readonly file: string, private dir: string, private adapter: HistoryAdapter = historyAdapter('pi')!) { this.refresh() }
 
@@ -286,6 +287,8 @@ export class FileHistory {
   get generation(): string { return sha(JSON.stringify([this.source ?? 'missing', this.revision])) }
   get rebuilding() { return !this.ready || !this.recentReady }
   get behind() { return !!this.source && !this.error && this.rebuilding }
+  /** Preserve an unchanged older file's allocation while a known small Claude/Codex tail revalidates. */
+  get reservation() { return this.adapter.reverse ? undefined : this.verifiedCount }
 
   /** Allocate one chat's window across its files, newest first. Older files keep summaries, not event arrays. */
   retain(limit: number) {
@@ -296,6 +299,14 @@ export class FileHistory {
     this.recent = limit ? this.recent.slice(-limit) : []
     if (this.cached) { this.cached = { ...this.cached, recent: limit ? this.cached.recent.slice(-limit) : [], window: Math.min(this.cached.window, limit) } }
     if (this.forward) { this.forward.limit = limit; this.forward.recent = limit ? this.forward.recent.slice(-limit) : [] }
+    if (grow && !this.adapter.reverse && this.ready) {
+      // Quotas are not source invalidation. Reload the independently valid disk window instead of reparsing
+      // an unrelated large file because an adjacent file temporarily reserved its space.
+      this.cached = undefined
+      this.cacheAttempted = this.loaded = this.ready = this.recentReady = false
+      this.forward = this.reverse = this.verify = undefined
+      return true
+    }
     if (this.source && this.loaded) {
       this.reverse = limit && this.adapter.reverse ? new Backward(this.file, this.source, limit) : undefined
       // Without a record-local reverse invariant, replay from BOF with real checkpoint state.
@@ -380,6 +391,7 @@ export class FileHistory {
           this.runtime = c.runtime
           this.tokens = c.tokens
           this.ready = true
+          this.verifiedCount = this.recent.length
           this.recentReady = c.window >= this.limit
           if (!this.recentReady) {
             if (this.adapter.reverse) this.reverse = new Backward(this.file, s, this.limit)
@@ -431,6 +443,7 @@ export class FileHistory {
         this.runtime = c.runtime
         this.tokens = c.tokens
         this.ready = this.recentReady = true
+        this.verifiedCount = this.recent.length
         this.forward = undefined
         this.reverse = undefined
         this.save(c)

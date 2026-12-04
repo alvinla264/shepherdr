@@ -25,7 +25,7 @@ function write(file: string, text: string) { mkdirSync(dirname(file), { recursiv
 const cache = join(home, 'cache', 'pi-history-v1')
 function chatsFor(records: Record<string, { kind: string; logs: string[] }>) {
   const agents = {
-    record: (key: string) => records[key], status: () => 'idle', background: () => undefined,
+    record: (key: string) => records[key], status: () => 'idle', background: () => undefined, stillRuns: () => undefined,
     reviewers: { list: () => [] }, sentLately: () => [], waiting: () => [], typedSince: () => [], failedLately: () => [],
     holdOf: () => undefined, info: () => undefined, runtime: () => undefined, runtimeHook: () => undefined,
   }
@@ -93,6 +93,21 @@ describe('all chat CLI histories', () => {
     expect(chats.chat('small').messages.map((m) => m.text)).toEqual(['Independent'])
     await settledHistory(chats, 'large')
   }, 30_000)
+
+  test('a known small newest file revalidates without dropping another file\'s verified visible window', async () => {
+    const previous = files('quota-previous').codex, newest = files('quota-newest').claude
+    write(previous, Array.from({ length: 1500 }, (_, i) => record('codex', `old-${i}`, `Previous ${i}`)).join(''))
+    write(newest, record('claude', 'new', 'Newest session'))
+    const chats = chatsFor({ quota: { kind: 'claude', logs: [previous, newest] } })
+    await settledHistory(chats, 'quota')
+    appendFileSync(newest, record('claude', 'append', 'Append'))
+    const validating = chats.chat('quota')
+    expect(validating.history?.rebuilding).toBe(true)
+    expect(validating.messages.find((m) => m.id === 'old-1499')?.text).toBe('Previous 1499')
+    const current = await settledHistory(chats, 'quota')
+    expect(current.messages.at(-1)?.text).toBe('Append')
+    expect(current.messages.find((m) => m.id === 'old-1499')?.text).toBe('Previous 1499')
+  })
 
   test('a concurrent page rewrite clears both the file and the chat aggregate before publishing current events', async () => {
     const file = files('page-race').codex

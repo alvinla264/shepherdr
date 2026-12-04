@@ -43,6 +43,21 @@ for (const kind of ['claude', 'codex'] as const) describe(`${kind} validated fil
     expect(words(warm)).toEqual(['Hello', 'Reply', 'Latest'])
   })
 
+  test('a temporary zero quota restores an unchanged independently cached window without a BOF parse', () => {
+    const f = fixture()
+    writeFileSync(f.file, Array.from({ length: 2200 }, (_, i) => record(kind, `m-${i}`, `Message ${i}`)).join(''))
+    const h = history(f)
+    finish(h)
+    const parsed = h.parsedBytes
+    const recent = h.recent
+    h.retain(0)
+    expect(h.recent).toEqual([])
+    h.retain(HISTORY_RECENT)
+    finish(h)
+    expect(h.parsedBytes).toBe(parsed)
+    expect(h.recent).toEqual(recent)
+  })
+
   test('same-size rewrite, rewritten prefix plus append, truncation and replacement invalidate only that file', () => {
     const f = fixture(), other = fixture()
     writeFileSync(f.file, record(kind, 'u', 'Before'))

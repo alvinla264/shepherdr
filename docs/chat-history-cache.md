@@ -43,7 +43,9 @@ position is on that page. This trades old-page latency for correctness; the exis
 while the request runs. Cursors address the **original record offset and event index**, preserving cuts inside a
 record. A verified EOF checkpoint also settles answers outside a question's page and preserves pending questions
 outside the recent cap. On-demand handoff reads the first human constraints separately; it does not substitute
-late messages from the recent window. Search continues to operate over the recent and explicitly loaded pages.
+late messages from the recent window. A nonempty chat search automatically follows the same older-page cursors,
+shows Searching history until that walk finishes, and searches the merged view-local messages. A page error says
+Search incomplete rather than falsely reporting No matches.
 
 ## Versioning and mixed harnesses
 
@@ -54,7 +56,10 @@ are independently validated before restore. A future incompatible adapter change
 namespace/version; never migrate transcript, chat or task storage. Oversized state is simply not persisted.
 
 The chat's ordered log list selects each file's own reader, not the current agent's harness. Quotas reserve space
-newest-first; a cold newest file cannot make an old harness's beginning appear current. Aggregate cursors bind the
+newest-first; a cold newest file cannot make an old harness's beginning appear current. While a known small
+Claude/Codex file revalidates, its last verified count reserves space without discarding another file's unchanged
+visible window. A growing quota restores that file's independently validated disk window, not a needless BOF
+reparse. Aggregate cursors bind the
 whole ordered file list and every file generation. A rewrite resets the open view's cursor but does not invalidate
 other file caches. Captured job paths are projected at the Chats seam, including older pages, not persisted into
 source caches.
@@ -64,5 +69,6 @@ source caches.
 `history-checkpoints.test.ts`, `history.test.ts` and `history-startup.test.ts` exercise reader continuity, large
 54 MiB fixtures, piece accounting, cold/warm startup, per-file invalidation, prefix rewrite plus append, partial
 UTF-8/CRLF lines, cache failures, split replies/usage, mixed-harness pagination, stable IDs/search and handoff.
+`layout-chat-search.test.ts` covers automatic paging/search progress for all three harnesses and failed searches.
 Existing Pi regression coverage remains in place. Tests and performance fixtures run only in CI; locally only
 `bun run typecheck` is permitted. Cold Claude/Codex suffix acceleration and indexed old-page seeking are not claimed.

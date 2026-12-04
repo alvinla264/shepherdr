@@ -444,7 +444,7 @@ export class Chats {
       }
       changed = h.refresh() || changed
       changed = h.retain(keep) || changed
-      keep = h.error ? keep : h.rebuilding ? 0 : Math.max(0, keep - h.recent.length)
+      keep = h.error ? keep : h.rebuilding && h.reservation === undefined ? 0 : Math.max(0, keep - (h.rebuilding ? h.reservation! : h.recent.length))
     }
     for (const f of files.slice().reverse()) {
       const h = this.histories.get(f)
@@ -721,6 +721,13 @@ export class Chats {
       if (q.id.startsWith('ask:') || (q.id.startsWith('plan:') && l.posted[i].at > since)) return q
     }
     return undefined
+  }
+
+  /** Unknown/rebuilding history is not evidence that a provider retry ended successfully. */
+  historyPending(key: string): boolean {
+    this.pull(key)
+    const history = this.history(key)
+    return !!(history?.rebuilding || history?.error)
   }
 
   /** what cut off the agent's last turn (its provider failed), when nothing began since; never one from before it last

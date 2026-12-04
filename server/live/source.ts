@@ -245,6 +245,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.chats.onRead = (key) => {
       this.emit('chat', key)
       this.fresh(key)
+      this.checkCut(key)
     }
     this.agents.on('routed', (key) => this.engine.routeRecovered(key))
     this.agents.on('status', (key, st) => {
@@ -1843,7 +1844,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   /** what cut off an agent's last turn, if its log says the provider did */
   private checkCut(key: string) {
-    if (this.agents.record(key) && !this.peers?.owner(key)) this.retries.seen(key, this.chats.cutOff(key))
+    if (!this.agents.record(key) || this.peers?.owner(key)) return
+    const cut = this.chats.cutOff(key)
+    // An empty recent window during validation is unknown, not a successful turn that resets the retry count.
+    if (!this.chats.historyPending(key)) this.retries.seen(key, cut)
   }
 
   /** an agent can't go on by itself: a task's backup agent takes over, or it waits for you; a coordinator tells you in

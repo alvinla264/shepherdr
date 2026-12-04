@@ -335,7 +335,7 @@ describe('what it has not read yet', () => {
       record: () => ({ key: 'T-9/Agent', name: 't-9', kind: 'claude', cwd: '/x', workspace: 'w', logs: [log], started: 0 }),
       waiting: () => waiting,
       typedSince: (_k: string, at: number) => typed.filter((o) => o.at > at),
-      status: () => 'working', sentLately: () => [], failedLately: () => [], holdOf: () => undefined,
+      status: () => 'working', sentLately: () => [], failedLately: () => [], holdOf: () => undefined, info: () => undefined,
       background: () => undefined, reviewers: { list: () => [] }, runtime: () => undefined, runtimeHook: () => undefined,
     }
     const chats = new Chats(agents as never, (k) => k, () => 'Elias')
