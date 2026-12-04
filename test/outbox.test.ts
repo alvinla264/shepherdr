@@ -1,4 +1,5 @@
-// What you send shows at once, then gives way to the message from the agent's log: no gap, no double.
+// What you send shows at once, then gives way to the message from the agent's log: no gap, no double, and a task agent
+// picked for it draws inline in the bubble it was sent with, through a reload and through Retry.
 import { describe, expect, test } from 'bun:test'
 import { expire, KEEP_SENT, keyOf, partsOf, prune, reasonOf, SEND_TIMEOUT, settle, type Outgoing } from '../src/outbox.ts'
 import type { Chat, Message } from '../shared/types.ts'
@@ -128,6 +129,23 @@ describe('over time', () => {
     const c: Chat = { ...chat(), failed: [{ cid: 'c1', error: "The agent didn't take it" }] }
     expect(settle([out({ state: 'sent', waiting: true, queued: true })], c)).toMatchObject([{ state: 'failed', error: "The agent didn't take it", waiting: undefined, queued: undefined }])
     expect(settle([out({ state: 'sending' })], c)).toMatchObject([{ state: 'sending' }])
+  })
+  test('a picked task agent draws inline in its bubble: pending, through a reload, and again after Retry', () => {
+    const target = { agent: 'pi', model: 'cliproxy-group/gpt-6.1-luna' }
+    const pick = { at: 10, label: 'GPT-6.1-Luna' }
+    const o = out({ text: 'Add a task', target, mention: pick })
+    // what shows at once, with the pair and the label's place kept for Retry
+    expect(partsOf(o)[0]).toMatchObject({ text: 'Add a task', mention: pick })
+    expect(o.target).toEqual(target)
+    // kept across a reload: what a screen loads from its own pending queue has it still
+    const loaded = JSON.parse(JSON.stringify([o])) as Outgoing[]
+    expect(partsOf(loaded[0])[0]).toMatchObject({ mention: pick })
+    // a file of the same message is its own bubble: no words, no mention on it
+    expect(partsOf(out({ files: [{ name: 'a.png', path: '/in/a.png' }], mention: pick }))[0].mention).toBeUndefined()
+    // the message that comes back shows the same place, as its log line says it
+    const back: Message = { id: 'm1', who: 'you', text: 'Add a task', cid: 'c1', mention: pick }
+    expect(settle([{ ...o, state: 'sent', serverAt: T }], chat(old, back))).toEqual([])
+    expect(back.mention).toEqual(pick)
   })
   test('one that failed but shows up after all goes, or waits again', () => {
     const lost = out({ state: 'failed', lost: true, error: 'x' })

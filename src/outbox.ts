@@ -1,7 +1,7 @@
 // What you send shows in the chat the moment you tap Send, quietly pending, and stays there until the message comes back
 // from the agent's log: the server gives it back the screen's id (cid), and it takes the pending one's place. It goes in
 // at once even while the agent works; a busy CLI may keep it until its next step, so it can take a while to come back.
-import type { Chat, Message, ReplyQuote } from '@shared/types.ts'
+import type { Chat, MentionRef, Message, ReplyQuote } from '@shared/types.ts'
 
 export interface Outgoing {
   /** the screen's own id for it: the message comes back with it */
@@ -14,6 +14,12 @@ export interface Outgoing {
    * nothing of the server's stored data changes): a failed send kept across a reload still knows its pair.
    */
   target?: { agent: string; model?: string }
+  /**
+   * Where the picked task agent's label sat in the words, and the label: what the bubble shows inline until the message
+   * comes back (and what Retry shows again). Display only, like Message.mention: the pair is `target`, and nothing here
+   * is ever read as routing.
+   */
+  mention?: MentionRef
   files: { name: string; path: string }[]
   /** the message it answers, and its quote to show at once */
   reply?: ReplyQuote & { id: string }
@@ -160,9 +166,9 @@ export function partsOf(o: Outgoing, chat?: Chat): Message[] {
   if (chat?.messages.some((m) => m.cid === o.cid)) return []
   const waiting = (o.state === 'sent' && o.waiting) || undefined
   const base = { who: 'you' as const, cid: o.cid, at: o.at, waiting, waitsFor: waiting && o.waitsFor }
-  // the quote goes on the words, or on the first file when there are none
+  // the quote goes on the words, or on the first file when there are none; the pick's label shows in the words alone
   return [
-    ...(o.text ? [{ ...base, id: `out:${o.cid}`, text: o.text, reply: o.reply }] : []),
+    ...(o.text ? [{ ...base, id: `out:${o.cid}`, text: o.text, reply: o.reply, mention: o.mention }] : []),
     ...o.files.map((file, i) => ({ ...base, id: `out:${o.cid}:${i}`, file, reply: !i && !o.text ? o.reply : undefined })),
   ]
 }

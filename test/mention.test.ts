@@ -16,6 +16,7 @@ const { LiveSource } = await import('../server/live/source.ts')
 const { placeId } = await import('../server/live/places.ts')
 const { stripHidden } = await import('../server/live/agents.ts')
 const { setModels, setPending, TABLE } = await import('../server/live/models.ts')
+const { parseMentionIn } = await import('../server/live/chatlines.ts')
 const { Worktrees } = await import('../server/live/engine/worktrees.ts')
 const { fakeHerdr } = await import('./fake-herdr.ts')
 
@@ -114,19 +115,26 @@ describe("sending the pick to the coordinator", () => {
   })
 
   async function sends(place: string) {
-    const r = (await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'pick-1' }))) as { waiting?: boolean }
+    const r = (await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, mentionAt: 5, cid: 'pick-1' }))) as { waiting?: boolean }
     expect(r.waiting).toBe(true)
-    expect(waiting(place).find((o) => o.cid === 'pick-1')?.text).toBe(
-      'Add a small task\n<shepherdr><mention agent="codex" model="gpt-6-luna" label="GPT-6-Luna"/></shepherdr>',
-    )
-    // the chat shows the words alone
-    expect(stripHidden(waiting(place).find((o) => o.cid === 'pick-1')!.text)).toBe('Add a small task')
+    const went = waiting(place).find((o) => o.cid === 'pick-1')!
+    expect(went.text).toBe('Add a small task\n<shepherdr><mention agent="codex" model="gpt-6-luna" label="GPT-6-Luna" at="5"/></shepherdr>')
+    // the chat shows the words alone, with the label's place beside them, drawn inline where the box had it
+    expect(stripHidden(went.text)).toBe('Add a small task')
+    const ev = (src.chats as unknown as { events: Map<string, unknown[]> }).events
+    ev.set(place, [...(ev.get(place) ?? []), { kind: 'user', id: 'pick-log-1', at: Date.now() + 10, text: went.text }])
+    expect(src.chats.chat(place).messages.find((m) => m.id === 'pick-log-1')).toMatchObject({ who: 'you', text: 'Add a small task', mention: { at: 5, label: 'GPT-6-Luna' } })
     // sent again (a screen heard no answer): still once
-    await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'pick-1' }))
+    await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add a small task', target: { agent: 'codex', model: 'gpt-6-luna' }, mentionAt: 5, cid: 'pick-1' }))
     expect(waiting(place).filter((o) => o.cid === 'pick-1')).toHaveLength(1)
     // without a pick those words are ordinary chat, and an @ typed in them stays a word
     await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Ask @codex about it', cid: 'plain-1' }))
     expect(waiting(place).find((o) => o.cid === 'plain-1')?.text).toBe('Ask @codex about it')
+    // an older screen's send says nothing about where a label sat: the line is the pair alone, no place invented
+    await as('blocked', () => src.act({ type: 'send', chat: place, text: 'Add one more', target: { agent: 'codex', model: 'gpt-6-luna' }, cid: 'plain-2' }))
+    expect(waiting(place).find((o) => o.cid === 'plain-2')?.text).toBe('Add one more\n<shepherdr><mention agent="codex" model="gpt-6-luna" label="GPT-6-Luna"/></shepherdr>')
+    // an older message's line (no place in it) draws nothing: it stays the plain words it was
+    expect(parseMentionIn(waiting(place).find((o) => o.cid === 'plain-2')!.text)).toBeNull()
     // a CLI that lists models is only ever a pair with one: no model is not a pair its box offered
     await expect(src.act({ type: 'send', chat: place, text: 'Add another', target: { agent: 'codex' }, cid: 'pick-2' })).rejects.toThrow(/takes one of its models/)
     expect(waiting(place).some((o) => o.cid === 'pick-2')).toBe(false)

@@ -386,6 +386,12 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
     return g?.status === 'need' && !!this.chats[key]?.messages.some((m) => m.question?.asks && m.question.sent === undefined)
   }
 
+  /** what the box calls the pair a message went with, as live's own mention line carries it: the catalog's label */
+  private mentionLabel(t: { agent: string; model?: string }) {
+    const c = taskAgentChoices(['claude', 'codex', 'pi']).find((x) => x.agent === t.agent && x.model === t.model)
+    return c?.label ?? CLI_NAME[t.agent] ?? t.agent
+  }
+
   /** a Claude Code pane 100 cells wide, as herdr reads it: full-width rulers, lines that never pass the edge */
   private screen(key: string): TermScreen {
     const cols = 100
@@ -467,7 +473,9 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
           cid,
           reply: !i && !a.text ? reply : undefined,
         }))
-        this.push(a.chat, ...(a.text ? [{ who: 'you' as const, text: a.text, waiting, waitsFor, cid, reply }] : []), ...files)
+        // the task agent picked for these words shows inline where its label sat in the box, as live's log line does
+        const mention = a.target && typeof a.mentionAt === 'number' ? { at: a.mentionAt, label: this.mentionLabel(a.target) } : undefined
+        this.push(a.chat, ...(a.text ? [{ who: 'you' as const, text: a.text, waiting, waitsFor, cid, mention, reply }] : []), ...files)
         // a To do task's agent decides from your words: a go sets it to work, a change to its brief leaves it waiting
         const todo = this.task(a.chat.split('/')[0])
         // a queued task: any message is the go, it waits for nothing more
