@@ -1330,16 +1330,25 @@ function ChatTails({ chatKey, from }: { chatKey: string; from: string }) {
 function Typing({ chat, from }: { chat: Chat; from: string }) {
   // the step it is on now, in place of the dots: in a turn it began itself too (news, its background work woke it),
   // so it never looks idle while it works
-  if (working(chat)) return <LiveLine chat={chat} />
-  if (!typing(chat)) return null
+  const step = working(chat)
+  const dots = !step && typing(chat)
+  if (!step && !dots) return null
+  // one height for both, the dots' bubble (a line of room and its own padding): a turn's first step reaches its log a
+  // moment after herdr says it works, so the line takes the dots' place, and the chat above must not move with it
   return (
-    <div role="status" className="typing self-start rounded-bubble rounded-bl-[6px] bg-bubble px-3.5 py-2 text-fg3 phone:px-4 phone:py-2.5">
-      <span className="sr-only">{`${from} is working`}</span>
-      <span aria-hidden className="flex h-lh items-center gap-1">
-        <i />
-        <i />
-        <i />
-      </span>
+    <div className="flex min-h-[calc(1lh+1rem)] w-full flex-col items-start justify-end phone:min-h-[calc(1lh+1.25rem)]">
+      {step ? (
+        <LiveLine chat={chat} />
+      ) : (
+        <div role="status" className="typing self-start rounded-bubble rounded-bl-[6px] bg-bubble px-3.5 py-2 text-fg3 phone:px-4 phone:py-2.5">
+          <span className="sr-only">{`${from} is working`}</span>
+          <span aria-hidden className="flex h-lh items-center gap-1">
+            <i />
+            <i />
+            <i />
+          </span>
+        </div>
+      )}
     </div>
   )
 }
