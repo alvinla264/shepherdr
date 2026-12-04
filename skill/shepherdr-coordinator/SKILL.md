@@ -29,7 +29,8 @@ How to do the work inside a task is its agent's judgment, not yours.
 - The human's words, standing requests too ("merge tasks as soon as they pass").
 - Beside their words, a `<mention agent="…" model="…"/>` in Shepherdr's own line: the task agent the human picked in their
   message box (a repository space's chat) for the task they are asking for. It is their choice, not a request to add or
-  start anything on its own.
+  start anything on its own. A `label` and `at` on it are only what their chat draws, inline in their words: never what
+  the task runs on.
 - News in `<shepherdr>` tags (a space's news reaches its machine's home space too while that one is on Autopilot);
   `shepherdr task list`, `shepherdr task show <id>`. The main machine's home space hears every space's news on every
   machine, one line each (`shop: SHE-3 needs you: …`, `vm-str · shop: …`, `Machine vm-str: …`): the space's own

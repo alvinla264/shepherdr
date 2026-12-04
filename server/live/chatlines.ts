@@ -31,7 +31,7 @@
 
 import type { BrowserNote } from '../../shared/browser.ts'
 import { excerpt } from '../../shared/excerpt.ts'
-import { artifactQuote, type ArtifactPost } from '../../shared/types.ts'
+import { artifactQuote, type ArtifactPost, type MentionRef } from '../../shared/types.ts'
 
 export { excerpt }
 
@@ -82,8 +82,22 @@ export const line = {
   /** your words in reply to an artifact's card: by its title and version, and its id */
   replyArtifact: (user: string, art: Art, text: string) => tag('reply', { from: user, to: artifactQuote(art.title, art.version), artifact: art.artifact }, text),
   /** the task agent the human picked in a message box (its composer), for the task they ask for: Shepherdr's own line
-   *  beside their words, stripped from the human's message the chat shows and read by its space's coordinator */
-  mention: (t: { agent: string; model?: string; label?: string }) => tag('shepherdr', {}, tag('mention', t)),
+   *  beside their words, stripped from the human's message the chat shows and read by its space's coordinator. at: where
+   *  its label sat in their words, so the chat can draw the label inline where they had it (display only) */
+  mention: (t: { agent: string; model?: string; label?: string; at?: number }) => tag('shepherdr', {}, tag('mention', t)),
+}
+
+/**
+ * The task agent picked for one of your messages, as Shepherdr's own line beside it says: the label to draw inline and
+ * where it goes in the words. Display only: the pair itself was validated at Send, and the words are never read as it.
+ * A line from before the label sat inline (no place in it) draws nothing: that message stays the plain words it was.
+ */
+export function parseMentionIn(text: string): MentionRef | null {
+  const m = text.match(/<shepherdr>\s*(<mention[^\n]*?\/>)\s*<\/shepherdr>/)
+  const t = m ? tagOf(m[1]) : null
+  if (!t || t.name !== 'mention' || !t.a.label || t.a.at === undefined) return null
+  const at = Number(t.a.at)
+  return Number.isFinite(at) && at >= 0 ? { label: t.a.label, at: Math.floor(at) } : null
 }
 
 /** one note: what and where, your words, then what helps find it in the code; continuation lines are indented */

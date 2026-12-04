@@ -6,7 +6,7 @@ import { join, relative } from 'node:path'
 import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
-import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
+import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, type Parsed } from './chatlines.ts'
 import { shortUrl } from '../../shared/browser.ts'
 import { herdr } from './herdr.ts'
 import { capturedTranscript, privateRuntimePath } from './autopilot-sandbox.ts'
@@ -890,6 +890,8 @@ export class Chats {
       if (e.kind === 'user') {
         const text = stripHidden(e.text)
         if (!text) continue
+        // the task agent picked in the box for these words: Shepherdr's own line, drawn back inline where the label sat
+        const mention = parseMentionIn(e.text) ?? undefined
         // a reply: its words, then its files; notes from the shared browser show short: each element and its note
         const bn = parseBrowserNotes(text)
         const r = bn ? null : parseReply(text)
@@ -932,7 +934,7 @@ export class Chats {
         if (consumed && !body && !files.length) continue
         const cid = answeredTitle ? undefined : cidFor(text, e.at)
         if (body || answeredTitle) {
-          msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, reply })
+          msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, mention, reply })
           opts?.transcripts?.add(e.id)
         }
         // each file is a message of its own, right after the text (the first one keeps the message's own id, and a
@@ -1085,8 +1087,9 @@ export class Chats {
           kept.unshift(s.text)
         }
         const text = stripHidden(kept.join('\n'))
+        const mention = parseMentionIn(o.text) ?? undefined
         // what Shepherdr itself sends (instructions, news) never shows as yours
-        if (text || answered) msgs.push({ id: o.id, who: 'you', at: o.at, text: text || undefined, answered, waiting: true, waitsFor, cid: o.cid, reply })
+        if (text || answered) msgs.push({ id: o.id, who: 'you', at: o.at, text: text || undefined, answered, waiting: true, waitsFor, cid: o.cid, mention, reply })
         files.forEach((file, i) => msgs.push({ id: `${o.id}:${i}`, who: 'you', at: o.at, file, waiting: true, waitsFor, cid: o.cid, reply: !i && !text ? reply : undefined }))
       }
     }

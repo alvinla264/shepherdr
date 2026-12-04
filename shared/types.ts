@@ -401,6 +401,9 @@ export interface Message {
   cid?: string
   /** what it answers: a short quote of that message, and its id while the chat still has it (a tap jumps to it) */
   reply?: ReplyQuote
+  /** the task agent you picked in the message box, inline in this message: where its label goes in the words (the same
+   *  place in the box), and the label; the words were sent without it */
+  mention?: MentionRef
   /** a thin "New session" divider before this message */
   newSession?: boolean
   /** Shepherdr's update card about a task, drawn as the card; its text ("SHE-4 is done: …") is what a reaction or a
@@ -673,6 +676,16 @@ export interface TaskAgentChoice {
   label: string
   /** its provider (pi reaches many), to tell two models of the same name apart */
   provider?: string
+}
+
+/** a task agent picked in a message box, shown inline in the message it went with: its label, and where that label goes
+ *  in the words. Display only: the words a coordinator reads carry no label, the exact pair behind it was validated at
+ *  Send, and the words themselves are never read back as the pick. */
+export interface MentionRef {
+  /** the index in the words the label goes at */
+  at: number
+  /** the catalog's display label the box showed: GPT-6.1-Luna */
+  label: string
 }
 
 /** what the restart sheet shows: what its agent runs on now and what Settings say for its role (what it restarts with
@@ -948,8 +961,9 @@ export type Action =
   /** cid: the screen's own id for what it sent, which comes back on the message (Message.cid); reply: the id of the
       message it answers */
   /** space: sent from a needs-you card in that space's chat (CardAsk); target: the task agent the human picked in a
-      coordinator's message box, which its coordinator reads as a mention (never launched by this) */
-  | { type: 'send'; chat: string; text: string; attachments?: string[]; cid?: string; reply?: string; space?: string; target?: { agent: string; model?: string } }
+      coordinator's message box, which its coordinator reads as a mention (never launched by this); mentionAt: where that
+      pick's label sat in the words, for the bubble only (never part of the pair, never validated from) */
+  | { type: 'send'; chat: string; text: string; attachments?: string[]; cid?: string; reply?: string; space?: string; target?: { agent: string; model?: string }; mentionAt?: number }
   /** what a repository space's coordinator chat offers as a task's agent and model now (source.ts, restart.ts): a
       read of the catalog, starting nothing */
   | { type: 'agent-choices'; chat: string }

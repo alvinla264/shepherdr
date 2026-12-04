@@ -2245,7 +2245,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (space) return this.replyHere(space, a)
         const text = this.replying(a.chat, a.text, a.reply)
         // the task agent picked in its message box: checked here, at the one seam it goes in by, and never swapped for another
-        const picked = a.target ? await this.pickedTaskAgent(a.chat, a.target) : undefined
+        const picked = a.target ? await this.pickedTaskAgent(a.chat, a.target, a.mentionAt) : undefined
         return this.send(a.chat, [text, picked].filter(Boolean).join('\n'), a.attachments ?? [], false, a.cid)
       }
       /** what a repository space's coordinator chat offers as a task's agent now: a read of the catalog, starting nothing */
@@ -2574,8 +2574,10 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
    * on, the CLI isn't installed) is refused with why, never swapped for another; nothing is launched: only the
    * coordinator adds a task, with these as `shepherdr task add`'s --agent and --model.
    */
-  private async pickedTaskAgent(key: string, t: { agent?: string; model?: string }): Promise<string> {
+  private async pickedTaskAgent(key: string, t: { agent?: string; model?: string }, at?: number): Promise<string> {
     const name = this.places.nameOf(key) ?? key
+    // where the label sat in the human's words: what the chat draws inline, never part of the pair or of its checks
+    const labelAt = typeof at === 'number' && Number.isFinite(at) && at >= 0 ? Math.floor(at) : undefined
     this.taskAgentHere(key, name)
     const cli = typeof t.agent === 'string' ? t.agent.trim() : ''
     const kind = kindOf(cli)
@@ -2595,7 +2597,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // a CLI Shepherdr passes no model to is a pair on its own; one with a catalog is only ever the model it offered
     if (!asked) {
       if (catalog) throw new Error(`${label} takes one of its models: pick the task agent again.`)
-      return line.mention({ agent: kind })
+      // the label its box offered for that pair, so the chat draws the same words back once it is sent
+      return line.mention({ agent: kind, label: taskAgentChoices([kind])[0]?.label, at: labelAt })
     }
     if (!catalog) throw new Error(`${label} runs on its own: it takes no model from Shepherdr.`)
     const junk = refuse('task.model', asked)
@@ -2607,7 +2610,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       throw new Error(knowsModels(kind) ? `${label} has no model ${asked} any more: pick the task agent again.` : `${label} isn't saying which models it has right now: pick the task agent again in a moment.`)
     const bad = harnessProblem({ kind, model: offered.id })
     if (bad) throw new Error(bad)
-    return line.mention({ agent: kind, model: offered.id, label: offered.label })
+    return line.mention({ agent: kind, model: offered.id, label: offered.label, at: labelAt })
   }
 
   /** whether a picked task agent is taken here at all: a regular repository space's coordinator chat (checked again

@@ -23,12 +23,29 @@ import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } fro
 import { typing, working } from './typing.ts'
 import { JobsSheet, JobsTag, LiveLine, TurnLine } from './activity.tsx'
 import { AgentControls, PlaceRestartItem, RestartSheet, TaskRestartItem } from '@client/restart.tsx'
+import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Edit, type Picked } from '@client/mention.ts'
 
 /* ---------- messages ---------- */
 
-/** Human messages, including full task briefs and generated settings, exactly as written. */
-function YourText({ text }: { text: string }) {
-  return <div className="whitespace-pre-wrap wrap-anywhere">{text}</div>
+/** how a picked task agent shows inline, in the box and in what was sent with it: the accent, with a wash behind it, and
+ *  only those: in the message box the words are the same characters drawn over it, so nothing of the caret or the wrap
+ *  may move (no padding, no weight) */
+const mentionInk = 'rounded-[4px] bg-accent/10 text-accent'
+
+/** Human messages, including full task briefs and generated settings, exactly as written, with the task agent picked in
+ *  the message box inline where it sat (a message sent with none reads as the plain words it was) */
+function YourText({ text, mention }: { text: string; mention?: Message['mention'] }) {
+  if (!mention) return <div className="whitespace-pre-wrap wrap-anywhere">{text}</div>
+  const parts = mentionParts(text, mention)
+  return (
+    <div className="whitespace-pre-wrap wrap-anywhere">
+      {parts.before}
+      <span data-mention-inline className={mentionInk}>
+        {parts.label}
+      </span>
+      {parts.after}
+    </div>
+  )
 }
 
 export { Markdown }
@@ -170,7 +187,7 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
                     return blocker ? <LinkButton onClick={() => jumpTo(chat.key, blocker.id, { card: true })}>Go to question</LinkButton> : null
                   })()}
                 </> : waitLine(msg.waitsFor)}</div> : null}
-                {msg.text ? <div ref={text} data-text>{you ? <YourText text={msg.text} /> : <Fold id={msg.id}><Markdown text={msg.text} /></Fold>}</div> : null}
+                {msg.text ? <div ref={text} data-text>{you ? <YourText text={msg.text} mention={msg.mention} /> : <Fold id={msg.id}><Markdown text={msg.text} /></Fold>}</div> : null}
               </div>,
               true,
             )
@@ -1802,7 +1819,7 @@ async function deliver(o: Outgoing) {
   // a reload now would cut it off on its way
   const release = holdReload()
   try {
-    const r = (await act({ type: 'send', chat: o.chat, text: o.text, attachments: o.files.map((f) => f.path), cid: o.cid, reply: o.reply?.id, target: o.target }, AbortSignal.timeout(SEND_TIMEOUT))) as {
+    const r = (await act({ type: 'send', chat: o.chat, text: o.text, attachments: o.files.map((f) => f.path), cid: o.cid, reply: o.reply?.id, target: o.target, mentionAt: o.mention?.at }, AbortSignal.timeout(SEND_TIMEOUT))) as {
       waiting?: boolean
       waitsFor?: Outgoing['waitsFor']
       at?: number
@@ -1833,35 +1850,10 @@ function retry(cid: string) {
 
 /* ---------- the task agent a coordinator's message box offers ---------- */
 
-/**
- * Where the caret types an @ mention, if it is in one: the @'s place in the words and what follows it, up to the first
- * space or @ (so ordinary words after it are the human's). Nothing when the @ is a pasted or literal one with words
- * after it: only what is typed at the caret counts.
- */
-export function mentionAt(text: string, caret: number): { start: number; end: number; q: string } | null {
-  const at = Math.max(0, caret)
-  const m = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, at))
-  if (!m) return null
-  const start = at - m[2].length - 1
-  // the query runs on past the caret too (a caret moved into the middle of it): picking takes the whole token out
-  return { start, end: at + (/^[^\s@]*/.exec(text.slice(at))?.[0].length ?? 0), q: m[2] }
-}
-
-/** the pairs a query matches: its CLI, model name or id, any case, spaces and dashes ignored (6.1-luna finds GPT-6.1-Luna) */
-export function mentionMatches(all: TaskAgentChoice[], q: string): TaskAgentChoice[] {
-  const raw = q.trim().toLowerCase()
-  if (!raw) return all
-  const flat = raw.replace(/[^a-z0-9]+/g, '')
-  return all.filter((c) => {
-    const words = [c.name, c.agent, c.provider ?? '', c.label, c.model ?? ''].join(' ').toLowerCase()
-    return words.includes(raw) || (!!flat && words.replace(/[^a-z0-9]+/g, '').includes(flat))
-  })
-}
-
 /** what @ offers in this chat: a pair a tap, Tab, or the arrows and Enter pick, with its provider where the model's
  *  name may repeat */
-function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey: string; found: TaskAgentChoice[]; cur: number; picked?: TaskAgentChoice; onPick: (c: TaskAgentChoice) => void; onHover: (i: number) => void }) {
-  const chosen = (c: TaskAgentChoice) => !!picked && picked.agent === c.agent && picked.model === c.model
+function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey: string; found: TaskAgentChoice[]; cur: number; picked?: Picked; onPick: (c: TaskAgentChoice) => void; onHover: (i: number) => void }) {
+  const chosen = (c: TaskAgentChoice) => !!picked && picked.pick.agent === c.agent && picked.pick.model === c.model
   const rows = useRef<(HTMLLIElement | null)[]>([])
   // the row the arrows moved to comes into view, as a menu's does
   useEffect(() => {
@@ -1911,36 +1903,15 @@ function MentionList({ chatKey, found, cur, picked, onPick, onHover }: { chatKey
   )
 }
 
-/** whom the task being asked for would run on: one quiet line inside the box, which its x takes away */
-function MentionStrip({ chatKey, c }: { chatKey: string; c: TaskAgentChoice }) {
-  const remove = () =>
-    setUI((u) => {
-      const { [chatKey]: _, ...rest } = u.mention
-      return { mention: rest }
-    })
-  return (
-    <div data-mention-strip className="flex h-7 items-center gap-2 pr-0.75 pl-2.25 text-[0.8125rem] phone:h-8 phone:pr-2 phone:pl-3.5 phone:text-[0.875rem]">
-      <div className="min-w-0 flex-1 truncate text-fg2">
-        <span className="text-fg3">Task agent</span>{' '}
-        <span className="font-medium text-fg">{c.name}</span> {c.label}
-        {c.provider ? <span className="text-fg3"> · {c.provider}</span> : null}
-      </div>
-      {/* taking the pick away keeps the keyboard up */}
-      <button
-        type="button"
-        aria-label="Remove task agent"
-        onPointerDown={(e) => e.preventDefault()}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={remove}
-        className="hit grid size-7 shrink-0 place-items-center rounded-full text-fg3 hover:bg-hover hover:text-fg2"
-      >
-        <XIcon className={ic} />
-      </button>
-    </div>
-  )
-}
-
 /* ---------- composer ---------- */
+
+/** the picked task agent is gone from this chat's message box: its pair with it, so nothing rides on words that lost it */
+function dropMention(chatKey: string) {
+  setUI((u) => {
+    const { [chatKey]: _, ...rest } = u.mention
+    return { mention: rest }
+  })
+}
 
 export function useChat(key: string) {
   return useStore((s) => s.chats[key])
@@ -1954,6 +1925,34 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   const keyboard = useUI((u) => u.keyboard)
   const plus = useUI((u) => u.plus === chatKey)
   const picked = useUI((u) => u.mention[chatKey])
+  // the pick is the words' own '@label': a pick they no longer hold (an edit this screen's tracking missed) shows nothing
+  // and sends nothing, and is dropped for good so no pair ever rides beside words that don't show it
+  const mention = picked && inWords(text, picked) ? picked : undefined
+  const mirror = useRef<HTMLDivElement>(null)
+  /** the key the box last heard: a change made by Delete is not the Backspace that takes a whole label */
+  const keyed = useRef<string | null>(null)
+  /** the range the box said it would change before it changed it, where its browser says so (a native beforeinput) */
+  const announced = useRef<Edit | null>(null)
+  /** the words the box has already read a change for: what it moved without its own events is what is left over */
+  const seen = useRef(text)
+  /** where the caret was before the change being read: a Backspace after the label is a caret at its end, not a selection
+   *  (none until the box has said, and then anything goes: the same as before it said) */
+  const sel = useRef<[number, number] | null>(null)
+  // a change that comes from outside the box's own events (dictation, a draft coming back) moves the words without moving
+  // the pick: the words as they were say what changed, by the same rule as the box's own edits, and the pair goes where
+  // that edit touched its label or cannot be told apart from one that did
+  useEffect(() => {
+    const before = seen.current
+    seen.current = text
+    // the box's own edits are read as they happen (below): only a change it never announced is read here, from the words
+    // as they were and the caret they left, so a look-alike left where the label was cannot take its pair
+    if (!picked || before === text) return
+    const was = picked.start
+    const length = tokenOf(picked.pick.label).length
+    const moved = afterEdit(before, text, was, length, undefined, ref.current?.selectionStart ?? undefined)
+    if (moved === null || !text.startsWith(tokenOf(picked.pick.label), moved)) dropMention(chatKey)
+    else if (moved !== was) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...picked, start: moved } } }))
+  }, [picked, text, chatKey])
   // the spaces are all this needs of the snapshot: a snapshot's other parts don't redraw the box
   const snap = useSnapIn(['places'])
   // a task agent is picked in a regular repository space's coordinator chat only: Home, task chats and Autopilot keep
@@ -2006,9 +2005,23 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       setWidth(el.clientWidth)
       if (document.activeElement === el) reveal(el)
       fades(el)
+      syncMirror(el)
     })
     ro.observe(el)
     return () => ro.disconnect()
+  }, [!!live])
+  // what the box is about to change, from its own browser: React's onBeforeInput is built from other events, so the
+  // native one is listened to here. It says exactly which words an edit replaces, which the words after it cannot
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const before = (e: Event) => {
+      const ie = e as InputEvent
+      const range = typeof ie.getTargetRanges === 'function' ? (ie.getTargetRanges()[0] as unknown as { startOffset: number; endOffset: number } | undefined) : undefined
+      announced.current = range ? { from: range.startOffset, to: range.endOffset, input: ie.inputType } : null
+    }
+    el.addEventListener('beforeinput', before)
+    return () => el.removeEventListener('beforeinput', before)
   }, [!!live])
   // its max height follows the screen's (a phone's keyboard coming or going): it fits it again at once, once the app
   // has taken the new height (viewport.ts)
@@ -2044,30 +2057,37 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     el.scrollTop = top
     if (document.activeElement === el) reveal(el)
     fades(el)
+    syncMirror(el)
     // and again when the box comes back after talking to type or a call: it is a new textarea then
   }, [text, width, room, !!live])
   const send = () => {
-    const t = text.trim()
+    const value = getDraft(chatKey) ?? ''
+    // a task agent picked for what is asked goes with it, and its label comes out of the words: the pair rides as the
+    // structured pick, never as text. A pick the chat no longer offers (its space turned Autopilot meanwhile) still goes,
+    // so Send says why instead of quietly asking for a task on the default.
+    const chosen = mention && inWords(value, mention) ? mention : undefined
+    const said = sentWords(value, chosen)
+    const t = said.text
     if (!t && !files.length) return
-    // a task agent picked for what is asked goes with it (words only: a file alone asks for nothing), then out of the
-    // box. A pick the chat no longer offers (its space turned Autopilot meanwhile) still goes, so Send says why instead
-    // of quietly asking for a task on the default. A slash command is typed into the CLI as it is: the pick stays.
-    const pick = t && !t.startsWith('/') ? getState().ui.mention[chatKey] : undefined
+    // a file alone asks for nothing, and a slash command goes into the CLI as it is: neither carries a pick, and no
+    // model's label goes into a command
+    const pick = t && !t.startsWith('/') ? chosen : undefined
     setAt(null)
     const reply = getState().ui.reply[chatKey]
+    seen.current = ''
     setText('')
     setUI((u) => {
       const { [chatKey]: _, ...replies } = u.reply
-      const { [chatKey]: __, ...mentions } = u.mention
-      // the + menu goes too (on a desktop Enter can send with it open); a slash command sent with a pick keeps it in the
-      // box, its chip still showing, for the next message
-      return { files: { ...u.files, [chatKey]: [] }, reply: replies, plus: u.plus === chatKey ? null : u.plus, ...(pick ? { mention: mentions } : {}) }
+      // the + menu goes too (on a desktop Enter can send with it open)
+      return { files: { ...u.files, [chatKey]: [] }, reply: replies, plus: u.plus === chatKey ? null : u.plus }
     })
+    if (chosen) dropMention(chatKey)
     const out: Outgoing = {
       cid: newCid(),
       chat: chatKey,
       text: t,
-      target: pick ? { agent: pick.agent, ...(pick.model ? { model: pick.model } : {}) } : undefined,
+      target: pick ? { agent: pick.pick.agent, ...(pick.pick.model ? { model: pick.pick.model } : {}) } : undefined,
+      mention: pick ? said.mention : undefined,
       files: files.map((f) => ({ name: f.name, path: f.path ?? f.name })),
       reply,
       at: Date.now(),
@@ -2076,23 +2096,6 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     }
     setOutbox((all) => [...all, out])
     deliver(out)
-  }
-  /** the typed @ and its query come out of the words; the pick shows above them, and the caret stays where it was */
-  const pick = (c: TaskAgentChoice) => {
-    const value = getDraft(chatKey) ?? ''
-    const caret = ref.current?.selectionStart ?? value.length
-    const start = at?.start ?? value.length
-    const end = Math.max(at?.end ?? caret, caret)
-    const next = start <= end ? value.slice(0, start) + value.slice(end) : value
-    setAt(null)
-    setText(next)
-    setUI((u) => ({ mention: { ...u.mention, [chatKey]: c } }))
-    requestAnimationFrame(() => {
-      const box = ref.current
-      if (!box) return
-      box.focus()
-      box.setSelectionRange(start, start)
-    })
   }
   /** follows what the caret types: opens on an @, narrows with the query after it, closes when it leaves it. The same
    *  token keeps its highlight: moving the caret with the arrow keys is a selection move, not another query */
@@ -2104,6 +2107,66 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       return { open: m?.open ?? Date.now(), start: token.start, end: token.end, q: token.q, cur: same ? m.cur : 0, moved: same ? m.moved : false }
     })
   }
+  /** the typed @ and its query become the pair's '@label' in the words, inline where they were typed; an earlier pick's
+   *  label comes out first, so one message holds one mention. The caret sits just after it, and nothing is started */
+  const pick = (c: TaskAgentChoice) => {
+    const value = getDraft(chatKey) ?? ''
+    const caret = ref.current?.selectionStart ?? value.length
+    const start = at?.start ?? value.length
+    const end = Math.max(at?.end ?? caret, caret)
+    const was = getState().ui.mention[chatKey]
+    const former = was && inWords(value, was) ? { start: was.start, length: tokenOf(was.pick.label).length } : undefined
+    const placed = placePick(value, { start, end }, c.label, former)
+    setAt(null)
+    // the words this screen wrote itself: the change it makes is the label going in, not one to read a second time
+    seen.current = placed.text
+    setText(placed.text)
+    setUI((u) => ({ mention: { ...u.mention, [chatKey]: { pick: c, start: placed.start } } }))
+    const after = placed.start + tokenOf(c.label).length
+    requestAnimationFrame(() => {
+      const box = ref.current
+      if (!box) return
+      box.focus()
+      box.setSelectionRange(after, after)
+    })
+  }
+  /** a picked label is one thing: its words become its @, the pair goes, the caret sits after the @ and the pairs are
+   *  offered again */
+  const unlabel = (was: Picked, value: string) => {
+    const next = value.slice(0, was.start) + '@' + value.slice(was.start + tokenOf(was.pick.label).length)
+    dropMention(chatKey)
+    seen.current = next
+    setText(next)
+    follow(next, was.start + 1)
+    requestAnimationFrame(() => ref.current?.setSelectionRange(was.start + 1, was.start + 1))
+  }
+  /** Backspace just after a picked label, as a desktop's keydown says it: the caret sits at its end and nothing is
+   *  selected */
+  const unlabelled = () => {
+    const box = ref.current
+    const was = getState().ui.mention[chatKey]
+    if (!box || !was || !inWords(box.value, was)) return false
+    const end = was.start + tokenOf(was.pick.label).length
+    if (box.selectionStart !== end || box.selectionEnd !== end) return false
+    unlabel(was, box.value)
+    return true
+  }
+  /** the same Backspace as a phone's keyboard leaves it: its last letter gone from the words and nothing else changed,
+   *  which is the one deletion inside the label that stands for taking the whole of it (a keyboard's keydown is often
+   *  unnamed on a phone, so this is where it lands) */
+  const tookLastLetter = (was: Picked, before: string, after: string) => {
+    const end = was.start + tokenOf(was.pick.label).length
+    return after === before.slice(0, end - 1) + before.slice(end)
+  }
+  /** the words drawn over the box follow its own scrolling, and give up as much of their width as its scrollbar takes:
+   *  they are the same words, one over the other, wrapped as it wraps them */
+  const syncMirror = (el: HTMLTextAreaElement) => {
+    const m = mirror.current
+    if (!m) return
+    const gutter = `${el.offsetWidth - el.clientWidth}px`
+    if (m.style.paddingRight !== gutter) m.style.paddingRight = gutter
+    if (m.scrollTop !== el.scrollTop) m.scrollTop = el.scrollTop
+  }
   return (
     // what goes with the box (send, +, a file's x, its menu) leaves the box the focus: a phone's keyboard stays up
     <div data-kb data-keep-box className={clsx('mx-auto w-full max-w-read shrink-0 px-4 pt-2', keyboard && device === 'phone' ? 'pb-1.5' : 'pb-4')}>
@@ -2111,7 +2174,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
         <View key={i} chatKey={chatKey} cli={cli} />
       ))}
       {/* what @ offers here: the task agents of this space's machine, from its own catalog; a pick never starts one */}
-      {at && offers ? <MentionList chatKey={chatKey} found={found} cur={cur} picked={picked} onPick={pick} onHover={(i) => setAt((m) => (m && m.cur !== i ? { ...m, cur: i } : m))} /> : null}
+      {at && offers ? <MentionList chatKey={chatKey} found={found} cur={cur} picked={mention} onPick={pick} onHover={(i) => setAt((m) => (m && m.cur !== i ? { ...m, cur: i } : m))} /> : null}
       {/* a pill: the corners are half its one-line height, so one line has round ends; taller, the buttons keep their
           size and spot in the bottom corners, with the same curve around them (like iMessage) */}
       <div
@@ -2129,8 +2192,6 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       >
         {/* what it replies to: one quiet line inside the box, over the words (like WhatsApp and Telegram) */}
         <ReplyStrip chatKey={chatKey} />
-        {/* whom the task being asked for would run on: one quiet line, taken away with its x */}
-        {picked ? <MentionStrip chatKey={chatKey} c={picked} /> : null}
         <div data-btns className={live ? 'flex items-center gap-1' : 'grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-1'}>
           {live ? (
             <live.View chatKey={chatKey} />
@@ -2146,94 +2207,162 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
                   <PlusIcon className={ic} />
                 </IconButton>
               ) : null}
-              <div className="relative col-start-2 flex min-w-0 self-stretch">
-                <textarea
-                  ref={ref}
-                  name="message"
-                  data-chat={chatKey}
-                  data-kept
-                  data-quiet
-                  aria-label={placeholder}
-                  role={at ? 'combobox' : undefined}
-                  aria-expanded={at ? true : undefined}
-                  aria-controls={at ? `mention-${chatKey}` : undefined}
-                  aria-activedescendant={at && cur >= 0 ? `mention-${chatKey}-${cur}` : undefined}
-                  aria-autocomplete={at ? 'list' : undefined}
-                  rows={1}
-                  value={text}
-                  placeholder=""
-                  onChange={(e) => {
-                    setText(e.target.value)
-                    follow(e.target.value, e.target.selectionStart ?? e.target.value.length)
-                  }}
-                  onPaste={(e) => {
-                    // a screenshot or a copied file attaches, as + does; text pastes as text
-                    const list = pasted(e.clipboardData)
-                    if (!list.length) return
-                    e.preventDefault()
-                    attach(chatKey, list)
-                  }}
-                  onScroll={(e) => fades(e.currentTarget)}
-                  // the caret moved (an arrow key, a tap, a letter typed, after which a phone scrolls to the caret
-                  // itself, short of the padding): its line comes into full view
-                  onSelect={(e) => {
-                    reveal(e.currentTarget)
-                    fades(e.currentTarget)
-                    // typing follows the @ it is in, and a caret moved out of it leaves the picker
-                    if (at) follow(getDraft(chatKey) ?? '', e.currentTarget.selectionStart)
-                  }}
-                  onFocus={() => setUI({ focus: chatKey })}
-                  onBlur={() => {
-                    // the picker goes with the keyboard (a tap on one of its rows never blurs the box)
-                    setAt(null)
-                    if (getState().ui.focus === chatKey) setUI({ focus: null })
-                  }}
-                  onKeyDown={(e) => {
-                    if (at) {
-                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              <div
+                className={clsx(
+                  'relative col-start-2 flex min-w-0 self-stretch',
+                  // the words fade at an edge with more of them past it (fades() marks the ends on the box itself, which
+                  // inherits these): the mask is over both what it draws and what is drawn over it
+                  '[--fade-down:0px] [--fade-up:0px] [mask-image:linear-gradient(transparent,#000_var(--fade-up),#000_calc(100%-var(--fade-down)),transparent)]',
+                  '[&:has([data-more-up])]:[--fade-up:7px] [&:has([data-more-down])]:[--fade-down:7px] phone:[&:has([data-more-up])]:[--fade-up:10px] phone:[&:has([data-more-down])]:[--fade-down:10px]',
+                )}
+              >
+                {/* the box's own space and place: the words drawn over it make one box with it, exactly (a flex row,
+                    so an inline-block box adds no baseline gap below it) */}
+                <div className="relative flex min-w-0 flex-1 self-center">
+                  {/* a picked task agent reads as one thing in the words: the same text drawn over the box's own (which
+                      stays transparent while a pick is in it), its label in the accent. Only colour and wash change: no
+                      padding, no weight, so the caret sits where the words read and they wrap as they did */}
+                  {mention ? (
+                    <div
+                      ref={mirror}
+                      aria-hidden="true"
+                      data-mention-mirror
+                      className={clsx(
+                        'pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre-wrap break-words py-[7px] pl-1.5 text-fg phone:py-2.5',
+                        !registry.composerPlus && 'pl-3',
+                      )}
+                    >
+                      {text.slice(0, mention.start)}
+                      <span data-mention-inline className={mentionInk}>{tokenOf(mention.pick.label)}</span>
+                      {text.slice(mention.start + tokenOf(mention.pick.label).length)}
+                    </div>
+                  ) : null}
+                  <textarea
+                    ref={ref}
+                    name="message"
+                    data-chat={chatKey}
+                    data-kept
+                    data-quiet
+                    aria-label={placeholder}
+                    role={at ? 'combobox' : undefined}
+                    aria-expanded={at ? true : undefined}
+                    aria-controls={at ? `mention-${chatKey}` : undefined}
+                    aria-activedescendant={at && cur >= 0 ? `mention-${chatKey}-${cur}` : undefined}
+                    aria-autocomplete={at ? 'list' : undefined}
+                    rows={1}
+                    value={text}
+                    placeholder=""
+                    onChange={(e) => {
+                      const next = e.target.value
+                      const before = getDraft(chatKey) ?? ''
+                      const was = getState().ui.mention[chatKey]
+                      // the key that made the change, when the box heard one: Delete or a cut takes that letter only
+                      const key = keyed.current
+                      keyed.current = null
+                      const said = announced.current
+                      announced.current = null
+                      // an edit that leaves the very same words (the label pasted over itself) still says it replaced it
+                      if (was && inWords(before, was) && (before !== next || said)) {
+                        // Backspace right after the label, from a phone as from a keyboard: the whole label goes, its @ stays.
+                        // It is the caret sitting at the label's end before the change (not a selection over a letter of it),
+                        // and where the box says which key it was, that too: Delete over the same letter is a one-letter edit
+                        const end = was.start + tokenOf(was.pick.label).length
+                        const atEnd = sel.current === null || (sel.current[0] === end && sel.current[1] === end)
+                        const back = said ? atEnd && said.input === 'deleteContentBackward' && said.from === end - 1 && said.to === end : atEnd && key !== 'Delete' && tookLastLetter(was, before, next)
+                        if (back) {
+                          unlabel(was, before)
+                          return
+                        }
+                        // otherwise the label moves with the words before it, and an edit or a selection over any of it takes
+                        // the pair away with it, so no stale pair is left beside words that no longer show it
+                        const moved = afterEdit(before, next, was.start, tokenOf(was.pick.label).length, said ?? undefined, e.target.selectionStart ?? undefined)
+                        if (moved === null || !next.startsWith(tokenOf(was.pick.label), moved)) dropMention(chatKey)
+                        else if (moved !== was.start) setUI((u) => ({ mention: { ...u.mention, [chatKey]: { ...was, start: moved } } }))
+                      }
+                      seen.current = next
+                      setText(next)
+                      follow(next, e.target.selectionStart ?? next.length)
+                    }}
+                    onPaste={(e) => {
+                      // a screenshot or a copied file attaches, as + does; text pastes as text
+                      const list = pasted(e.clipboardData)
+                      if (!list.length) return
+                      e.preventDefault()
+                      attach(chatKey, list)
+                    }}
+                    onScroll={(e) => {
+                      fades(e.currentTarget)
+                      syncMirror(e.currentTarget)
+                    }}
+                    // the caret moved (an arrow key, a tap, a letter typed, after which a phone scrolls to the caret
+                    // itself, short of the padding): its line comes into full view
+                    onSelect={(e) => {
+                      sel.current = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+                      reveal(e.currentTarget)
+                      fades(e.currentTarget)
+                      syncMirror(e.currentTarget)
+                      // typing follows the @ it is in, and a caret moved out of it leaves the picker
+                      if (at) follow(getDraft(chatKey) ?? '', e.currentTarget.selectionStart)
+                    }}
+                    onFocus={() => setUI({ focus: chatKey })}
+                    onBlur={() => {
+                      // the picker goes with the keyboard (a tap on one of its rows never blurs the box)
+                      setAt(null)
+                      if (getState().ui.focus === chatKey) setUI({ focus: null })
+                    }}
+                    onKeyDown={(e) => {
+                      keyed.current = e.key
+                      // Backspace just after a picked label takes the whole label, never one letter of it
+                      if (e.key === 'Backspace' && unlabelled()) {
                         e.preventDefault()
-                        if (found.length) setAt((m) => (m ? { ...m, moved: true, cur: (Math.min(m.cur, found.length - 1) + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length } : m))
                         return
                       }
-                      // a tap on a row, Tab on the one highlighted, or Enter once the arrows moved it: the pair is picked,
-                      // never launched. Enter with nothing moved sends the words as they are, so a typed or pasted @word
-                      // stays ordinary chat; Shift+Enter is a newline and picks nothing; every other key types on.
-                      const tab = e.key === 'Tab' && !e.shiftKey
-                      const goes = tab || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
-                      const picks = goes && cur >= 0 && (tab || at.moved)
-                      if (picks) {
+                      if (at) {
+                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                          e.preventDefault()
+                          if (found.length) setAt((m) => (m ? { ...m, moved: true, cur: (Math.min(m.cur, found.length - 1) + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length } : m))
+                          return
+                        }
+                        // a tap on a row, Tab on the one highlighted, or Enter once the arrows moved it: the pair is picked,
+                        // never launched. Enter with nothing moved sends the words as they are, so a typed or pasted @word
+                        // stays ordinary chat; Shift+Enter is a newline and picks nothing; every other key types on.
+                        const tab = e.key === 'Tab' && !e.shiftKey
+                        const goes = tab || (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
+                        const picks = goes && cur >= 0 && (tab || at.moved)
+                        if (picks) {
+                          e.preventDefault()
+                          pick(found[cur])
+                          return
+                        }
+                        if (e.key === 'Escape') {
+                          e.preventDefault()
+                          setAt(null)
+                          return
+                        }
+                      }
+                      if (e.key === 'Enter' && !e.shiftKey && device === 'desktop' && !e.nativeEvent.isComposing) {
                         e.preventDefault()
-                        pick(found[cur])
-                        return
+                        send()
                       }
                       if (e.key === 'Escape') {
                         e.preventDefault()
-                        setAt(null)
-                        return
+                        // a reply is dropped first, then the box lets go
+                        if (getState().ui.reply[chatKey]) return cancelReply(chatKey)
+                        ref.current?.blur()
+                        setUI({ focus: null })
                       }
-                    }
-                    if (e.key === 'Enter' && !e.shiftKey && device === 'desktop' && !e.nativeEvent.isComposing) {
-                      e.preventDefault()
-                      send()
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault()
-                      // a reply is dropped first, then the box lets go
-                      if (getState().ui.reply[chatKey]) return cancelReply(chatKey)
-                      ref.current?.blur()
-                      setUI({ focus: null })
-                    }
-                  }}
-                  className={clsx(
-                    // at most 8 lines (less with a phone's keyboard up): past that it scrolls inside, an edge with more
-                    // words past it fading out over its padding, so no line looks cut and every whole line stays crisp
-                    // (the one you type too), the scrollbar only while it moves
-                    'max-h-[min(calc(8lh+0.875rem),calc(var(--app-h,100dvh)*0.32))] min-h-[34px] w-full flex-1 resize-none self-center overflow-y-auto overscroll-y-contain bg-transparent py-[7px] pl-1.5 text-fg outline-none phone:max-h-[min(calc(8lh+1.25rem),calc(var(--app-h,100dvh)*0.32))] phone:min-h-11 phone:py-2.5',
-                    '[--fade-down:0px] [--fade-up:0px] [mask-image:linear-gradient(transparent,#000_var(--fade-up),#000_calc(100%-var(--fade-down)),transparent)] data-more-down:[--fade-down:7px] data-more-up:[--fade-up:7px] phone:data-more-down:[--fade-down:10px] phone:data-more-up:[--fade-up:10px]',
-                    !registry.composerPlus && 'pl-3',
-                    text ? 'whitespace-pre-wrap' : 'whitespace-nowrap',
+                    }}
+                    className={clsx(
+                      // at most 8 lines (less with a phone's keyboard up): past that it scrolls inside, an edge with more
+                      // words past it fading out over its padding, so no line looks cut and every whole line stays crisp
+                      // (the one you type too), the scrollbar only while it moves
+                      'max-h-[min(calc(8lh+0.875rem),calc(var(--app-h,100dvh)*0.32))] min-h-[34px] w-full flex-1 resize-none self-center overflow-y-auto overscroll-y-contain bg-transparent py-[7px] pl-1.5 outline-none phone:max-h-[min(calc(8lh+1.25rem),calc(var(--app-h,100dvh)*0.32))] phone:min-h-11 phone:py-2.5',
+                      mention ? 'text-transparent caret-fg' : 'text-fg',
+                      !registry.composerPlus && 'pl-3',
+                      text ? 'whitespace-pre-wrap' : 'whitespace-nowrap',
                   )}
-                />
+                  />
+                </div>
                 {!text ? (
                   <span
                     aria-hidden="true"
