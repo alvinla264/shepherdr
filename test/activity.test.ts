@@ -40,6 +40,57 @@ describe('words', () => {
     expect(t('cat README.md | rg "bun test"').title).toBe('Read README.md')
     expect(commandSay('gh pr checks 48')).toMatchObject({ step: 'web', title: 'Checked the pull request’s checks' })
   })
+  test('quoted words are no command: a test named in quotes reads as a search, however it is quoted', () => {
+    const t = (command: string) => claudeStep('Bash', { command })!
+    expect(t('bun test webhook')).toMatchObject({ step: 'run', title: 'Ran tests', test: true })
+    expect(t('rg -n "bun test" src')).toMatchObject({ step: 'search', title: 'Searched for “bun test”' })
+    expect(t("rg -n 'bun test' src").test).toBeUndefined()
+    // an escape inside double quotes keeps its next character, so this test name is still quoted
+    expect(t('rg "say \\"bun test\\"" src').test).toBeUndefined()
+    // a quote that never closes quotes the rest, as a shell would: the search is no test run either
+    expect(t('rg "bun test src').test).toBeUndefined()
+    expect(t('git commit -m "don’t run bun test"')).toMatchObject({ title: 'Committed the changes' })
+    // an escape outside quotes keeps its next character, so that quote opens nothing and the test run stays one
+    expect(t('printf \\" && bun test')).toMatchObject({ title: 'Ran tests', test: true })
+    // the command itself is still read: a real test run stays one, a stray quote and all
+    expect(t('bun test "webhook')).toMatchObject({ title: 'Ran tests', test: true })
+  })
+  test('a shell that runs a command of its own: the inner command is read, quoting and all', () => {
+    const t = (command: string) => claudeStep('Bash', { command })!
+    expect(t('bash -lc "bun test webhook"')).toMatchObject({ title: 'Ran tests', test: true, detail: 'bash -lc "bun test webhook"' })
+    expect(t(`bash -lc 'rg -n "bun test" src'`)).toMatchObject({ step: 'search', title: 'Searched for “bun test”' })
+    expect(t("bash -lc 'rg \"bun test\"'").test).toBeUndefined()
+    expect(t("bash -lc 'bun test webhook").test).toBe(true)
+  })
+  test('a Codex exec record reads the same way at its own seam', () => {
+    const it = (command: string) => codexItem({ type: 'CommandExecution', command: ['/bin/bash', '-lc', command], status: 'completed', exit_code: 0 })!
+    expect(it('rg -n "bun test" src')).toMatchObject({ step: 'search', title: 'Searched for “bun test”', tool: 'exec_command' })
+    expect(it('bun test webhook')).toMatchObject({ step: 'run', title: 'Ran tests', test: true, tool: 'exec_command' })
+    expect(it('rg "bun test').test).toBeUndefined()
+  })
+  test('a quote-heavy command costs its own length: a long one is said at once, not walked back through', () => {
+    // backslashes inside a double quote that never closes: the shape that used to take 2^length steps, so a reader that
+    // walks back through it never returns and this test runs into the suite's own timeout
+    const heavy = `rg -n "${'\\\\'.repeat(400)}`
+    const said = commandSay(heavy)
+    const it = codexItem({ type: 'CommandExecution', command: ['/bin/bash', '-lc', heavy], status: 'completed', exit_code: 0 })!
+    expect(said.step).toBe('search')
+    expect(said.test).toBeUndefined()
+    expect(it.step).toBe('search')
+  })
+  test('a git command’s flags are walked once: a long run of them is read at once, not tried every way round', () => {
+    // a -C run with no verb to come to, and a run of git words one after another: the shapes a backtracking pattern
+    // walked in every partition, or again for every git word
+    const flags = `git ${'-C -C '.repeat(200)}nothing`
+    const words = `git ${'-C git '.repeat(200)}nothing`
+    expect(commandSay(flags).step).toBe('run')
+    expect(codexItem({ type: 'CommandExecution', command: ['/bin/bash', '-lc', flags], status: 'completed', exit_code: 0 })!.step).toBe('run')
+    expect(commandSay(words).step).toBe('run')
+    expect(codexItem({ type: 'CommandExecution', command: ['/bin/bash', '-lc', words], status: 'completed', exit_code: 0 })!.step).toBe('run')
+    // and the chain still reads as what it comes to
+    expect(commandSay('git -C /w add -A && git commit -m "x"').title).toBe('Committed the changes')
+    expect(commandSay('git -C /w push origin HEAD').title).toBe('Pushed the branch')
+  })
   test('other tools in words: edits count their lines, searches quote, subagents say what they do', () => {
     expect(claudeStep('Edit', { file_path: '/w/src/a.ts', old_string: 'a\nb', new_string: 'a\nc\nd' })).toMatchObject({ step: 'edit', title: 'Edited a.ts', target: 'a.ts', added: 2, removed: 1, detail: '/w/src/a.ts' })
     expect(claudeStep('Grep', { pattern: 'review' })).toMatchObject({ step: 'search', title: 'Searched the code for “review”' })
