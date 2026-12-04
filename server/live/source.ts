@@ -182,7 +182,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     setAsleep: (id, on) => this.places.setAsleep(id, on),
     running: (id) => !!this.agents.info(id),
     stop: (id) => this.stopForSleep(id, id),
-    start: (id) => this.coordinator(id, { wake: true }).then(() => undefined),
+    start: async (id) => {
+      await this.coordinator(id, { wake: true })
+      const agent = this.agents.info(id)
+      if (!agent || this.agents.status(id) === 'gone' || agent.interactive_ready === false)
+        throw new Error('Its coordinator did not become ready; its session is kept for another Wake.')
+    },
     post: (id, text) => this.sleepSaid(id, text),
     changed: (id) => {
       if (!this.sleep.isAsleep(id)) {

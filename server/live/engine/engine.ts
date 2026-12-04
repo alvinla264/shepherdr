@@ -398,8 +398,12 @@ export class Engine extends Emitter<Events> {
     }
     // Reserve capacity synchronously before launch crosses awaits (other spaces may wake concurrently).
     this.starting.add(t.id)
-    try { await this.launch(t) }
-    finally { this.starting.delete(t.id) }
+    try {
+      await this.launch(t)
+      const agent = this.agents.info(key)
+      if (!agent || this.agents.status(key) === 'gone' || agent.interactive_ready === false)
+        throw new Error('Its agent did not become ready; its session is kept for another Wake.')
+    } finally { this.starting.delete(t.id) }
   }
 
   /** its backup agent is taking over */

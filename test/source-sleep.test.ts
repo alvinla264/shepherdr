@@ -93,6 +93,22 @@ describe('a human sending to a task suspended by its space', () => {
     } finally { w.cleanup() }
   })
 
+  test('a start acknowledgement without a live task agent retains resume ownership and the unsent message', async () => {
+    const w = setup()
+    try {
+      await w.src.act({ type: 'sleep', place: w.id })
+      const ensure = w.src.agents.ensure
+      w.src.agents.ensure = async spec => spec.key === w.key ? null : ensure(spec)
+      const send = { type: 'send' as const, chat: w.key, text: 'Wait until ready', cid: 'unready-task-send' }
+      await expect(w.src.act(send)).rejects.toThrow('did not become ready')
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      expect(w.typed).toEqual([])
+      w.src.agents.ensure = ensure
+      await w.src.act(send)
+      expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Wait until ready' }])
+    } finally { w.cleanup() }
+  })
+
   test('retrying a send to an already resumed task retries the other failed group member first', async () => {
     const w = setup()
     try {
