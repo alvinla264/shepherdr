@@ -43,9 +43,62 @@ const host = (url: unknown) => {
 
 const quote = (s: unknown) => `“${short(s, 40)}”`
 
-/** a command's words split as a shell would, roughly: quotes kept together, quotes gone */
+const SPACE = /\s/
+
+/** a command's text as a shell would read the command itself: quoted parts gone, an escape keeping its next character
+ *  (inside double quotes and outside them), and an unmatched quote running to the end. One pass left to right, so a long
+ *  run of quotes or backslashes costs its own length: a quote-heavy command must never make this backtrack. */
+function unquoted(cmd: string): string {
+  const out: string[] = []
+  let from = 0
+  let i = 0
+  while (i < cmd.length) {
+    const c = cmd[i]
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+    if (c !== '"' && c !== "'") {
+      i++
+      continue
+    }
+    out.push(cmd.slice(from, i))
+    const stop = quotedEnd(cmd, i)
+    i = Math.min(stop + 1, cmd.length)
+    from = i
+  }
+  out.push(cmd.slice(from))
+  return out.join('')
+}
+
+/** where the quoted part starting at a quote ends: its closing quote, or the end of the text when it has none */
+function quotedEnd(text: string, at: number): number {
+  const q = text[at]
+  let i = at + 1
+  while (i < text.length && text[i] !== q) i += q === '"' && text[i] === '\\' ? 2 : 1
+  return Math.min(i, text.length)
+}
+
+/** a command's words split as a shell would, roughly: whitespace apart, a quoted word kept whole with its quotes gone,
+ *  an unmatched quote running to the end. The same one pass as unquoted, for the same reason. */
 function argv(seg: string): string[] {
-  return [...seg.matchAll(/"((?:\\.|[^"])*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3])
+  const out: string[] = []
+  let i = 0
+  while (i < seg.length) {
+    while (i < seg.length && SPACE.test(seg[i])) i++
+    if (i >= seg.length) break
+    const c = seg[i]
+    if (c === '"' || c === "'") {
+      const stop = quotedEnd(seg, i)
+      out.push(seg.slice(i + 1, stop))
+      i = Math.min(stop + 1, seg.length)
+      continue
+    }
+    const from = i
+    while (i < seg.length && !SPACE.test(seg[i])) i++
+    out.push(seg.slice(from, i))
+  }
+  return out
 }
 
 /** the part of a command that does the work: past a cd, env settings, timeout, nice and the like; the first piece of a
@@ -71,6 +124,25 @@ function mainPart(cmd: string): string[] {
 
 const TEST = /\b(?:(?:bun|npm|pnpm|yarn|deno)\s+(?:run\s+)?test|pytest|go\s+test|cargo\s+test|vitest|jest|playwright\s+test|mix\s+test|rspec|phpunit)\b/
 
+const WORDS = /\S+/g
+const wordChar = (c: string | undefined) => c !== undefined && /\w/.test(c)
+/** a word as a git flag reads: a dash and at least one more character */
+const isFlag = (w: string) => w.length > 1 && w.startsWith('-')
+
+/** does a git command in these words come to this verb: "git add -A && git commit" commits. What the words after a
+ *  git can come to is filled in once from the end (a flag is walked past, a -C taking the word after it as its path),
+ *  so the words one git's flags read are never walked again for another's: one pass, whatever the command. */
+function gitSays(words: string[], verb: string): boolean {
+  const isVerb = (w: string) => w.startsWith(verb) && !wordChar(w[verb.length])
+  const reached = words.map(() => false)
+  for (let j = words.length - 1; j >= 0; j--) {
+    const w = words[j]
+    if (isVerb(w)) reached[j] = true
+    else if (isFlag(w)) reached[j] = reached[j + 1] === true || (w === '-C' && reached[j + 2] === true)
+  }
+  return words.some((w, i) => w.endsWith('git') && !wordChar(w[w.length - 4]) && reached[i + 1] === true)
+}
+
 /** what a command does, in words, from what it runs: "Ran tests", "Checked git status", "Searched for “mute”". Never
  *  the command line itself: an unknown program reads "Ran <its name>". */
 export function commandSay(cmd: string): Said {
@@ -84,7 +156,7 @@ export function commandSay(cmd: string): Said {
     if (inner) return { ...commandSay(inner), detail }
   }
   // quoted words are no command: "rg 'bun test'" searches
-  if (TEST.test(cmd.replace(/"(?:\\.|[^"])*"|'[^']*'/g, ''))) return said('run', 'Run tests', '', { test: true })
+  if (TEST.test(unquoted(cmd))) return said('run', 'Run tests', '', { test: true })
   // its words that are no flag, up to a redirect
   const to = a.findIndex((x, i) => i > 0 && /^\d*[<>]/.test(x))
   const args = a.slice(1, to < 0 ? undefined : to).filter((x) => !x.startsWith('-'))
@@ -102,7 +174,8 @@ export function commandSay(cmd: string): Said {
         'rev-parse': 'Look up a commit', 'cherry-pick': 'Pick a commit', remote: 'Look at the remotes', tag: 'Look at the tags',
       }
       // what a chain of git commands comes to: "git add -A && git commit" commits
-      const last = ['push', 'commit', 'rebase', 'merge', 'pull', 'clone'].find((x) => new RegExp(`\\bgit\\s+(?:-C\\s+\\S+\\s+|-\\S+\\s+)*${x}\\b`).test(cmd))
+      const gitWords = cmd.match(WORDS) ?? []
+      const last = ['push', 'commit', 'rebase', 'merge', 'pull', 'clone'].find((x) => gitSays(gitWords, x))
       // past "-C <folder>"
       const verb = a.slice(1).find((x, i, xs) => !x.startsWith('-') && xs[i - 1] !== '-C') ?? ''
       return said('run', G[last ?? verb] ?? `Run git ${verb}`.trim())
