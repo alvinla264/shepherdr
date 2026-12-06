@@ -173,4 +173,82 @@ describe.skipIf(!browser)('activity', () => {
       await page.close()
     }
   }, 30_000)
+
+  // a turn that will not reply (a coordinator working through news, or one it began itself) shows no dots, whatever its
+  // terminal says, so between its steps there was nothing at the end of the chat: its room came and went with each step's
+  // line, and every message on screen jumped 58px with it, over and over, as the turn's updates arrived (a flicker while
+  // it worked). The room is its all the while it works, empty or not.
+  test('a chat whose turn will not reply holds still: its room stays through the nothing between its steps (phone)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    const key = 'p:vm-str:herdr-projects'
+    const chat = world.chats[key]
+    // a turn herdr says it works, and no reply on its way: only what it does now shows, never the dots
+    const turn = { ...world.chats['HP-202/Agent'].live!, at: Date.now() - 300_000 }
+    chat.working = true
+    chat.background = true
+    chat.live = turn
+    try {
+      await page.goto(at('place=p%3Avm-str%3Aherdr-projects'))
+      await page.locator('[data-live] > button').waitFor()
+      await settled(page)
+      /** it follows its newest message: where a chat above it would sit while it does */
+      const atNewest = () =>
+        page.waitForFunction(() => {
+          const box = document.querySelector('[data-messages]')?.parentElement?.parentElement
+          return !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 2
+        })
+      /** what shows: each message's place on screen, how tall the list and the room at its end are, and how far the chat
+       *  ends short of its newest message (0 while it follows it) */
+      const seen = () =>
+        page.evaluate(() => {
+          const list = document.querySelector('[data-messages]')!
+          const box = list.parentElement!.parentElement!
+          const room = list.querySelector<HTMLElement>('[data-tail]')
+          return {
+            // none at all when nothing keeps the end of the chat: what a turn that shows nothing used to leave
+            room: room ? Math.round(room.getBoundingClientRect().height) : 0,
+            list: Math.round(list.getBoundingClientRect().height),
+            short: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+            rows: [...list.querySelectorAll('[data-arrive]')].map((r) => +r.getBoundingClientRect().top.toFixed(1)),
+          }
+        })
+      await atNewest()
+      const line = await seen()
+      // the room this change keeps, and the messages whose places it is about: the demo chat's own, so an empty list can
+      // never make the comparisons below pass by having nothing to compare
+      expect(line.rows.length).toBeGreaterThan(3)
+      expect(line.room).toBeGreaterThan(0)
+      // its step ends (a tool call returns, and its words come next) and the next one has not reached its log: no dots
+      // to take the line's place, and the room stays, so nothing above it moves
+      for (let i = 0; i < 3; i++) {
+        chat.live = undefined
+        world.emit('chat', key)
+        await page.waitForFunction(() => !document.querySelector('[data-live]'))
+        await settled(page)
+        expect(await page.locator('[data-tail] .typing').count()).toBe(0)
+        expect(await seen()).toEqual(line)
+        // its next step lands: the line, in the room it kept
+        chat.live = turn
+        world.emit('chat', key)
+        await page.locator('[data-live]').waitFor()
+        await settled(page)
+        expect(await seen()).toEqual(line)
+      }
+      // and once it stops, the room goes: a chat with nothing to show keeps none of it
+      chat.working = undefined
+      chat.background = undefined
+      chat.live = undefined
+      world.emit('chat', key)
+      await page.waitForFunction(() => !document.querySelector('[data-tail]'))
+      await settled(page)
+      expect((await seen()).room).toBe(0)
+    } finally {
+      // as it was, and closed: no other test of this file reads a chat this one left working
+      chat.working = undefined
+      chat.background = undefined
+      chat.live = undefined
+      world.emit('chat', key)
+      await page.close()
+    }
+  }, 30_000)
 })

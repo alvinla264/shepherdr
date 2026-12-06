@@ -20,7 +20,7 @@ import { Window, type RowInfo } from './window.tsx'
 import { useHistory } from './history.tsx'
 import { Markdown } from './markdown.tsx'
 import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } from './reply.ts'
-import { typing, working } from './typing.ts'
+import { busy, typing, working } from './typing.ts'
 import { JobsSheet, JobsTag, LiveLine, TurnLine } from './activity.tsx'
 import { AgentControls, PlaceRestartItem, RestartSheet, TaskRestartItem } from '@client/restart.tsx'
 import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Edit, type Picked } from '@client/mention.ts'
@@ -1326,20 +1326,22 @@ function ChatTails({ chatKey, from }: { chatKey: string; from: string }) {
 }
 
 /** while the agent works, the step it is on in one quiet line; three soft dots in the agent's bubble (like iMessage) where
- *  its log says nothing of its turn */
+ *  its log says nothing of its turn; and, between steps, its room with nothing in it */
 function Typing({ chat, from }: { chat: Chat; from: string }) {
   // the step it is on now, in place of the dots: in a turn it began itself too (news, its background work woke it),
   // so it never looks idle while it works
   const step = working(chat)
   const dots = !step && typing(chat)
-  if (!step && !dots) return null
-  // one height for both, the dots' bubble (a line of room and its own padding): a turn's first step reaches its log a
-  // moment after herdr says it works, so the line takes the dots' place, and the chat above must not move with it
+  // its room stays all the while it works, with or without something in it this moment: a step ends and the next has not
+  // reached its log yet, and the room's height coming and going under the messages above would move them with it. A turn
+  // that will not reply shows the room and no dots, and a step's line takes the dots' place at one height (the dots'
+  // bubble: a line of room and its own padding), so nothing above moves as a turn's updates come and go
+  if (!busy(chat)) return null
   return (
-    <div className="flex min-h-[calc(1lh+1rem)] w-full flex-col items-start justify-end phone:min-h-[calc(1lh+1.25rem)]">
+    <div data-tail className="flex min-h-[calc(1lh+1rem)] w-full flex-col items-start justify-end phone:min-h-[calc(1lh+1.25rem)]">
       {step ? (
         <LiveLine chat={chat} />
-      ) : (
+      ) : dots ? (
         <div role="status" className="typing self-start rounded-bubble rounded-bl-[6px] bg-bubble px-3.5 py-2 text-fg3 phone:px-4 phone:py-2.5">
           <span className="sr-only">{`${from} is working`}</span>
           <span aria-hidden className="flex h-lh items-center gap-1">
@@ -1348,7 +1350,7 @@ function Typing({ chat, from }: { chat: Chat; from: string }) {
             <i />
           </span>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

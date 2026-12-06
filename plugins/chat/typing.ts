@@ -3,17 +3,23 @@
 // the human.
 import type { Chat } from '@shared/types.ts'
 
-export function typing(chat: Chat) {
-  if (!chat.working || chat.background || chat.finished) return false
+/** the agent's room at the end of the chat while it works, and no card of its waits on the human: what it does now in
+ *  one line, the dots where its log says nothing of its turn, or nothing at all between steps. One room for the three, so
+ *  a turn's updates coming and going never move the messages above it */
+export function busy(chat: Chat) {
+  if (!chat.working || chat.finished) return false
   // a question card it posted last (its own, or the CLI's menu) waits on the human, whatever the terminal says; Shepherdr's
   // update cards don't count
   const last = chat.messages.findLast((m) => !m.waiting && !m.card)
   return !(last?.question && last.question.sent === undefined)
 }
 
-/** the live line shows: herdr says it works and its log has the turn it is on, and no card of its waits on the human */
+/** the dots show: it works in a turn that ends in a reply, so they never show while only its background work runs */
+export function typing(chat: Chat) {
+  return busy(chat) && !chat.background
+}
+
+/** the live line shows: it works and its log has the turn it is on */
 export function working(chat: Chat) {
-  if (!chat.working || !chat.live || chat.finished) return false
-  const last = chat.messages.findLast((m) => !m.waiting && !m.card)
-  return !(last?.question && last.question.sent === undefined)
+  return busy(chat) && !!chat.live
 }
