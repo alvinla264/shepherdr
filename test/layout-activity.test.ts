@@ -267,8 +267,8 @@ describe.skipIf(!browser)('activity', () => {
     const turn = { ...working.live!, at: Date.now() - 300_000 }
     const jobs = working.jobs!
     const was = chat.messages
-    // a chat more than a screen long, so reading further up is a real scroll
-    const long = Array.from({ length: 10 }, (_, i) => ({ id: `hold-${i}`, who: 'agent' as const, text: `Line ${i + 1} of a reply that takes a line or two at a phone's width.`, at: Date.now() + i }))
+    // a chat well more than a screen long, so reading further up is a real scroll and the arrow that says so shows
+    const long = Array.from({ length: 30 }, (_, i) => ({ id: `hold-${i}`, who: 'agent' as const, text: `Line ${i + 1} of a reply that takes a line or two at a phone's width.`, at: Date.now() + i }))
     type Shot = { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean }
     /** every frame until stopped: where the chat is scrolled, each message's place on screen, and the rows under the
      *  messages (the chat's room at its end, the tag's row above the message box) */
@@ -333,7 +333,9 @@ describe.skipIf(!browser)('activity', () => {
         const box = document.querySelector('[data-messages]')?.parentElement?.parentElement
         return !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 2
       })
-    const arrow = page.locator('button[aria-label$="jump to the latest"]')
+    // read further up, the arrow says `Jump to the latest` and, with replies in meanwhile, `1 new reply: jump to the
+    // latest`: a suffix match has to say so (an attribute selector is case-sensitive without `i`)
+    const arrow = page.locator('button[aria-label$="jump to the latest" i]')
     try {
       chat.working = true
       chat.live = turn
@@ -362,13 +364,16 @@ describe.skipIf(!browser)('activity', () => {
       expect([...new Set(bottom.map((f) => f.tag))].length).toBe(1)
       expect(bottom[0].tag).toBeGreaterThan(20)
 
-      // read further up: the scroll the human made holds where they left it, and nothing above moves either
-      const up = await page.evaluate((at: number) => {
+      // read further up: a scroll past the near-bottom band the arrow shows in, whatever the chat's own length (a
+      // fixed scrollTop clamps at the newest message on a chat that is little more than a screen long, which is still
+      // the bottom: no arrow, and nothing to hold still)
+      const up = await page.evaluate(() => {
         const box = document.querySelector('[data-messages]')!.parentElement!.parentElement as HTMLElement
-        box.scrollTop = at
-        return Math.round(box.scrollTop)
-      }, 700)
-      expect(up).toBeGreaterThan(80)
+        box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight - 400)
+        return { top: Math.round(box.scrollTop), left: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight) }
+      })
+      expect(up.left).toBeGreaterThan(80)
+      expect(up.top).toBeGreaterThan(80)
       await arrow.waitFor()
       await page.waitForTimeout(250)
       await watch()
@@ -379,7 +384,7 @@ describe.skipIf(!browser)('activity', () => {
       expect(away.some((f) => !f.shown)).toBe(true)
       expect(drift(away)).toBeLessThan(1)
       expect(throughout(away).length).toBeGreaterThan(1)
-      expect([...new Set(away.map((f) => f.top))]).toEqual([up])
+      expect([...new Set(away.map((f) => f.top))]).toEqual([up.top])
 
       // a reply arriving while they read further up does not pull them away from what they are reading: the chat holds
       // where they put it, and says so (the arrow counts the reply)
@@ -391,7 +396,7 @@ describe.skipIf(!browser)('activity', () => {
       await stop()
       const readOn = await shots()
       expect(drift(readOn)).toBeLessThan(1)
-      expect([...new Set(readOn.map((f) => f.top))]).toEqual([up])
+      expect([...new Set(readOn.map((f) => f.top))]).toEqual([up.top])
       expect(await arrow.getAttribute('aria-label')).toMatch(/^1 new reply: jump to the latest$/)
 
       // a reply that does arrive: the chat comes to it, as it should, so the holding above is not a chat that stopped

@@ -119,7 +119,9 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
       default: fail('unexpected_request', method)
     }
   }
-  writeJson('agents.json', { [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, ...(o.finished ? { finished: true } : {}) } })
+  // a record Shepherdr launched: it writes `finished` on every launch, so a live one reads false, and only a stopped one
+  // (`o.finished`) reads true
+  writeJson('agents.json', { [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, finished: !!o.finished } })
   writeJson('outbox.json', [])
   return { a: new Agents(), panes, agents, closed, started, messages, refused }
 }
