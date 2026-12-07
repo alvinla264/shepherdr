@@ -57,6 +57,20 @@ describe('which CLIs can hold a chat', () => {
     }
   })
 
+  test('the files it is checked against are only those its CLI leaves readable in the pane', () => {
+    const agents = new Agents()
+    const rec = (kind: string, system: string) => ({ key: 'p:test:repo', name: 'shep-repo', kind, cwd: '/tmp', workspace: 'repo', logs: [], started: 1, system }) as unknown as Parameters<typeof agents.filesOf>[0]
+    try {
+      // claude keeps its command line: its own hooks' settings and instructions are read back from the pane
+      expect(Object.keys(agents.filesOf(rec('claude', 'You are the coordinator.')))).toEqual(['--settings', '--append-system-prompt-file'])
+      expect(agents.filesOf(rec('claude', 'You are the coordinator.'))['--settings']).toEndWith('/hooks/shep-repo.settings.json')
+      // pi writes over its own argv as it starts, so a pane can prove nothing of it: what it runs on is never claimed
+      expect(agents.filesOf(rec('pi', 'You are the coordinator.'))).toEqual({})
+    } finally {
+      agents.stop()
+    }
+  })
+
   test('a relaunch lets its own start callback replace the agent', async () => {
     const agents = new Agents()
     let launched = 0

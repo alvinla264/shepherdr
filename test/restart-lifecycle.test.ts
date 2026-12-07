@@ -12,6 +12,7 @@ process.env.SHEPHERDR_HOME = home
 process.env.HERDR_SOCKET_PATH = join(home, 'herdr.sock')
 delete process.env.SHEPHERDR_BOX
 const { Agents } = await import('../server/live/agents.ts')
+const { Revivals } = await import('../server/live/revive.ts')
 const { writeJson } = await import('../server/store.ts')
 
 const key = 'p:test:repo'
@@ -47,7 +48,7 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean } = {}) {
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
@@ -99,8 +100,12 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
       case 'pane.process_info': {
         if (!panes.has(p.pane_id)) fail('pane_not_found', 'gone')
         const agent = [...agents.values()].find((a) => a.pane_id === p.pane_id)
-        // No real PID: route provisioning must not bind a test to a host process.
-        const info: ProcessInfo = { shell_pid: 100, foreground_process_group_id: agent ? 200 : 100, foreground_processes: [{ argv: [agent ? 'pi' : '/bin/sh'] }] }
+        // No real PID: route provisioning must not bind a test to a host process. What herdr reports of a pane: a live pi
+        // writes over its own command line as it starts, so it reads `pi` alone there whatever files it was started with;
+        // a pane whose agent ended (`atShell`) or that holds none shows the shell at its prompt
+        const info: ProcessInfo = (o.atShell && p.pane_id === old.pane_id) || !agent
+          ? { shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ argv: ['/bin/sh'] }] }
+          : { shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ argv: ['pi'] }] }
         return { process_info: info }
       }
       case 'agent.prompt': {
@@ -114,7 +119,7 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
       default: fail('unexpected_request', method)
     }
   }
-  writeJson('agents.json', { [key]: { ...spec, sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, ...(o.finished ? { finished: true } : {}) } })
+  writeJson('agents.json', { [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, ...(o.finished ? { finished: true } : {}) } })
   writeJson('outbox.json', [])
   return { a: new Agents(), panes, agents, closed, started, messages, refused }
 }
@@ -263,3 +268,55 @@ test('refresh takes back a finished record whose agent is still present, so send
     expect(w.started).toEqual([])
   } finally { w.a.stop() }
 })
+
+// Shepherdr restarted; its coordinator keeps running in herdr's pane. A live pi writes over its own command line as it
+// starts, so the pane reads `pi` and no option at all: nothing says which files it runs on, and it must not be called
+// outdated from that (a start nobody needed, then a card saying so when it did not help).
+test('a running coordinator whose CLI hides its own command line is never called outdated nor started again', async () => {
+  const w = world({ system: 'You are the coordinator of this space.' })
+  // the tries the source's revival loop spends: the ones that ended in "and starting it again didn't help"
+  const revivals = new Revivals()
+  try {
+    await w.a.refresh()
+    const decisions: string[] = []
+    for (let t = 0; t <= 10 * 60_000; t += 15_000) {
+      const why = await w.a.wrong(key)
+      if (!why) { revivals.fine(key, t); continue }
+      const go = revivals.seen(key, t)
+      if (go) decisions.push(go)
+    }
+    expect(decisions).toEqual([])
+    // nothing is closed or started, and the chat's session, record and what waits stay as they were
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+    expect(w.a.record(key)?.finished).toBe(false)
+  } finally { w.a.stop() }
+})
+
+// The same after a relaunch it did need: its CLI exited, so it is started again on its session, what waited goes in, and
+// the agent that comes back is not judged outdated either. Judging it so is what left the chat saying its agent kept
+// running on outdated settings and that starting it again did not help.
+test('a coordinator started again after its CLI exited is not judged outdated once it is back, and what waited goes in', async () => {
+  const system = 'You are the coordinator of this space.'
+  const w = world({ system, atShell: true, extraPane: true })
+  try {
+    await w.a.refresh()
+    expect(await w.a.wrong(key)).toBe('exited')
+    w.a.pauseDelivery(key, true)
+    const queued = await w.a.send(key, 'Carry on where you left off', { cid: 'relaunch-wait' })
+    expect(queued).toMatchObject({ waiting: true })
+    const delivered = new Promise<void>((resolve) => w.a.on('sent', (item) => { if (item.cid === 'relaunch-wait') resolve() }))
+    await w.a.relaunch(key, true, () => w.a.ensure({ ...spec, system }))
+    expect(w.started).toHaveLength(1)
+    // the launch really named the file it starts on, while what runs in the pane still shows no option at all
+    expect(w.started[0]!.args).toContain('--append-system-prompt')
+    expect(w.a.record(key)?.system).toBe(system)
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+    expect(await w.a.wrong(key)).toBeUndefined()
+    w.a.pauseDelivery(key, false)
+    await delivered
+    expect(w.messages).toEqual([{ pane: w.started[0]!.pane, text: 'Carry on where you left off' }])
+    expect(w.a.waiting(key)).toEqual([])
+  } finally { w.a.stop() }
+}, 20_000)
