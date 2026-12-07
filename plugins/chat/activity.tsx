@@ -20,6 +20,7 @@ import {
 import { useStore } from '@client/kernel.ts'
 import { Sheet, SheetClose } from '@client/Stack.tsx'
 import { countJobs, jobsWords, rowsOf, stepText, took } from '@shared/activity.ts'
+import { busy } from './typing.ts'
 import type { ActivityAnswer, Chat, Job, Step, StepKind, StepRow, TurnActivity } from '@shared/types.ts'
 
 /* ---------- words ---------- */
@@ -343,20 +344,34 @@ export function LiveLine({ chat }: { chat: Chat }) {
 
 /* ---------- the background tag ---------- */
 
-/** what runs in the background, just above the message box (so it never scrolls away); a tap shows each piece */
+/** what runs in the background, just above the message box (so it never scrolls away); a tap shows each piece. Its row
+ *  is the chat's all the while the chat works, with a tag in it or without one: a tag coming and going took 34px of the
+ *  chat and gave them back each time a background piece started and finished, moving every message on screen with it,
+ *  up and down again and again while an agent worked. Once it stops and nothing runs, the row goes, as the room at the
+ *  chat's end does (typing.ts) */
 export function JobsTag({ chatKey }: { chatKey: string; cli: string }) {
   const jobs = useStore((s) => s.chats[chatKey]?.jobs)
-  if (!jobs?.length) return null
+  // reads only whether it works (not the chat itself): a step landing redraws neither this nor the message box
+  const held = useStore((s) => {
+    const chat = s.chats[chatKey]
+    return !!chat && busy(chat)
+  })
+  const show = !!jobs?.length
+  if (!show && !held) return null
   return (
-    <div className="flex justify-center pb-1.5">
+    <div data-jobs-slot className="flex justify-center pb-1.5" aria-hidden={show ? undefined : true}>
       <button
         type="button"
-        data-jobs
+        data-jobs={show ? '' : undefined}
         onClick={() => openJobs({ chat: chatKey })}
-        className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-bubble py-1 pr-2.5 pl-2 text-[0.8125rem]/5 text-fg2 hover:text-fg phone:text-[0.875rem]/5"
+        tabIndex={show ? undefined : -1}
+        className={clsx(
+          'inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-bubble py-1 pr-2.5 pl-2 text-[0.8125rem]/5 text-fg2 phone:text-[0.875rem]/5',
+          show ? 'hover:text-fg' : 'invisible',
+        )}
       >
         <span aria-hidden className="live-dot size-1.5 shrink-0 rounded-full bg-[var(--work)]" />
-        <span className="truncate">{jobsWords(countJobs(jobs))}</span>
+        <span className="truncate">{show ? jobsWords(countJobs(jobs)) : '\u00a0'}</span>
       </button>
     </div>
   )
