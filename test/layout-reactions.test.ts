@@ -143,24 +143,31 @@ describe.skipIf(!browser)('reactions on a phone', () => {
     await page.keyboard.press('Escape')
     await gone()
     // a short screen (the keyboard up): the message shrinks so every emoji stays on it; shorter still, the menu gives way.
-    // The box has the focus while the keyboard is up, so a phone's launch row beside it has given way, as when typing
+    // The box has the focus while the keyboard is up, and the screen itself is this short (viewport.ts), so the app takes
+    // that height and a phone's launch row beside the box has given way, as when typing. Setting --app-h alone would keep
+    // that row: above a chat with SHEP-30's row for background work it leaves the chat no room at all at 240px (0px
+    // tall), and a finger lands on the message box instead of a message
     await page.locator('textarea[name=message]').first().focus()
     for (const [h, menu] of [
       [300, true],
       [240, false],
     ] as const) {
-      await page.evaluate((h) => document.documentElement.style.setProperty('--app-h', `${h}px`), h)
+      await page.setViewportSize({ width: 390, height: h })
+      await page.waitForFunction((px) => getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() === `${px}px`, h)
+      await settled(page)
       await page.$eval('[data-msg="tall-agent"]', (m) => m.scrollIntoView({ block: 'start' }))
       await page.waitForTimeout(350)
-      // the middle of what shows of it, between the header and the message box
-      const y = await page.$eval('[data-msg="tall-agent"] [data-anchor]', (a) => {
+      // the middle of what shows of it, between the header and the message box, and how much of it shows to hold
+      const spot = await page.$eval('[data-msg="tall-agent"] [data-anchor]', (a) => {
         let s = a.parentElement!
         while (getComputedStyle(s).overflowY !== 'auto') s = s.parentElement!
         const v = s.getBoundingClientRect()
         const b = a.getBoundingClientRect()
-        return (Math.max(v.top, b.top) + Math.min(v.bottom, b.bottom)) / 2
+        return { y: (Math.max(v.top, b.top) + Math.min(v.bottom, b.bottom)) / 2, shows: Math.min(v.bottom, b.bottom) - Math.max(v.top, b.top) }
       })
-      await touch(100, y, 600)
+      // it shows enough to hold: the screen this short still leaves the chat room for a finger on a message
+      expect(spot.shows).toBeGreaterThan(40)
+      await touch(100, spot.y, 600)
       await page.waitForSelector(dialog, { state: 'visible' })
       await page.waitForTimeout(500)
       const short = await page.$eval(dialog, (d) => {
@@ -185,7 +192,10 @@ describe.skipIf(!browser)('reactions on a phone', () => {
       await page.keyboard.press('Escape')
       await gone()
     }
-    await page.evaluate(() => document.documentElement.style.setProperty('--app-h', '844px'))
+    // the keyboard down again: the app takes the screen it has, and the launch row comes back
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() === '844px')
+    await settled(page)
     await page.$eval('[data-msg="long-agent"]', (m) => m.scrollIntoView({ block: 'center' }))
     await page.waitForTimeout(350)
     const at = (await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => b.getBoundingClientRect().toJSON())) as Box
