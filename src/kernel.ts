@@ -283,7 +283,7 @@ export interface UI {
   dictStarted: number
   /** Done was pressed: the last words are still coming in */
   dictDone: boolean
-  files: Record<string, { name: string; path?: string }[]>
+  files: Record<string, Attachment[]>
   /** search in a chat: its words, and the match shown (by message id; none: the newest) */
   find: { chat: string; q: string; id: string | null } | null
   /** the message each chat's box replies to, with its quote */
@@ -295,6 +295,40 @@ export interface UI {
   offline: number | null
   /** the page answers but the live link never opened, since when: the proxy in front is not passing the WebSocket */
   liveDown: number | null
+}
+
+/** A file in a chat's message box: picked, pasted, taken or dropped, it shows at once and uploads on its own. It is
+ *  ready only once the server said where it kept it; until then Send waits. A retry is a new pick of the same file. */
+export type Attachment = {
+  /** this pick's own id: a retry takes a new one, so no answer to an old attempt can land on it */
+  id: string
+  name: string
+  size: number
+  state: 'uploading' | 'finishing' | 'ready' | 'failed'
+  /** where the server kept it, only once it said so */
+  path?: string
+  /** the bytes the browser reported sent, of the total it said: 0 of 0 when it can't measure them (no percentage) */
+  sent: number
+  total: number
+  /** why it failed, in words for its tile */
+  error?: string
+}
+
+/** A tile can come from a plugin's `setUI`, or from a screen kept before each one said how far along it was. A file
+ *  with a path is ready (never sent as anything else); one this screen has no state for, and no path, is failed: it is
+ *  never sent as if it were ready. Anything this screen made itself comes back as it is. */
+function knownFiles(files: Record<string, (Partial<Attachment> & { name: string })[]>): Record<string, Attachment[]> {
+  return Object.fromEntries(
+    Object.entries(files).map(([chat, list]) => [
+      chat,
+      list.map((f, i): Attachment => {
+        if (f.id && f.state && (f.state !== 'ready' || f.path)) return f as Attachment
+        const size = f.size ?? 0
+        if (f.path) return { id: f.id ?? `kept-${i}`, name: f.name, size, state: 'ready', path: f.path, sent: size, total: size }
+        return { id: f.id ?? `kept-${i}`, name: f.name, size, state: 'failed', sent: 0, total: 0, error: 'Pick this file again: this screen can’t send it.' }
+      }),
+    ]),
+  )
 }
 
 /* ---------- store ---------- */
@@ -377,6 +411,8 @@ function saveSide(side: UI['side']) {
 const params = new URLSearchParams(location.search)
 // a reload for a new build draws at once what it showed: the last snapshot and the chats on screen, until the server's
 const { text: keptText, snap: keptSnap, chats: keptChats, ...keptUI } = kept()
+// a file kept by a screen from before each one said how far along it was: it had a path, so the server has it
+if (keptUI.files) keptUI.files = knownFiles(keptUI.files as Record<string, (Partial<Attachment> & { name: string })[]>)
 let state: State = {
   snap: keptSnap ?? null,
   chats: keptChats ?? {},
@@ -486,8 +522,14 @@ export function getState() {
   return state
 }
 
-export function setUI(patch: Partial<UI> | ((ui: UI) => Partial<UI>)) {
-  let p = typeof patch === 'function' ? patch(state.ui) : patch
+/** What `setUI` takes: what is on screen. A plugin may still put a file in a message box as it always said it
+ *  (`{ name, path }`): the screen reads it as one of its own (knownFiles) and never sends it as anything else. */
+export type UIPatch = Omit<Partial<UI>, 'files'> & { files?: Record<string, (Attachment | { name: string; path?: string })[]> }
+
+export function setUI(patch: UIPatch | ((ui: UI) => UIPatch)) {
+  let p: UIPatch = typeof patch === 'function' ? patch(state.ui) : patch
+  // files from a plugin (or a screen from before tiles had a state) are read the same way as this screen's own
+  if (p.files) p = { ...p, files: knownFiles(p.files) }
   // another task (or none) closes the sheet and the menu the last one had open
   if (p.task !== undefined && p.task !== state.ui.task) p = { sheet: null, taskMenu: false, ...p }
   // a link to a place the screen doesn't list (All machines with a single machine) goes to the top
@@ -500,7 +542,8 @@ export function setUI(patch: Partial<UI> | ((ui: UI) => Partial<UI>)) {
   else if (p.task === null && p.split === undefined && state.ui.task && state.ui.split.pane < 0 && state.ui.split.panes.length) p = { ...splitTo({ ...state.ui.split, pane: 0 }), ...p }
   // nothing changes: nothing redraws
   if ((Object.keys(p) as (keyof UI)[]).every((k) => Object.is(p[k], state.ui[k]))) return
-  state = { ...state, ui: { ...state.ui, ...p } }
+  // its files went through knownFiles above: they are the screen's own kind now
+  state = { ...state, ui: { ...state.ui, ...(p as Partial<UI>) } }
   if ((Object.keys(p) as (keyof UI)[]).some((k) => STEP_FIELDS.has(k))) syncUrl()
   if (p.sidebars) saveSidebars(p.sidebars)
   if (p.split) savePanes(p.split)

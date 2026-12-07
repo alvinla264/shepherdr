@@ -10,6 +10,9 @@ import { builtScreen } from './web.ts'
 
 const { browser, world, server, url } = await layout()
 
+/** the tiles stop being on their way: every file in the box is ready (or failed, which the test would show) */
+const uploaded = (page: Page) => page.waitForFunction(() => !document.querySelector('[data-attachment-state="uploading"], [data-attachment-state="finishing"]'))
+
 describe.skipIf(!browser)('files in the message box', () => {
   /** a small PNG: a 2x2 picture */
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64')
@@ -25,6 +28,7 @@ describe.skipIf(!browser)('files in the message box', () => {
       await page.setInputFiles('input[name="file"]', files)
       const row = page.getByRole('list', { name: 'Attached files' })
       await row.getByRole('listitem').nth(7).waitFor()
+      await uploaded(page)
       // every picture loaded as a thumbnail; the PDF is a tile with its name
       await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Attached files"] img')].every((i) => (i as HTMLImageElement).naturalWidth > 0))
       expect(await row.locator('img').count()).toBe(7)
@@ -74,6 +78,7 @@ describe.skipIf(!browser)('files in the message box', () => {
     expect(kept).toBe(false)
     const row = page.getByRole('list', { name: 'Attached files' })
     await row.getByRole('listitem').nth(1).waitFor()
+    await uploaded(page)
     await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Attached files"] img')].every((i) => (i as HTMLImageElement).naturalWidth > 0))
     const names = await row.locator('img').evaluateAll((imgs) => imgs.map((i) => i.getAttribute('alt')))
     expect(names).toHaveLength(2)
@@ -117,6 +122,7 @@ describe.skipIf(!browser)('files in the message box', () => {
     await note.waitFor({ state: 'detached' })
     const row = page.getByRole('list', { name: 'Attached files' })
     await row.getByRole('listitem').nth(1).waitFor()
+    await uploaded(page)
     expect(await row.getByRole('button', { name: 'Open diagram.png' }).count()).toBe(1)
     expect(await row.getByText('spec.pdf').count()).toBe(1)
     // a drag that leaves without dropping takes the highlight with it
@@ -141,6 +147,7 @@ describe.skipIf(!browser)('pictures sent in the chat', () => {
       const names = Array.from({ length: count }, (_, i) => `${name}-pic${i}.png`)
       await page.setInputFiles('input[name="file"]', names.map((n) => ({ name: n, mimeType: 'image/png', buffer: png })))
       await page.getByRole('list', { name: 'Attached files' }).getByRole('listitem').nth(count - 1).waitFor()
+      await uploaded(page)
       await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Attached files"] img')].every((i) => (i as HTMLImageElement).naturalWidth > 0))
       await page.getByRole('button', { name: 'Send' }).click()
       const album = page.getByRole('group', { name: `${count} pictures` }).last()
