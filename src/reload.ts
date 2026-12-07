@@ -14,11 +14,12 @@ export function mayReload(ui: UI, o: { holds: number; sinceTyped: number; focuse
  *  showed (drawn at once, until the server sends it again) */
 export type Kept = Partial<UI> & { text?: Record<string, string>; snap?: Snapshot; chats?: Record<string, Chat> }
 
-/** what of the screen comes back after a reload: half-typed texts, attached files, replies, what was open */
+/** what of the screen comes back after a reload: half-typed texts, attached files that are ready, replies, what was open */
 export function keptOf(ui: UI, text: Record<string, string>): Kept {
   return {
     text: Object.fromEntries(Object.entries(text).filter(([, v]) => v)),
-    files: Object.fromEntries(Object.entries(ui.files).map(([k, fs]) => [k, fs.filter((f) => f.path)]).filter(([, fs]) => fs.length)),
+    // a file still on its way is gone with the reload: only a ready one has the path it was kept at
+    files: Object.fromEntries(Object.entries(ui.files).map(([k, fs]) => [k, fs.filter((f) => f.state === 'ready' && f.path)]).filter(([, fs]) => fs.length)),
     reply: ui.reply,
     focus: ui.focus,
     viewer: ui.viewer,

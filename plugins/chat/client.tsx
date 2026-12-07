@@ -3,9 +3,9 @@
 // or is starting does it wait, and the bubble says why.
 import clsx from 'clsx'
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentType, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { act, chatName, definePlugin, getDraft, getState, goChat, has, holdReload, openTask, registry, setDraft, setOutbox, setUI, taskOf, useDraft, useSnap, useSnapIn, useStore, useUI, type UI } from '@client/kernel.ts'
+import { act, chatName, definePlugin, getDraft, getState, goChat, has, holdReload, openTask, registry, setDraft, setOutbox, setUI, taskOf, useDraft, useSnap, useSnapIn, useStore, useUI, type Attachment, type UI } from '@client/kernel.ts'
 import { keyOf, partsOf, priorOf, reasonOf, SEND_TIMEOUT, type Outgoing } from '@client/outbox.ts'
-import { AlertIcon, BackIcon, CameraIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
+import { AlertIcon, BackIcon, CameraIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PhotoIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReloadIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
 import { canDictate, dictate, dictSample, type Dictation } from '@client/dictation.ts'
 import { extOf, isImage } from '@shared/files.ts'
 import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type TaskAgentChoice, type UpdateCard } from '@shared/types.ts'
@@ -13,6 +13,7 @@ import { buzz, mine, openBar, openPicker, quick, react } from '@plugins/reaction
 import { EDGE } from '@client/gestures.ts'
 import { still } from '@client/motion.ts'
 import { draggingFiles, dropped, named, pasted } from './paste.ts'
+import { attach, percentOf, remove as removeAttachment, retry as retryUpload, waiting } from './upload.ts'
 import { dayLabel } from './days.ts'
 import { FindBar, openFind } from './find.tsx'
 import { Fold } from './fold.tsx'
@@ -1931,6 +1932,8 @@ export function useChat(key: string) {
 function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder: string; cli: string }) {
   const [text, setText] = useDraft(chatKey)
   const files = useUI((u) => u.files[chatKey]) ?? noFiles
+  /** what this draft's Send waits for: a file on its way, being finished, or failed and not taken out */
+  const held = waiting(files)
   const device = useUI((u) => u.device)
   const focused = useUI((u) => u.focus === chatKey)
   const keyboard = useUI((u) => u.keyboard)
@@ -2079,7 +2082,11 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
     const chosen = mention && inWords(value, mention) ? mention : undefined
     const said = sentWords(value, chosen)
     const t = said.text
-    if (!t && !files.length) return
+    // the files this draft holds now, not as they were when the button was drawn
+    const current = getState().ui.files[chatKey] ?? noFiles
+    // nothing goes while one of them is still on its way, being finished, or failed and not taken out
+    if (current.some((f) => f.state !== 'ready')) return
+    if (!t && !current.length) return
     // a file alone asks for nothing, and a slash command goes into the CLI as it is: neither carries a pick, and no
     // model's label goes into a command
     const pick = t && !t.startsWith('/') ? chosen : undefined
@@ -2099,7 +2106,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       text: t,
       target: pick ? { agent: pick.pick.agent, ...(pick.pick.model ? { model: pick.pick.model } : {}) } : undefined,
       mention: pick ? said.mention : undefined,
-      files: files.map((f) => ({ name: f.name, path: f.path ?? f.name })),
+      // every one of them is ready, so every one of them has where it is kept
+      files: current.flatMap((f) => (f.path ? [{ name: f.name, path: f.path }] : [])),
       reply,
       at: Date.now(),
       state: 'sending',
@@ -2385,7 +2393,18 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
               </div>
               <div data-btns className="col-start-3 flex items-center gap-1">
                 {Mic ? <Mic chatKey={chatKey} /> : null}
-                {text.trim() || files.length || !Idle ? (
+                {held.any ? (
+                  // a file in this draft isn't ready: nothing to press, and why, for the tile that says so
+                  <button
+                    type="button"
+                    disabled
+                    aria-label="Send, waiting for attachments"
+                    aria-describedby={waitId(chatKey)}
+                    className="relative grid size-[34px] shrink-0 cursor-not-allowed place-items-center rounded-full bg-fg/35 text-bg phone:size-11"
+                  >
+                    <UpIcon className={ic} />
+                  </button>
+                ) : text.trim() || files.length || !Idle ? (
                   <button
                     type="button"
                     aria-label="Send"
@@ -2410,7 +2429,7 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
   )
 }
 
-const noFiles: { name: string; path?: string }[] = []
+const noFiles: Attachment[] = []
 
 /** mark which ends of the message box have more words past them, for its fades */
 function fades(el: HTMLElement) {
@@ -2474,8 +2493,23 @@ function ReplyStrip({ chatKey }: { chatKey: string }) {
   )
 }
 
-/** files waiting in the message box, in a row that scrolls sideways: a picture as a thumbnail you can open full
- *  screen, anything else as a small tile, each with a round x to take it out */
+/** the line that says why Send waits while a file in this draft isn't ready: the button names it in its description */
+const waitId = (chatKey: string) => `attach-wait-${chatKey}`
+
+/** in a few words, what Send is waiting for in this draft */
+function waitWords({ uploading, finishing, failed }: ReturnType<typeof waiting>) {
+  const words = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`
+  const on = uploading + finishing
+  if (failed && on) return `${words(on)} still going, ${failed} failed — Send waits`
+  if (failed) return `${words(failed)} failed — Retry or remove ${failed === 1 ? 'it' : 'them'} to send`
+  // the bytes are all sent: the server is still saying where it keeps it
+  if (finishing && !uploading) return `Finishing ${words(finishing)} — Send waits`
+  return `Uploading ${words(on)} — Send waits until ${on === 1 ? 'it is' : 'they are'} ready`
+}
+
+/** files waiting in the message box, in a row that scrolls sideways, each in the order it was picked: a picture as a
+ *  thumbnail you can open full screen once it is ready, anything else as a small tile. While a file is on its way its
+ *  tile shows how far it got, Finishing, or why it failed; each has a round x to take it out (which cuts it off) */
 function Attachments({ chatKey }: { chatKey: string }) {
   const files = useUI((u) => u.files[chatKey]) ?? noFiles
   const row = useRef<HTMLDivElement>(null)
@@ -2499,28 +2533,98 @@ function Attachments({ chatKey }: { chatKey: string }) {
     return () => el.removeEventListener('wheel', wheel)
   }, [files.length > 0])
   if (!files.length) return null
-  const remove = (f: (typeof files)[number]) => setUI((u) => ({ files: { ...u.files, [chatKey]: (u.files[chatKey] ?? []).filter((x) => x !== f) } }))
+  const held = waiting(files)
   return (
-    <div
-      ref={row}
-      role="list"
-      aria-label="Attached files"
-      className="-mx-4 mb-2 flex gap-2 overflow-x-auto overscroll-x-contain px-4 motion-safe:scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      {files.map((f, i) => (
-        <Pending key={`${f.path ?? f.name}-${i}`} f={f} chatKey={chatKey} onRemove={() => remove(f)} />
-      ))}
+    <>
+      <div
+        ref={row}
+        role="list"
+        aria-label="Attached files"
+        className="-mx-4 mb-1 flex gap-2 overflow-x-auto overscroll-x-contain px-4 motion-safe:scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {files.map((f) => (
+          <Pending key={f.id} f={f} chatKey={chatKey} onRemove={() => removeAttachment(chatKey, f.id)} onRetry={() => retryUpload(chatKey, f.id)} />
+        ))}
+      </div>
+      {/* the line that says why Send waits; it keeps its place once every tile is ready, so nothing under it moves when
+          the last file gets there (the tiles keep theirs as bytes land) */}
+      <div
+        id={waitId(chatKey)}
+        role="status"
+        data-attachment-wait
+        className="mb-2 flex h-[1.125rem] items-center text-[0.75rem] leading-none text-fg2 phone:h-[1.1875rem] phone:text-[0.8125rem]"
+      >
+        {held.any ? waitWords(held) : null}
+      </div>
+    </>
+  )
+}
+
+/** a progress ring: the share of the file's bytes that went, as the browser counted them (never all of them: being
+ *  ready is the server's answer) */
+const RING = 2 * Math.PI * 13
+
+/** a file's bytes: a ring with the share inside when the browser counts them, a turning ring when it can't (and, where
+ *  there is no line of words under it, what it is doing) */
+function Progress({ f, name, words }: { f: Attachment; name: string; words?: boolean }) {
+  const percent = percentOf(f)
+  if (percent !== null)
+    return (
+      <div
+        role="progressbar"
+        aria-label={`Uploading ${name}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        aria-valuetext={`${percent}%`}
+        className="relative grid size-8 place-items-center"
+      >
+        <svg viewBox="0 0 32 32" aria-hidden="true" className="absolute inset-0 size-8 -rotate-90">
+          <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
+          <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeDasharray={RING} strokeDashoffset={RING * (1 - percent / 100)} />
+        </svg>
+        <span className="relative text-[0.5625rem] font-medium tabular-nums">{percent}%</span>
+      </div>
+    )
+  return (
+    // nothing to count: the browser can't say how many bytes there are (or the file is the server's, being finished)
+    <div role="progressbar" aria-label={f.state === 'finishing' ? `Finishing ${name}` : `Uploading ${name}`} className="grid place-items-center gap-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true" className="size-6 motion-safe:animate-spin">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
+        <path d="M12 3a9 9 0 0 1 9 9" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+      </svg>
+      {words ? <span className="text-[0.5625rem] leading-none">{f.state === 'finishing' ? 'Finishing' : 'Uploading'}</span> : null}
     </div>
   )
 }
 
-function Pending({ f, chatKey, onRemove }: { f: { name: string; path?: string }; chatKey: string; onRemove: () => void }) {
+/** the same file again, in its place: nothing of the failed attempt rides with it, and the box keeps the keyboard */
+function RetryFile({ f, onRetry, className, children }: { f: Attachment; onRetry: () => void; className: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={`Retry ${f.name}`}
+      title={f.error ? `Retry ${f.name}: ${f.error}` : `Retry ${f.name}`}
+      onPointerDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onRetry}
+      className={className}
+    >
+      {children}
+    </button>
+  )
+}
+
+function Pending({ f, chatKey, onRemove, onRetry }: { f: Attachment; chatKey: string; onRemove: () => void; onRetry: () => void }) {
   const [broken, setBroken] = useState(false)
   const path = f.path
-  const picture = !!path && isImage(f.name) && !broken
+  const ready = f.state === 'ready' && !!path
+  const square = isImage(f.name)
+  const picture = ready && !!path && square && !broken
   const ext = extOf(f.name)
   return (
-    <div role="listitem" className="relative h-16 shrink-0 phone:h-[72px]">
+    // its box is the same size from the pick to the ready tile, so the row never jumps as bytes land
+    <div role="listitem" data-attachment-state={f.state} className="relative h-16 shrink-0 phone:h-[72px]">
       {picture ? (
         <button
           type="button"
@@ -2534,17 +2638,68 @@ function Pending({ f, chatKey, onRemove }: { f: { name: string; path?: string };
         >
           <img src={fileUrl(chatKey, path)} alt={f.name} draggable={false} onError={() => setBroken(true)} className="size-full object-cover" />
         </button>
+      ) : square ? (
+        // a picture on its way, or one this browser can't decode: its own square, the same as the thumbnail that takes
+        // its place, so the row never shifts as bytes land
+        <div
+          {...(ready
+            ? { role: 'img', 'aria-label': `${f.name}, it can't be shown here`, title: `${f.name} (it can't be shown here)` }
+            : { 'aria-hidden': true })}
+          className="grid size-16 place-items-center rounded-box bg-bubble text-fg3 phone:size-[72px]"
+        >
+          <PhotoIcon className="size-5" />
+        </div>
       ) : (
-        <div title={f.name} className="flex h-full w-[184px] items-center gap-2.5 rounded-box bg-bubble pr-8 pl-2.5 phone:w-[200px]">
-          <span className="grid size-10 shrink-0 place-items-center rounded-[calc(var(--box-radius)-var(--spacing)*2.5)] bg-bg text-fg2">
-            <FileIcon className={ic} />
+        <div
+          title={f.name}
+          className={clsx(
+            'flex h-full w-[184px] items-center gap-2.5 rounded-box bg-bubble pr-8 pl-2.5 phone:w-[200px]',
+            // a failed file is ringed in red, like the message that doesn't go
+            f.state === 'failed' && 'after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1.5px_var(--need)]',
+          )}
+        >
+          <span className={clsx('grid size-10 shrink-0 place-items-center rounded-[calc(var(--box-radius)-var(--spacing)*2.5)] bg-bg', f.state === 'failed' ? 'text-need' : 'text-fg2')}>
+            {f.state === 'failed' ? <AlertIcon className={ic} /> : ready ? <FileIcon className={ic} /> : <Progress f={f} name={f.name} />}
           </span>
           <span className="min-w-0">
             <span className="block truncate text-[0.8125rem] phone:text-[0.9375rem]">{f.name}</span>
-            <span className="block text-[0.75rem] text-fg2 phone:text-[0.8125rem]">{ext ? `${ext.toUpperCase()} file` : 'File'}</span>
+            <span className="block truncate text-[0.75rem] text-fg2 phone:text-[0.8125rem]">
+              {f.state === 'failed' ? (
+                <>
+                  <span className="text-need">Failed</span> ·{' '}
+                  <RetryFile f={f} onRetry={onRetry} className="font-medium text-need hover:underline">
+                    Retry
+                  </RetryFile>
+                </>
+              ) : f.state === 'ready' ? (
+                ext ? `${ext.toUpperCase()} file` : 'File'
+              ) : f.state === 'finishing' ? (
+                'Finishing…'
+              ) : (
+                'Uploading…'
+              )}
+            </span>
           </span>
         </div>
       )}
+      {square && !ready ? (
+        <div
+          className={clsx(
+            'absolute inset-0 flex flex-col items-center justify-center rounded-box',
+            f.state === 'failed'
+              ? 'bg-black/50 after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1.5px_var(--need)]'
+              : 'pointer-events-none bg-black/45 text-white',
+          )}
+        >
+          {f.state === 'failed' ? (
+            <RetryFile f={f} onRetry={onRetry} className="flex items-center gap-1 rounded-full bg-white/95 px-1.5 py-0.5 text-[0.6875rem] font-medium text-black shadow hover:bg-white">
+              <ReloadIcon className="size-3.5" /> Retry
+            </RetryFile>
+          ) : (
+            <Progress f={f} name={f.name} words />
+          )}
+        </div>
+      ) : null}
       {/* dark and ringed, so it shows on any picture in light and dark; taking a file out keeps the keyboard up */}
       <button
         type="button"
@@ -2558,27 +2713,6 @@ function Pending({ f, chatKey, onRemove }: { f: { name: string; path?: string };
       </button>
     </div>
   )
-}
-
-/** files from +, a paste or a drop: each uploads to the agent's machine and waits in the message box until it is sent */
-async function attach(chatKey: string, list: File[]) {
-  if (!list.length) return
-  const release = holdReload()
-  let added: { name: string; path?: string }[]
-  try {
-    added = await Promise.all(
-      list.map(async (f) => {
-        const body = new FormData()
-        body.append('chat', chatKey)
-        body.append('file', f)
-        const r = await fetch('api/upload', { method: 'POST', body, headers: { 'x-shepherdr': '1' } }).then((x) => x.json()).catch(() => null)
-        return { name: f.name, path: r?.path as string | undefined }
-      }),
-    )
-  } finally {
-    release()
-  }
-  setUI((u) => ({ plus: null, files: { ...u.files, [chatKey]: [...(u.files[chatKey] ?? []), ...added] } }))
 }
 
 /** the + menu, and the device's file pickers it opens: they stay once the menu has closed, to hear what was picked */

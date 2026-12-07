@@ -64,6 +64,7 @@ export {
   PauseIcon,
   PencilIcon as RenameIcon,
   PhoneXMarkIcon as EndCallIcon,
+  PhotoIcon,
   PlusIcon,
   PuzzlePieceIcon as PluginIcon,
   QuestionMarkCircleIcon as QuestionIcon,

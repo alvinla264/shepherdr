@@ -86,6 +86,8 @@ describe.skipIf(!browser)('what you send shows at once', () => {
     await page.getByRole('button', { name: 'Attach files and more' }).click()
     await page.setInputFiles('input[name="file"]', ['a', 'b'].map((n) => ({ name: `pic-${n}.png`, mimeType: 'image/png', buffer: png })))
     await page.getByRole('list', { name: 'Attached files' }).getByRole('listitem').nth(1).waitFor()
+    // both are the server's before Send takes them
+    await page.waitForFunction(() => !document.querySelector('[data-attachment-state="uploading"], [data-attachment-state="finishing"]'))
     let release!: () => void
     sending.hold = new Promise((r) => (release = r))
     await page.getByRole('button', { name: 'Send' }).click()

@@ -39,10 +39,13 @@ describe('when the screen reloads', () => {
 })
 
 describe('what comes back after it', () => {
-  test('half-typed messages, attached files, the focus and what was open', () => {
+  const ready = (name: string, path: string) => ({ id: name, name, size: 3, state: 'ready' as const, path, sent: 3, total: 3 })
+  const other = (name: string, state: 'uploading' | 'finishing' | 'failed') => ({ id: name, name, size: 3, state, sent: 0, total: 0 })
+  test('half-typed messages, attached files that are ready, the focus and what was open', () => {
     const k = keptOf(
       ui({
-        files: { gtm: [{ name: 'a.png', path: '/inbox/a.png' }, { name: 'b.png' }], x: [{ name: 'c.png' }] },
+        // a file on its way, or failed, is not picked up again after the reload: only a ready one comes back
+        files: { gtm: [ready('a.png', '/inbox/a.png'), other('b.png', 'uploading')], x: [other('c.png', 'failed')] },
         focus: 'gtm',
         term: 'GTM-1/Agent',
         reply: { gtm: { id: 'm1', who: 'agent', text: 'Tests pass' } },
@@ -51,7 +54,7 @@ describe('what comes back after it', () => {
     )
     expect(k.reply).toEqual({ gtm: { id: 'm1', who: 'agent', text: 'Tests pass' } })
     expect(k.text).toEqual({ gtm: 'half a thought' })
-    expect(k.files).toEqual({ gtm: [{ name: 'a.png', path: '/inbox/a.png' }] })
+    expect(k.files).toEqual({ gtm: [ready('a.png', '/inbox/a.png')] })
     expect(k.focus).toBe('gtm')
     expect(k.term).toBe('GTM-1/Agent')
     expect(JSON.parse(JSON.stringify(k))).toEqual(k)
