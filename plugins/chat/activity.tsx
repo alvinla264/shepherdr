@@ -20,7 +20,6 @@ import {
 import { useStore } from '@client/kernel.ts'
 import { Sheet, SheetClose } from '@client/Stack.tsx'
 import { countJobs, jobsWords, rowsOf, stepText, took } from '@shared/activity.ts'
-import { busy } from './typing.ts'
 import type { ActivityAnswer, Chat, Job, Step, StepKind, StepRow, TurnActivity } from '@shared/types.ts'
 
 /* ---------- words ---------- */
@@ -345,19 +344,14 @@ export function LiveLine({ chat }: { chat: Chat }) {
 /* ---------- the background tag ---------- */
 
 /** what runs in the background, just above the message box (so it never scrolls away); a tap shows each piece. Its row
- *  is the chat's all the while the chat works, with a tag in it or without one: a tag coming and going took 34px of the
- *  chat and gave them back each time a background piece started and finished, moving every message on screen with it,
- *  up and down again and again while an agent worked. Once it stops and nothing runs, the row goes, as the room at the
- *  chat's end does (typing.ts) */
+ *  is the chat's from the start, with a tag in it or without one: a tag coming and going took 34px of the chat and gave
+ *  them back each time a background piece started and finished, moving every message on screen with it, up and down
+ *  again and again while an agent worked. Row and tag kept, a turn beginning or ending moves nothing either (it took
+ *  the row too, and with it the room the dots are shown in), and the chat's end is the same height for good. It reads
+ *  only what runs, never the chat itself, so a step or a message landing redraws neither this nor the message box */
 export function JobsTag({ chatKey }: { chatKey: string; cli: string }) {
   const jobs = useStore((s) => s.chats[chatKey]?.jobs)
-  // reads only whether it works (not the chat itself): a step landing redraws neither this nor the message box
-  const held = useStore((s) => {
-    const chat = s.chats[chatKey]
-    return !!chat && busy(chat)
-  })
   const show = !!jobs?.length
-  if (!show && !held) return null
   return (
     <div data-jobs-slot className="flex justify-center pb-1.5" aria-hidden={show ? undefined : true}>
       <button
