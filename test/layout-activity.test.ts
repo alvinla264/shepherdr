@@ -251,4 +251,175 @@ describe.skipIf(!browser)('activity', () => {
       await page.close()
     }
   }, 30_000)
+
+  // while an agent works, what it runs in the background (a reviewer subagent, a test run) comes and goes, and the tag
+  // that says so sits just above the message box. The tag's row used to come and go with it: the chat lost 34px and got
+  // them back each time a piece started and finished, and every message on screen moved up, then down, again and again
+  // while the agent worked — at its newest message and read further up alike (measured frame by frame in the preview:
+  // 34px each way, a phone's width, no message arriving). Its row is the chat's all the while it works, with a tag in it
+  // or without one, so nothing above it moves; and a reply that does arrive still brings the chat to its newest message.
+  test('a working chat holds still while background work starts and ends, at its newest message and read further up (phone)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    const key = 'p:vm-str:herdr-projects'
+    const chat = world.chats[key]
+    const working = world.chats['HP-202/Agent']
+    // a turn it works on, and the two pieces it runs in the background
+    const turn = { ...working.live!, at: Date.now() - 300_000 }
+    const jobs = working.jobs!
+    const was = chat.messages
+    // a chat more than a screen long, so reading further up is a real scroll
+    const long = Array.from({ length: 10 }, (_, i) => ({ id: `hold-${i}`, who: 'agent' as const, text: `Line ${i + 1} of a reply that takes a line or two at a phone's width.`, at: Date.now() + i }))
+    type Shot = { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean }
+    /** every frame until stopped: where the chat is scrolled, each message's place on screen, and the rows under the
+     *  messages (the chat's room at its end, the tag's row above the message box) */
+    const watch = () =>
+      page.evaluate(() => {
+        const list = document.querySelector('[data-messages]') as HTMLElement
+        const box = list.parentElement!.parentElement as HTMLElement
+        const shots: { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean }[] = []
+        const w = window as unknown as { shots: typeof shots; done: boolean }
+        w.shots = shots
+        w.done = false
+        const frame = () => {
+          const slot = document.querySelector<HTMLElement>('[data-jobs-slot]')
+          shots.push({
+            top: Math.round(box.scrollTop),
+            short: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+            rows: [...list.querySelectorAll<HTMLElement>('[data-arrive]')].map((r) => [r.dataset.arrive!, +r.getBoundingClientRect().top.toFixed(1)]),
+            room: Math.round((list.querySelector('[data-tail]') as HTMLElement).getBoundingClientRect().height),
+            tag: slot ? Math.round(slot.getBoundingClientRect().height) : 0,
+            // the tag itself, not just the row kept for it: drawn and in the accessibility tree
+            shown: !!document.querySelector('button[data-jobs]'),
+          })
+          if (!w.done) requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      })
+    const shots = () => page.evaluate(() => (window as unknown as { shots: Shot[] }).shots)
+    const stop = () => page.evaluate(() => ((window as unknown as { done: boolean }).done = true))
+    /** how far the message that moves most ends up from where it first showed: counts what shows over many frames
+     *  too, not only a step between two of them */
+    const drift = (rec: Shot[]) => {
+      const first = new Map<string, number>()
+      let worst = 0
+      for (const f of rec) {
+        for (const [k, top] of f.rows) {
+          const was = first.get(k)
+          if (was === undefined) first.set(k, top)
+          else worst = Math.max(worst, Math.abs(top - was))
+        }
+      }
+      return worst
+    }
+    /** the messages that stayed on screen through a recording: one holding still is worth nothing if the chat drew
+     *  none of them */
+    const throughout = (rec: Shot[]) => {
+      const seen = new Map<string, number>()
+      for (const f of rec) for (const [k, top] of f.rows) if (top > 0 && top < 844) seen.set(k, (seen.get(k) ?? 0) + 1)
+      return [...seen].filter(([, n]) => n > rec.length * 0.9).map(([k]) => k)
+    }
+    /** background work starting, changing and ending through a turn, with no message of its own: one piece, then two,
+     *  then none, then the other alone, then none again, then both */
+    const toil = async () => {
+      for (const next of [jobs.slice(0, 1), jobs, undefined, jobs.slice(1), undefined, jobs]) {
+        if (next) chat.jobs = next
+        else delete chat.jobs
+        world.emit('chat', key)
+        await page.waitForTimeout(400)
+      }
+    }
+    const newest = () =>
+      page.waitForFunction(() => {
+        const box = document.querySelector('[data-messages]')?.parentElement?.parentElement
+        return !!box && box.scrollHeight - box.scrollTop - box.clientHeight < 2
+      })
+    const arrow = page.locator('button[aria-label$="jump to the latest"]')
+    try {
+      chat.working = true
+      chat.live = turn
+      await page.goto(at('place=p%3Avm-str%3Aherdr-projects'))
+      await page.locator('[data-live] > button').waitFor()
+      chat.messages = [...was, ...long]
+      world.emit('chat', key)
+      await newest()
+      await settled(page)
+
+      // at its newest message: the tag comes and goes twice over, and nothing above it moves
+      await watch()
+      await page.waitForTimeout(250)
+      await toil()
+      await stop()
+      const bottom = await shots()
+      // there was a tag to hold still for: it showed, and it went
+      expect(bottom.some((f) => f.shown)).toBe(true)
+      expect(bottom.some((f) => !f.shown)).toBe(true)
+      expect(bottom.length).toBeGreaterThan(30)
+      expect(drift(bottom)).toBeLessThan(1)
+      // and messages were there to move: some showed on screen through the whole of it
+      expect(throughout(bottom).length).toBeGreaterThan(1)
+      // and the chat stayed at its newest message throughout, in one row's height under the messages
+      expect(Math.max(...bottom.map((f) => f.short))).toBeLessThan(2)
+      expect([...new Set(bottom.map((f) => f.tag))].length).toBe(1)
+      expect(bottom[0].tag).toBeGreaterThan(20)
+
+      // read further up: the scroll the human made holds where they left it, and nothing above moves either
+      const up = await page.evaluate((at: number) => {
+        const box = document.querySelector('[data-messages]')!.parentElement!.parentElement as HTMLElement
+        box.scrollTop = at
+        return Math.round(box.scrollTop)
+      }, 700)
+      expect(up).toBeGreaterThan(80)
+      await arrow.waitFor()
+      await page.waitForTimeout(250)
+      await watch()
+      await toil()
+      await stop()
+      const away = await shots()
+      expect(away.some((f) => f.shown)).toBe(true)
+      expect(away.some((f) => !f.shown)).toBe(true)
+      expect(drift(away)).toBeLessThan(1)
+      expect(throughout(away).length).toBeGreaterThan(1)
+      expect([...new Set(away.map((f) => f.top))]).toEqual([up])
+
+      // a reply arriving while they read further up does not pull them away from what they are reading: the chat holds
+      // where they put it, and says so (the arrow counts the reply)
+      await watch()
+      await page.waitForTimeout(250)
+      chat.messages = [...chat.messages, { id: 'hold-unseen', who: 'agent' as const, text: 'Also: the voice tests pass again.', at: Date.now() + 50 }]
+      world.emit('chat', key)
+      await page.waitForTimeout(500)
+      await stop()
+      const readOn = await shots()
+      expect(drift(readOn)).toBeLessThan(1)
+      expect([...new Set(readOn.map((f) => f.top))]).toEqual([up])
+      expect(await arrow.getAttribute('aria-label')).toMatch(/^1 new reply: jump to the latest$/)
+
+      // a reply that does arrive: the chat comes to it, as it should, so the holding above is not a chat that stopped
+      // following its own replies
+      await page.evaluate(() => {
+        const box = document.querySelector('[data-messages]')!.parentElement!.parentElement as HTMLElement
+        box.scrollTop = box.scrollHeight
+      })
+      await arrow.waitFor({ state: 'detached' })
+      await watch()
+      await page.waitForTimeout(250)
+      const mark = (await shots()).length
+      chat.messages = [...chat.messages, { id: 'hold-reply', who: 'agent' as const, text: 'Done: the mute fix is in.', at: Date.now() + 100 }]
+      world.emit('chat', key)
+      await page.waitForTimeout(500)
+      await stop()
+      const replied = await shots()
+      expect(drift(replied.slice(mark))).toBeGreaterThan(20)
+      expect(replied.at(-1)!.short).toBeLessThan(2)
+    } finally {
+      // as it was, and closed: no other test of this file reads a chat this one left working
+      chat.messages = was
+      chat.working = undefined
+      chat.background = undefined
+      chat.live = undefined
+      delete chat.jobs
+      world.emit('chat', key)
+      await page.close()
+    }
+  }, 30_000)
 })
