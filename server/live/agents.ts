@@ -1200,12 +1200,16 @@ export class Agents extends Emitter<Events> {
     return f
   }
 
-  /** the files Shepherdr starts its CLI with now, by flag: its hooks' settings and its instructions. One started with
-   *  others (herdr restored an older command after it restarted) runs without them */
+  /** The files each CLI's pane proves it was started on, by flag: its hooks' settings and its instructions. One started
+   *  with others (herdr restored an older command after it restarted) runs without them. Only a CLI that keeps its own
+   *  command line readable is listed: checking one that writes it away says 'outdated settings' of every correct run, and
+   *  restarting it never makes that true. */
   filesOf(r: AgentRecord): Record<string, string> {
     if (r.isolation) return {} // host paths differ from the namespace; the wrapper is verified before every launch
     if (r.kind === 'claude') return { '--settings': join(HOOKS_DIR, `${r.name}.settings.json`), ...(r.system ? { '--append-system-prompt-file': promptPath(r.name) } : {}) }
-    if (r.kind === 'pi' && r.system) return { '--append-system-prompt': promptPath(r.name) }
+    // pi is deliberately not listed: it writes over its own argv as it starts, so a running one's /proc/<pid>/cmdline,
+    // which herdr reports as the pane's argv, is `pi` alone whatever files it was given. Nothing in that proves a pi out
+    // of date, so nothing is claimed of one; codex takes its environment as arguments and keeps its command line.
     return {}
   }
 
