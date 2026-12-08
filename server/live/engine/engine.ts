@@ -400,7 +400,8 @@ export class Engine extends Emitter<Events> {
     this.starting.add(t.id)
     try {
       await this.launch(t)
-      if (!await this.agents.sleepResumed(key))
+      // one task's slow start is waited out here: it is its own failure, never the whole wake's
+      if (!await this.agents.waitSleepResumed(key))
         throw new Error('Its agent did not become ready; its session is kept for another Wake.')
     } finally { this.starting.delete(t.id) }
   }

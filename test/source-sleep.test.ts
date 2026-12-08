@@ -37,6 +37,9 @@ function setup() {
   src.agents.routed = key => !!src.agents.info(key)
   src.agents.lastReach = Date.now()
   src.agents.refresh = async () => { src.agents.lastReach = Date.now() }
+  // A wake's readiness looks run on fake time: the fixture says how many looks a session needs, and no test waits.
+  src.agents.resumeWait = async () => undefined
+  src.agents.resumeWaits = [0, 0]
   src.agents.ensure = async (s: Spec) => {
     if (s.key === failed) throw Error('start refused')
     if (!src.agents.info(s.key)) { started.push(s.key); seed(s.key) }
@@ -47,13 +50,19 @@ function setup() {
     prompt: async (target, text) => { typed.push({ key: target, text }) },
     text: async () => undefined, keys: async () => undefined, run: async () => undefined,
   }
-  const close = herdr.closePane, visible = herdr.visible
+  const close = herdr.closePane, visible = herdr.visible, agent = herdr.agent
   herdr.visible = async () => ''
+  // herdr's own answer for one agent, as a wake's readiness look asks for it: a snapshot of the live agent it lists
+  herdr.agent = async target => {
+    const listed = [...src.agents.live.values()].find(a => a.name === target)
+    if (!listed) throw Error('agent_not_found')
+    return { ...listed }
+  }
   herdr.closePane = async pane => {
     closed.push(pane)
     for (const [name, agent] of src.agents.live) if (agent.pane_id === pane) src.agents.live.delete(name)
   }
-  return { src, t, id, key, path, typed, started, closed, seed, fail: (key: string) => { failed = key }, cleanup: () => { src.stop(); herdr.closePane = close; herdr.visible = visible } }
+  return { src, t, id, key, path, typed, started, closed, seed, fail: (key: string) => { failed = key }, cleanup: () => { src.stop(); herdr.closePane = close; herdr.visible = visible; herdr.agent = agent } }
 }
 
 describe('a human sending to a task suspended by its space', () => {
@@ -204,6 +213,169 @@ describe('a human sending to a task suspended by its space', () => {
       expect(w.src.places.sleepingTasks(w.id)).toEqual([])
       expect(w.started).toEqual([w.id, w.key, otherKey])
       expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Resume our work' }])
+    } finally { w.cleanup() }
+  })
+
+  test('a slow coordinator and a slow task are waited out on the sessions they kept, and duplicate sends go in once', async () => {
+    const w = setup()
+    const resumed = w.src.agents.sleepResumed.bind(w.src.agents)
+    const looks = new Map<string, number>()
+    const get = herdr.agent
+    try {
+      // four waits, five looks at most: enough for the three answers this fixture's herdr needs
+      w.src.agents.resumeWaits = [0, 0, 0, 0]
+      const ensure = w.src.agents.ensure
+      const starting = new Set<string>()
+      // both come back listed by herdr before they take input: Pi is still loading its session
+      w.src.agents.ensure = async spec => {
+        const agent = await ensure(spec)
+        if (agent && (spec.key === w.id || spec.key === w.key)) {
+          agent.interactive_ready = false
+          starting.add(spec.key)
+        }
+        return agent
+      }
+      w.src.agents.sleepResumed = async key => {
+        const n = (looks.get(key) ?? 0) + 1
+        looks.set(key, n)
+        return resumed(key)
+      }
+      // herdr's own answer, asked for by each look, each one a snapshot: still loading twice, ready on its third
+      const answers = new Map<string, number>()
+      herdr.agent = async target => {
+        const agent = [...w.src.agents.live.values()].find(a => a.name === target)
+        if (!agent) throw Error('agent_not_found')
+        const n = (answers.get(target) ?? 0) + 1
+        answers.set(target, n)
+        if (n >= 3) agent.interactive_ready = true
+        return { ...agent }
+      }      // the task's own first wait is held open: nothing of the human's may go in while that agent still starts
+      let release: () => void = () => undefined
+      let held = false
+      const taskWaiting = new Promise<void>(entered => {
+        w.src.agents.resumeWait = () => {
+          if (held || !starting.has(w.key)) return Promise.resolve()
+          held = true
+          entered()
+          return new Promise<void>(done => { release = done })
+        }
+      })
+      await w.src.act({ type: 'sleep', place: w.id })
+      const send = { type: 'send' as const, chat: w.key, text: 'Carry on after the slow load', cid: 'slow-wake-send' }
+      const sending = Promise.all([w.src.act(send), w.src.act(send)])
+      await taskWaiting
+      expect(w.typed).toEqual([])
+      release()
+      await sending
+      // two answers of still loading, then the look that sees herdr's ready: past the old single check
+      expect(looks.get(w.id)).toBe(3)
+      expect(looks.get(w.key)).toBe(3)
+      // one start each, on the sessions they kept: a slow look never becomes a second process
+      expect(w.started).toEqual([w.id, w.key])
+      expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Carry on after the slow load' }])
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([])
+      expect(w.src.agents.record(w.key)?.sessionId).toBe(`session-${w.key}`)
+    } finally { herdr.agent = get; w.cleanup() }
+  })
+
+  test('a session that never becomes ready is one failure after its bounded looks, and its owner and message stay for a retry', async () => {
+    const w = setup()
+    const post = w.src.chats.post.bind(w.src.chats)
+    const resumed = w.src.agents.sleepResumed.bind(w.src.agents)
+    const said: string[] = []
+    let looks = 0, waits = 0
+    try {
+      w.src.chats.post = (key, p) => {
+        const text = p.card?.text ?? p.text
+        if (key === w.id && text) said.push(text)
+        post(key, p)
+      }
+      await w.src.act({ type: 'sleep', place: w.id })
+      w.src.agents.sleepResumed = async key => { looks++; return resumed(key) }
+      w.src.agents.resumeWait = async () => { waits++ }
+      const ensure = w.src.agents.ensure
+      w.src.agents.ensure = async spec => {
+        const agent = await ensure(spec)
+        if (spec.key === w.id && agent) agent.interactive_ready = false
+        return agent
+      }
+      const send = { type: 'send' as const, chat: w.key, text: 'Hold until it is ready', cid: 'never-ready-send' }
+      await expect(w.src.act(send)).rejects.toThrow('did not become ready')
+      // its two waits and three looks, then one failure line and nothing sent, and no agent started twice
+      expect([looks, waits]).toEqual([3, 2])
+      expect(said.filter(t => t.includes("Couldn't start its coordinator"))).toHaveLength(1)
+      expect(w.typed).toEqual([])
+      expect(w.started).toEqual([w.id])
+      expect(w.src.places.sleepingTasks(w.id)).toEqual([w.key])
+      // the same session is tried again when it is ready, and the waiting message goes in once
+      w.src.agents.ensure = ensure
+      w.src.agents.info(w.id)!.interactive_ready = true
+      await w.src.act(send)
+      await w.src.act(send)
+      expect(w.typed).toEqual([{ key: `fake-${w.key}`, text: 'Hold until it is ready' }])
+      expect(w.started).toEqual([w.id, w.key])
+      expect(said.filter(t => t.includes("Couldn't start its coordinator"))).toHaveLength(1)
+    } finally { w.cleanup() }
+  })
+
+  test('a session whose run already ended fails at once, without waiting for another look', async () => {
+    const w = setup()
+    let waits = 0
+    try {
+      await w.src.act({ type: 'sleep', place: w.id })
+      // a run that ended (a refused launch, a stop that raced the wake) is definitive: no later look makes it ready
+      w.src.agents.record(w.id)!.finished = true
+      w.src.agents.resumeWait = async () => { waits++ }
+      expect(await w.src.agents.waitSleepResumed(w.id)).toBe(false)
+      expect(waits).toBe(0)
+    } finally { w.cleanup() }
+  })
+
+  test('a readiness look that cannot answer is looked at again, and bounded, instead of being believed', async () => {
+    const w = setup()
+    let looks = 0
+    try {
+      await w.src.act({ type: 'sleep', place: w.id })
+      w.seed(w.id)
+      const resumed = w.src.agents.sleepResumed.bind(w.src.agents)
+      // the first two looks cannot tell (a pane read that failed): only the third answers
+      w.src.agents.sleepResumed = async key => {
+        looks++
+        if (looks <= 2) throw Error('pane read failed')
+        return resumed(key)
+      }
+      expect(await w.src.agents.waitSleepResumed(w.id)).toBe(true)
+      expect(looks).toBe(3)
+      // one that never answers spends its bounded looks and is not called ready
+      looks = 0
+      w.src.agents.sleepResumed = async () => {
+        looks++
+        throw Error('herdr is not answering')
+      }
+      expect(await w.src.agents.waitSleepResumed(w.id)).toBe(false)
+      expect(looks).toBe(3)
+    } finally { w.cleanup() }
+  })
+
+  test('the readiness budget counts what a look costs and what it waits, and starts no wait once spent', async () => {
+    const w = setup()
+    let now = 0, looks = 0, waits = 0
+    try {
+      await w.src.act({ type: 'sleep', place: w.id })
+      w.seed(w.id)
+      w.src.agents.resumeClock = () => now
+      w.src.agents.resumeWaits = [1, 1, 1, 1]
+      w.src.agents.resumeWithin = 15_000
+      w.src.agents.resumeWait = async () => { waits++; now += 10_000 }
+      // a look that itself costs more than the budget: nothing waits after it
+      w.src.agents.sleepResumed = async () => { looks++; now += 20_000; return false }
+      expect(await w.src.agents.waitSleepResumed(w.id)).toBe(false)
+      expect([looks, waits]).toEqual([1, 0])
+      // cheap looks, and the waits that spend the budget: the third wait is never started
+      now = 0; looks = 0; waits = 0
+      w.src.agents.sleepResumed = async () => { looks++; return false }
+      expect(await w.src.agents.waitSleepResumed(w.id)).toBe(false)
+      expect([looks, waits]).toEqual([3, 2])
     } finally { w.cleanup() }
   })
 

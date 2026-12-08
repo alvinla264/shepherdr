@@ -186,7 +186,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     stop: (id) => this.stopForSleep(id, id),
     start: async (id) => {
       await this.coordinator(id, { wake: true })
-      if (!await this.agents.sleepResumed(id))
+      // herdr lists a starting Pi before it takes input: keep looking at that session until it is really ready
+      if (!await this.agents.waitSleepResumed(id))
         throw new Error('Its coordinator did not become ready; its session is kept for another Wake.')
     },
     post: (id, text) => this.sleepSaid(id, text),
