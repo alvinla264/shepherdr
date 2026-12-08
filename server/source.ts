@@ -77,5 +77,7 @@ export interface Source extends Emitter<SourceEvents> {
   browserSpace?(space: string, ws: { send(d: string): void; close(): void; buffered?(): number }): { message(d: string): void; end(): void }
   /** before it stops: what must not be cut halfway (a merge) finishes; true when it waited for something */
   drain?(): Promise<boolean>
+  /** start the separate guest listener on its own loopback port (Settings → Guest links; off by default) */
+  startGuest?(): void
   stop?(): void
 }

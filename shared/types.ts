@@ -232,6 +232,21 @@ export interface Task {
   pinned?: number
   /** the shared browser (the browser plugin), for a task not merged: whether it works on its machine, and if not why */
   browser?: { ready: boolean; hint?: string }
+  /** its guest link, while one is active (not revoked or expired): who it lets in and how many messages wait for the owner */
+  share?: TaskShare
+}
+
+/** What a task's guest link allows. Read only: the task's shareable text. Can submit messages: that, and plain text
+ *  into the owner's approval queue. */
+export type ShareMode = 'read' | 'submit'
+
+/** a task's active guest link, as the tasks list draws it (the link itself stays in the owner's share sheet) */
+export interface TaskShare {
+  mode: ShareMode
+  /** when it stops working (ms) */
+  expiresAt: number
+  /** guest messages waiting for the owner's decision */
+  pending: number
 }
 
 /** An automation as a project's Tasks lists it: its name, when it runs, the task it adds */
@@ -413,6 +428,8 @@ export interface Message {
   activity?: TurnActivity
   /** a secret the agent asked for (shepherdr secret ask): a masked box to give it in */
   secret?: SecretAsk
+  /** Shepherdr's own short rendering of Browser Mark-up notes, which a guest link never shares */
+  browser?: boolean
   at?: number
 }
 
@@ -1038,6 +1055,15 @@ export type Action =
   /** chats you have read, each up to its Snapshot.last as the screen saw it. Kept by the machine the screen talks to,
       never sent on to another */
   | { type: 'read'; chats: Record<string, number> }
+  /** a task's guest link: its address, mode, expiry and approval queue. Owner-only, through the private app */
+  | { type: 'share-info'; task: string }
+  /** make a guest link, or replace the active one (which revokes it); mode and expiry only ever come from here */
+  | { type: 'share-create'; task: string; mode: ShareMode; days: number; replace?: boolean }
+  | { type: 'share-revoke'; task: string }
+  /** the task's guest messages, pending and decided, with each guest's name and full text */
+  | { type: 'share-queue'; task: string }
+  /** approve (deliver the exact text once to the task's agent) or decline one guest message */
+  | { type: 'share-decide'; task: string; message: string; approve: boolean }
 
 /** an agent's terminal as herdr draws it: its recent lines (ANSI), and the pane's size in cells (none from an older
  *  machine) */

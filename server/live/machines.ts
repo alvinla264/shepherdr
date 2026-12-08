@@ -552,7 +552,8 @@ export class Machines extends Emitter<Events> {
   }
 
   ownerOfAction(a: Action): Link | undefined {
-    const k = 'chat' in a ? a.chat : 'place' in a ? a.place : undefined
+    // a task action (its guest link) belongs to the machine that runs the task; a chat or place names its own machine
+    const k = 'chat' in a ? a.chat : 'place' in a ? a.place : 'task' in a ? `${a.task}/Agent` : undefined
     return k ? this.owner(k) : undefined
   }
 

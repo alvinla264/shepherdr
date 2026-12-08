@@ -23,7 +23,7 @@ export function readJson<T>(name: string, fallback: T): T {
 }
 
 /** secrets (keys, push subscriptions) are readable by you only */
-const PRIVATE = new Set(['secrets.json', 'vapid.json', 'push.json'])
+const PRIVATE = new Set(['secrets.json', 'vapid.json', 'push.json', 'guest-shares.json'])
 
 export function writeJson(name: string, value: unknown) {
   const f = join(HOME, name)

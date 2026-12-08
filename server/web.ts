@@ -77,6 +77,24 @@ export function publicUrlError(value: string): string | undefined {
   return undefined
 }
 
+/** why the guest public base can't be kept: it must be the explicit HTTPS base the relay maps to the guest port */
+export function guestBaseError(value: string): string | undefined {
+  const v = value.trim()
+  if (!v) return undefined
+  let url: URL
+  try {
+    url = new URL(v)
+  } catch {
+    return 'Write the HTTPS base your relay maps to the guest port, like https://guests.example.com, or leave it empty.'
+  }
+  if (url.protocol !== 'https:' || !url.hostname) return 'Guest links need an https base like https://guests.example.com.'
+  if (url.username || url.password || url.search || url.hash) return 'Write it without a name, password, query or #: just the address and a path if it has one.'
+  return undefined
+}
+
+/** the explicit guest base as links use it: no trailing slash, nothing for an address that makes no sense */
+export const guestBase = (value: string) => (guestBaseError(value) ? '' : value.trim().replace(/\/+$/, ''))
+
 /** the public address as links use it: no trailing slash, and nothing for an address that makes no sense */
 const cleanBase = (value: string) => (publicUrlError(value) ? '' : value.trim().replace(/\/+$/, ''))
 
