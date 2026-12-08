@@ -156,7 +156,10 @@ describe.skipIf(!browser)('files on their way into the message box', () => {
       const page = await browser!.newPage({ viewport, hasTouch: name === 'phone' })
       await open(page)
       const box = page.getByRole('textbox', { name: /Message/ })
-      await box.fill('Look at these')
+      // its own words: the file's two variants share one world, so the phone's message is in this chat when the desktop's
+      // test runs, and words both sent would be found twice (a strict-mode violation, not the app drawing two)
+      const said = `Look at these ${name} files`
+      await box.fill(said)
       await pick(page, [txt('notes.txt'), pdf('plan.pdf'), txt('big.txt')])
       const row = rowOf(page)
       await row.getByRole('listitem').nth(2).waitFor()
@@ -177,7 +180,7 @@ describe.skipIf(!browser)('files on their way into the message box', () => {
       await box.focus()
       await box.press('End')
       await page.keyboard.type(' now')
-      expect(await box.inputValue()).toBe('Look at these now')
+      expect(await box.inputValue()).toBe(`${said} now`)
       // the bytes the browser counts, as a percentage that never reaches 100%
       await drive(page, 'progress', 0, 250, 1000)
       await page.waitForFunction(() => document.querySelector('[data-attachment-state="uploading"] [role="progressbar"]')?.getAttribute('aria-valuenow') === '25')
@@ -215,7 +218,7 @@ describe.skipIf(!browser)('files on their way into the message box', () => {
       await sendReady(page).click()
       // gone from the box, and in the chat with the words
       await row.waitFor({ state: 'detached' })
-      await page.getByText('Look at these now').waitFor()
+      await page.getByText(`${said} now`).waitFor()
       await page.close()
     }, 30_000)
 
