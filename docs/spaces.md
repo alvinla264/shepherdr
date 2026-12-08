@@ -70,7 +70,10 @@ also has a side panel: its live herdr terminal, its files, its diff against main
   revive or a reboot never starts it. Sleep is refused, with the reason, unless it is safely idle: no turn, no question
   waiting in its terminal, nothing it started still running in the background, no message waiting to go in, and no
   restart, folder move or mode change under way. A failed close or start changes nothing and says why in its chat, so
-  it can be tried again. Sleep and Wake are yours to choose: an agent or a command has no way to do either.
+  it can be tried again. A CLI that herdr lists but that is still loading is looked at again on its own session for
+  about half a minute (in steps; a look or wait already under way can take longer) before Wake calls it a failure, and
+  it is never started a second time meanwhile. Sleep and Wake are yours to choose: an agent or a command has no way to
+  do either.
   Settings → Coordinators can sleep it by itself after a timeout (off by default, 30 minutes suggested when turned on):
   from then on it runs only while you use it, and a reboot or a Shepherdr restart leaves it asleep until you write to it
   or choose Wake. A home space and an Autopilot space never sleep.

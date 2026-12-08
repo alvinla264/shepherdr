@@ -32,6 +32,13 @@ import { isAgentProcess } from './agent-process.ts'
 /** a log's name (its session id), wherever it lies: one named both by its mirrored path and by its own is one log */
 const logName = (f: string) => f.slice(f.lastIndexOf('/') + 1)
 
+/**
+ * How long a wake's readiness check waits before it looks again, by how many looks it already made: herdr lists a CLI
+ * its pane is starting before the CLI takes input, and a Pi loading a large session loads well past herdr's own
+ * readiness wait. Bounded, with backoff, and then one failure. Nothing is started, closed or renamed meanwhile.
+ */
+export const RESUME_WAITS = [2_000, 4_000, 8_000, 16_000]
+
 export async function isolatedReady(kind: string, inspect: () => Promise<Pick<AgentInfo, 'agent' | 'interactive_ready'> | undefined>, pause = () => new Promise<void>((resolve) => setTimeout(resolve, 500)), attempts = 120) {
   for (let i = 0; i < attempts; i++) {
     const info = await inspect()
@@ -411,6 +418,13 @@ export class Agents extends Emitter<Events> {
    *  for it is tried again on each refresh, and fails after unreadyFor */
   private unready = new Map<string, number>()
   unreadyFor = 60_000
+  /** the waits a wake's readiness check makes, in all (waitSleepResumed); a test shortens them or steers the clock */
+  resumeWaits = RESUME_WAITS
+  resumeWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  /** how long those waits may go on in all: no new one starts after it, so they add up to about half a minute */
+  resumeWithin = 30_000
+  /** the clock that budget is measured by (a test's fake time, as Engine.time is for starts) */
+  resumeClock = () => Date.now()
   /** how long anything may wait to go in before it stops standing in the way of what is behind it, and a message the
    *  screen sent is given back rather than held forever (releaseStale): a long or stuck turn, a menu nobody answers,
    *  an agent herdr never counts as ready */
@@ -1578,15 +1592,19 @@ export class Agents extends Emitter<Events> {
     this.delivered = [...this.delivered.filter((o) => now - o.at < 600_000), { ...item, at: now }].slice(-200)
   }
 
+  /** what its pane holds now, by the agent answer being checked (paneOf, sleepResumed) */
+  private async paneStateOf(key: string, agent: AgentInfo): Promise<PaneLook> {
+    const info = await this.panes.info(agent.pane_id).catch(() => null)
+    // herdr answering means the pane is no longer there (its agent went with it); out of reach, it said nothing at all
+    if (!info) return { pane_id: agent.pane_id, state: this.reachable && Date.now() - this.lastReach < 10_000 ? 'gone' : 'unknown' }
+    return { pane_id: agent.pane_id, state: paneState(this.records[key]?.kind ?? agent.agent ?? '', info), program: paneProgram(info) }
+  }
+
   /** what its pane holds right now: the chat's CLI, a shell, another program, or nothing (gone, or what herdr didn't
    *  say). Nothing when herdr has no agent for this chat at all. */
   async paneOf(key: string): Promise<PaneLook | undefined> {
     const a = this.info(key)
-    if (!a) return undefined
-    const info = await this.panes.info(a.pane_id).catch(() => null)
-    // herdr answering means the pane is no longer there (its agent went with it); out of reach, it said nothing at all
-    if (!info) return { pane_id: a.pane_id, state: this.reachable && Date.now() - this.lastReach < 10_000 ? 'gone' : 'unknown' }
-    return { pane_id: a.pane_id, state: paneState(this.records[key]?.kind ?? a.agent ?? '', info), program: paneProgram(info) }
+    return a ? this.paneStateOf(key, a) : undefined
   }
 
   /** its pane, checked as the last thing before anything is typed into it: nothing goes into a pane that doesn't hold
@@ -1688,10 +1706,53 @@ export class Agents extends Emitter<Events> {
     await this.refresh()
   }
 
-  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot. */
-  async sleepResumed(key: string) {
-    const agent = this.info(key)
-    return !!agent && this.status(key) !== 'gone' && agent.interactive_ready !== false && this.routed(key) && (await this.paneOf(key))?.state === 'agent'
+  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot.
+   *  `agent`: herdr's own answer to decide on, when the caller just asked it (waitSleepResumed). */
+  async sleepResumed(key: string, agent = this.info(key)) {
+    return !!agent && this.status(key) !== 'gone' && agent.interactive_ready !== false && this.routed(key) && (await this.paneStateOf(key, agent)).state === 'agent'
+  }
+
+  /**
+   * Wait for a wake's session to be ready by the same contract (sleepResumed), looking again at that session and pane
+   * with backoff: herdr lists a starting CLI before it can take input, and its first look is not a failure. Nothing is
+   * started again, so a slow start never becomes a second process on the session it kept. Each look asks herdr for this
+   * one agent and decides on that answer (never on another look's cached listing); a look that cannot answer is taken
+   * again rather than counted as a failure. A run that ended is definitive and answers at once; no new wait starts once
+   * resumeWithin has passed, so the waits add up to about half a minute, and then the answer is false: the caller says
+   * so once, and its session and ownership stay for another Wake. A wait or look already under way can end after the
+   * budget.
+   */
+  async waitSleepResumed(key: string): Promise<boolean> {
+    const since = this.resumeClock()
+    for (let look = 0; ; look++) {
+      // herdr's own answer for this session now, and what this look decides on: never another look's cached listing,
+      // and a look whose answer could not be read is not a ready session either
+      const agent = await this.agentNow(key)
+      // a look that threw could not tell: that is not a ready session, and not a reason to give it up either
+      if (agent && await this.sleepResumed(key, agent).catch(() => false)) return true
+      // its run ended (the CLI exited, a stop finished it): no later look can make this session ready
+      if (this.records[key]?.finished) return false
+      const wait = this.resumeWaits[look]
+      if (wait === undefined || this.resumeClock() - since >= this.resumeWithin) return false
+      await this.resumeWait(wait)
+    }
+  }
+
+  /** herdr's answer for this one agent now, for the look that decides on it: the timer's listing may be older */
+  private async agentNow(key: string): Promise<AgentInfo | undefined> {
+    const name = this.records[key]?.name
+    if (!name) return undefined
+    try {
+      const agent = await herdr.agent(name)
+      if (!agent) return undefined
+      this.reachable = true
+      this.lastReach = Date.now()
+      this.live.set(name, agent)
+      return agent
+    } catch {
+      // herdr out of reach, or no such agent yet: this look cannot tell, and the next one asks again
+      return undefined
+    }
   }
 
   /**
