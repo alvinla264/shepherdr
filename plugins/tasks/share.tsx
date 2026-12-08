@@ -240,7 +240,7 @@ function Sheet({ task, close }: { task: Task; close: () => void }) {
                 <select
                   value={expiry}
                   onChange={(e) => setExpiry(Number(e.target.value))}
-                  className="mt-1.5 w-full rounded-[10px] bg-bg px-2.5 py-2 text-fg shadow-[inset_0_0_0_1px_var(--line2)]"
+                  className="mt-1.5 w-full rounded-box bg-bg px-2.5 py-2 text-fg shadow-[inset_0_0_0_1px_var(--line2)]"
                 >
                   {days.map((d) => (
                     <option key={d} value={d}>
@@ -263,12 +263,12 @@ function Sheet({ task, close }: { task: Task; close: () => void }) {
                   value={info.share.url}
                   aria-label="Guest link"
                   onFocus={(e) => e.currentTarget.select()}
-                  className="min-w-0 flex-1 rounded-[10px] bg-well px-2.5 py-2 text-sm text-fg2 shadow-[inset_0_0_0_1px_var(--line2)]"
+                  className="min-w-0 flex-1 rounded-box bg-well px-2.5 py-2 text-sm text-fg2 shadow-[inset_0_0_0_1px_var(--line2)]"
                 />
                 <button
                   type="button"
                   onClick={() => void copy()}
-                  className="shrink-0 rounded-[10px] px-3 text-sm font-medium text-focus shadow-[inset_0_0_0_1px_var(--line2)] hover:bg-hover"
+                  className="shrink-0 rounded-box px-3 text-sm font-medium text-focus shadow-[inset_0_0_0_1px_var(--line2)] hover:bg-hover"
                 >
                   {copied ? (
                     <span className="flex items-center gap-1">
@@ -299,7 +299,7 @@ function Sheet({ task, close }: { task: Task; close: () => void }) {
               {pending.length ? (
                 <ul className="mt-2 space-y-3">
                   {pending.map((m) => (
-                    <li key={m.id} className="rounded-[10px] bg-well p-2.5">
+                    <li key={m.id} className="rounded-box bg-well p-2.5">
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="font-medium text-fg">{m.name}</span>
                         <Meta>{when(m.at)}</Meta>
@@ -370,7 +370,7 @@ function Sheet({ task, close }: { task: Task; close: () => void }) {
             <select
               value={expiry}
               onChange={(e) => setExpiry(Number(e.target.value))}
-              className="mt-1.5 w-full rounded-[10px] bg-bg px-2.5 py-2 text-fg shadow-[inset_0_0_0_1px_var(--line2)]"
+              className="mt-1.5 w-full rounded-box bg-bg px-2.5 py-2 text-fg shadow-[inset_0_0_0_1px_var(--line2)]"
             >
               {days.map((d) => (
                 <option key={d} value={d}>
