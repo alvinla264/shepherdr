@@ -12,7 +12,7 @@ describe.skipIf(!browser)('sharing one task with guests', () => {
     world.startGuest()
     for (const [task, viewport] of [
       ['HP-201', { width: 390, height: 844 }],
-      ['HP-202', { width: 1440, height: 900 }],
+      ['GTM-15', { width: 1440, height: 900 }],
     ] as const) {
       const page = await browser!.newPage({ viewport })
       try {
