@@ -972,7 +972,7 @@ export class Chats {
         if (consumed && !body && !files.length) continue
         const cid = answeredTitle ? undefined : cidFor(text, e.at)
         if (body || answeredTitle) {
-          msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, mention, reply })
+          msgs.push({ id: e.id, who: 'you', at: e.at, text: body || undefined, answered: answeredTitle, cid, newSession: newSession || undefined, mention, reply, ...(bn ? { browser: true } : {}) })
           opts?.transcripts?.add(e.id)
         }
         // each file is a message of its own, right after the text (the first one keeps the message's own id, and a

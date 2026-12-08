@@ -1,5 +1,7 @@
 # Tasks
 
+- A task's ⋯ menu → **Share with guests…** makes a revocable link to that one task's text, hosted on a separate loopback port for a relay of your own (off by default). Guests need no account, enter a display name, and either read only or send plain text to your approval queue, which reaches the agent only when you approve it. [Guest task links](share.md) has the setup, what is (and is not) shared, and rollback.
+
 - A task is one agent, started at once in its own git worktree and branch from its chosen base (`work/<n>-<slug>`). herdr makes
   the worktree (`herdr worktree create`) from the space's own herdr space (its coordinator's), so the task's herdr
   space nests under it in herdr's sidebar. With no herdr space of the repo open, herdr opens one for it, and Shepherdr closes

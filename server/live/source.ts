@@ -59,6 +59,8 @@ import { Monitor, meters, procLines, summary, topProcs, type HealthEvent, type K
 import { has, PLUGIN_KEY, pluginSection, setPluginOn } from '../plugins.ts'
 import { TOOK_OVER, type TookOver } from '../../scripts/take-over.ts'
 import { web, webLine, type WebConfig } from '../web.ts'
+import { GuestServer } from '../guest.ts'
+import { sharePage, Shares, type GuestStatus, type ShareAction } from '../shares.ts'
 
 function userName(): string {
   const set = readJson<{ user?: string }>('config.json', {}).user
@@ -211,10 +213,23 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private sweptAt = 0
   devices: () => string[] = () => []
   pushWarnings: () => string[] = () => []
+  /** the guest listener's state, for the owner's share sheet: on, or why not */
+  guestStatus(): GuestStatus {
+    return this.guests.status
+  }
+
+  /** start the separate guest listener (off when Settings → Guest links is unset); never part of the private app */
+  startGuest() {
+    this.guests.start()
+  }
+
   /** the proxy whose forwarded headers are believed here, and the address links use (Settings → Web) */
   web(): WebConfig {
     return this.settings.web()
   }
+  /** guest task links: their credentials, guests, queue and delivery, and the separate listener (off by default) */
+  shares: Shares
+  guests: GuestServer
   /** the main machine runs every other machine saved in herdr, each from a worker of its own (machines.ts); a worker
    *  is one of those (box.ts) */
   peers: Machines | null = BOX ? null : new Machines(process.env.NODE_ENV === 'test' ? null : undefined)
@@ -266,6 +281,32 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   constructor() {
     super()
+    this.shares = new Shares(
+      {
+        page: sharePage(
+          (key) => this.chats.chat(key),
+          (key, before) => this.history(key, before),
+        ),
+        task: (id) => {
+          const t = this.engine.task(id)
+          return t ? { title: `${t.id} · ${t.title}`, place: t.project, finished: ended(t), stopped: !!(t.stopped || t.archived) } : undefined
+        },
+        // the owner approved it: the task's own agent hears the exact words once, through the existing idempotent send
+        // seam, and nothing starts an agent that is not running
+        deliver: async (id, text, cid) => {
+          const t = this.engine.task(id)
+          if (!t) throw new Error('The task is gone.')
+          if (ended(t)) throw new Error('The task is finished.')
+          if (t.stopped || t.archived) throw new Error('The task is stopped.')
+          const r = await this.agents.send(`${t.id}/Agent`, text, { cid })
+          return { waiting: r.waiting }
+        },
+        cancel: (id, share, message) => this.agents.dropWhere((o) => o.key === `${id}/Agent` && (message ? o.cid === `guest:${share}:${message}` : !!o.cid?.startsWith(`guest:${share}:`))),
+      },
+      () => this.settings.guest(),
+      () => this.emit('snapshot'),
+    )
+    this.guests = new GuestServer(this.shares, () => this.settings.guest(), () => this.settings.guest().publicUrl.startsWith('https://'))
     this.timers.push(setInterval(() => void this.drainRequestedNews(), 1000))
     this.configureAutopilot()
     this.agents.secretScope = (chat) => {
@@ -304,6 +345,14 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     this.agents.on('routed', (key) => this.engine.routeRecovered(key))
     this.agents.on('status', (key, st) => {
       if (key === '*') return this.emit('snapshot')
+      // a finished or stopped task delivers no guest message that was still waiting: drop it from its outbox and say so
+      if (key.endsWith('/Agent')) {
+        const t = this.engine.task(key.slice(0, -'/Agent'.length))
+        if (t && (ended(t) || t.stopped || t.archived)) {
+          this.agents.dropWhere((o) => o.key === key && !!o.cid?.startsWith('guest:'))
+          this.shares.taskEnded(t.id)
+        }
+      }
       // a coordinator that did anything (a turn, a prompt, a stop) is not idle since before it: its timeout counts from now
       if (!key.includes('/')) this.sleep.reset(key)
       this.revivals.status(key, st)
@@ -323,6 +372,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       // words went in: its idle count starts again, even if its turn starts and ends between two looks
       if (!item.key.includes('/')) this.sleep.reset(item.key)
       if (item.command) void followCommand(this.agents, this.chats, item, (key) => this.emit('chat', key))
+      // a guest message the agent really took is recorded as delivered, so a restart never sends it again
+      if (item.cid?.startsWith('guest:')) this.shares.delivered(item.cid)
       // anything else that goes in wakes it: the count of tries starts again
       if (item.text !== carryOn(this.retries.get(item.key)?.reason ?? '')) this.retries.clear(item.key)
       this.engine.sent(item.key)
@@ -369,6 +420,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       this.timers.push(setInterval(() => void this.browsers?.closeIdle().catch(() => undefined), 60_000))
     }
     this.agents.start()
+    // an approval saved just before a restart goes once, unless its link or task ended meanwhile
+    void this.shares.resume()
     // the space the machine's and All machines' coordinators shared is the home space's now; their agents close
     void this.agents.space(HOME_SPACE.label, HOME_SPACE.was).catch(() => undefined)
     if (this.places.retired.length) this.retire(this.places.retired)
@@ -455,6 +508,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   }
 
   stop() {
+    this.guests?.stop()
     for (const box of this.pilotSandboxes.values()) void box.close()
     this.peers?.stop()
     this.mirror?.stop()
@@ -612,7 +666,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       tasks: [
         ...this.engine.tasks
           .filter((t) => this.places.space(t.project))
-          .map((t) => ({ ...this.engine.view(t), ...(this.browsers && !ended(t) ? { browser: t.stopped ? STOPPED : this.browsers.status() } : {}) })),
+          .map((t) => ({ ...this.engine.view(t), share: this.shares.summary(t.id), ...(this.browsers && !ended(t) ? { browser: t.stopped ? STOPPED : this.browsers.status() } : {}) })),
         ...peers.flatMap((l) => l.snap?.tasks ?? []),
       ],
       automations,
@@ -1273,6 +1327,7 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   /** what a changed default sets going: Done tasks archived on time, held ones started where there is room */
   private settingChanged(key: string) {
+    if (key === 'guest.port' || key === 'guest.publicUrl') this.guests.reconfigure()
     if (key === 'tasks.archiveAfter') this.engine.autoArchive()
     if (key.startsWith('machine.')) this.engine.release()
     // a space's sleep timeout starts counting from now, as it is set
@@ -1449,7 +1504,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     // and a home space's queued news line is not typed once forwarding is off: deliver() drops what it may not say
     this.agents.acceptInput = (item) =>
       (!item.generation || this.pilotOf(item.key)?.id === item.generation && this.pilotOf(item.key)?.state === 'on') &&
-      !(queuedNews(item.cid) && this.suppressed(item.key, ''))
+      !(queuedNews(item.cid) && this.suppressed(item.key, '')) &&
+      this.shares.accept(item.cid)
     this.engine.pilotOwner = (key) => {
       const r = this.pilotOf(key)
       if (!r) return undefined
@@ -2570,6 +2626,13 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (this.unread.mark(a.chats)) this.emit('snapshot')
         return { ok: true }
       }
+      // a task's guest link: the link, mode, expiry and queue stay in this private, authenticated app
+      case 'share-info':
+      case 'share-create':
+      case 'share-revoke':
+      case 'share-queue':
+      case 'share-decide':
+        return this.shares.act(a as ShareAction, this.guestStatus())
       case 'rename': {
         const name = typeof a.name === 'string' ? a.name.replace(/\s+/g, ' ').trim() : null
         if (this.places.sections[a.id] || a.id === PINNED) {
@@ -3878,6 +3941,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   private async deleteTask(id: string, force: boolean) {
     const key = `${id}/Agent`
     const left = await this.engine.deleteTask(id, { force })
+    this.shares.forget(id)
+    this.agents.dropWhere((o) => o.key === key && !!o.cid?.startsWith('guest:'))
     rmSync(join(HOME, 'inbox', chatDir(key)), { recursive: true, force: true })
     this.replyFns.delete(key)
     this.lastAgentMsg.delete(key)

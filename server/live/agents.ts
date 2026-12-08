@@ -1328,7 +1328,7 @@ export class Agents extends Emitter<Events> {
     if (cid?.startsWith('requested-news:') && this.newsReceipts.includes(cid)) return { waiting: false, item: { id: cid, cid, key, text, at: Date.now() } }
     const again = cid && this.outbox.find((o) => o.cid === cid)
     if (again) return { waiting: true, waitsFor: this.whyWaits(key), item: again }
-    const done = cid && this.delivered.find((o) => o.cid === cid)
+    const done = cid && (this.delivered.find((o) => o.cid === cid) ?? this.typed.find((o) => o.cid === cid))
     if (done) return { waiting: false, item: done }
     // sent again after it failed: it is on its way once more
     if (cid) this.failures = this.failures.filter((f) => f.cid !== cid)
@@ -1426,16 +1426,16 @@ export class Agents extends Emitter<Events> {
    *  the input and fails, so the chat says so instead of waiting on it. Nothing goes into a pane that isn't the agent. */
   private async put(key: string, item: OutItem) {
     await this.requireAgent(key)
-    // a news line may not be said any more by the time the pane answered (news forwarding turned off meanwhile): the
-    // check before this looked at an older setting, and nothing has been typed yet
-    if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
+    // a news line may not be said any more by the time the pane answered (news forwarding turned off meanwhile), and a
+    // guest message may no longer be allowed: the earlier check looked at an older setting or link, nothing is typed yet
+    if (this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
     try {
       await this.panes.prompt(this.records[key].name, item.text)
     } catch (e) {
       const pane = await this.readyPane(key, item, e)
       if (!pane) throw e
-      // a news line may not be said any more by the time that pane was looked at too: nothing has been typed yet
-      if (queuedNews(item.cid) && this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
+      // a news line or guest message may not be allowed by the time that pane was looked at too: nothing typed yet
+      if (this.acceptInput && !this.acceptInput(item)) throw new NotWanted()
       await this.typeIntoPane(key, pane, item)
     }
     const pane = item.command && this.info(key)?.pane_id

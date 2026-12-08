@@ -13,6 +13,8 @@ import { CLI_NAME, repositorySection, defaultOf, kindOf } from '../live/settings
 import { harnessProblem, harnessWords, restartClis, taskAgentChoices } from '../live/restart.ts'
 import { nextWords } from '../live/trigger.ts'
 import { secretPages, Vault } from '../live/secrets.ts'
+import { GuestServer } from '../guest.ts'
+import { sharePage, Shares, type GuestConfig, type ShareAction } from '../shares.ts'
 
 const DEFAULT_WAYS = { review: defaultOf('brief.review') !== 'off', mustFix: defaultOf('review.mustFix')!, rounds: Number.parseInt(defaultOf('review.rounds')!, 10), merge: defaultOf('brief.merge')!, waitChecks: defaultOf('brief.merge') === 'after GitHub checks' }
 const DEFAULT_REVIEWER = { kind: kindOf(defaultOf('reviewer.agent')!)! }
@@ -79,6 +81,15 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
   files: Record<string, () => Blob> = { ...D.FILES }
   /** files uploaded for a chat (chat, newline, path): each can be seen before it is sent */
   private uploaded = new Set<string>()
+  /** guest task links in the demo: in memory, with a listener only when the environment sets one for a visual proof */
+  guest: GuestConfig = {
+    port: Number(process.env.SHEPHERDR_GUEST_PORT) || null,
+    publicUrl: process.env.SHEPHERDR_GUEST_PUBLIC_URL ?? '',
+  }
+  shares: Shares
+  guests: GuestServer
+  /** cids already delivered here, so a retried approval adds the message once */
+  private sharedCids = new Set<string>()
   /** a real shared browser for the demo's tasks, to review the Browser panel (SHEPHERDR_DEMO_BROWSER=1 and
    *  agent-browser): in its own namespace, its profiles in a temporary folder. A space's browser belongs to its regular
    *  coordinator, as live; one the demo put on Autopilot has nobody driving it */
@@ -99,6 +110,29 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
 
   constructor() {
     super()
+    this.shares = new Shares(
+      {
+        page: sharePage((key) => this.chats[key]),
+        task: (tid) => {
+          const t = this.task(tid)
+          return t ? { title: `${t.id} · ${t.name}`, place: t.place, finished: t.status === 'done', stopped: t.status === 'todo' && !t.agent } : undefined
+        },
+        deliver: async (tid, text, cid) => {
+          const t = this.task(tid)
+          if (!t) throw new Error('The task is gone.')
+          if (t.status === 'done') throw new Error('The task is finished.')
+          if (this.sharedCids.has(cid)) return { waiting: false }
+          this.sharedCids.add(cid)
+          this.push(`${t.id}/Agent`, { who: 'you', text })
+          return { waiting: false }
+        },
+        cancel: () => {},
+      },
+      () => this.guest,
+      () => this.emit('snapshot'),
+      false,
+    )
+    this.guests = new GuestServer(this.shares, () => this.guest, () => this.guest.publicUrl.startsWith('https://'))
     // a task's first message is its whole brief, Settings block and all, as a live one's is
     for (const t of D.tasks()) {
       const first = this.chats[`${t.id}/Agent`]?.messages[0]
@@ -252,7 +286,7 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       name: 'Shepherdr',
       host: D.DEMO_HOST,
       ...sortPlaces(this.places, this.machines, this.order, this.groups),
-      tasks: this.tasks.map((t) => (t.status === 'done' ? t : { ...t, browser: this.browsers?.status() ?? { ready: false, hint: 'The demo has no browser: start it with SHEPHERDR_DEMO_BROWSER=1.' } })),
+      tasks: this.tasks.map((t) => ({ ...t, share: this.shares.summary(t.id), ...(t.status === 'done' ? {} : { browser: this.browsers?.status() ?? { ready: false, hint: 'The demo has no browser: start it with SHEPHERDR_DEMO_BROWSER=1.' } }) })),
       automations: this.automations,
       artifacts: this.artifacts,
       asks: this.asks,
@@ -270,6 +304,15 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       demo: true,
       user: 'Elias',
     }
+  }
+
+  /** the demo's guest listener runs only when the environment sets one, for a visual proof; the private app is untouched */
+  startGuest() {
+    this.guests.start()
+  }
+
+  stop() {
+    this.guests.stop()
   }
 
   /** when each coordinator's chat last had something from it or Shepherdr (tasks' chats count for nothing here) */
@@ -452,6 +495,13 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
 
   async act(a: Action): Promise<unknown> {
     switch (a.type) {
+      // a task's guest link: in memory here, with the same rules as live
+      case 'share-info':
+      case 'share-create':
+      case 'share-revoke':
+      case 'share-queue':
+      case 'share-decide':
+        return this.shares.act(a as ShareAction, this.guests.status)
       case 'send': {
         const at = Date.now()
         // writing in a sleeping space's chat wakes its coordinator, as it does live: the words go in once it is awake
@@ -823,6 +873,7 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
         // a task not finished holds work on its branch: refused once, as the real one is
         if (!a.force && t.status !== 'done') return { ok: false, held: [`work on ${t.branch ?? 'its branch'} that main lacks`] }
         this.tasks.splice(this.tasks.indexOf(t), 1)
+        this.shares.forget(t.id)
         this.emit('snapshot')
         return { ok: true }
       }

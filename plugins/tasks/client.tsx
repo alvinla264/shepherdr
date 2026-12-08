@@ -87,6 +87,7 @@ import type { Automation, Place, Snapshot, Task } from '@shared/types.ts'
 import { useFlip } from '@client/motion.ts'
 import { and, Dialog, RowMenu, RowMenuButton, useRowMenu, type RowMenuState } from '@client/rowmenu.tsx'
 import { RestartItem } from '@client/restart.tsx'
+import { openShare, ShareDialog, ShareIcon, ShareItem } from './share.tsx'
 
 /**
  * A task, with one line under its title (taskLine). Working, its pie fills with the % done its agent reported and the minutes
@@ -174,6 +175,9 @@ function TaskMenu({ t, menu }: { t: Task; menu: RowMenuState }) {
         </MenuItem>
       ) : null}
       {t.status !== 'done' && !t.archived ? <RestartItem chat={t.agent?.chat ?? `${t.id}/Agent`} name={t.id} onPick={menu.close} /> : null}
+      <MenuItem icon={<ShareIcon className={ic} />} onClick={then(() => openShare(t))}>
+        Share with guests…
+      </MenuItem>
       {t.status !== 'done' ? (
         <MenuItem icon={<CheckCircleIcon className={ic} />} onClick={then(() => markDone(t))}>
           Mark done
@@ -791,5 +795,7 @@ export default definePlugin({
     reg.tasksFooter.push(Automations, ArchivedLink)
     reg.overlays.push(ConfirmArchive)
     reg.agentHeader.push({ order: 40, View: PrLink })
+    reg.agentMenu.push({ order: 45, View: ShareItem })
+    reg.overlays.push(ShareDialog)
   },
 })

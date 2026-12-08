@@ -18,7 +18,7 @@ import type { SetBy } from '../../shared/brief.ts'
 import { settingsBlock, settingsLines, SEVERITIES, type Said, type Ways } from './prompts.ts'
 import { effortFor, effortsOf, findModel, knowsModels, LEVELS, modelsOf } from './models.ts'
 import { eventRules, eventsText, eventWords, nextWords, OWN_ZONE, timeRule, timeWords, validZone, type EventRule } from './trigger.ts'
-import { proxyError, publicUrlError, type WebConfig } from '../web.ts'
+import { guestBase, guestBaseError, proxyError, publicUrlError, type WebConfig } from '../web.ts'
 
 /** every agent kind herdr can start (interactive chat requires runtime log discovery and a reader) */
 const FALLBACK_KINDS = ['pi', 'claude', 'codex', 'gemini', 'cursor', 'devin', 'agy', 'cline', 'omp', 'mastracode', 'opencode', 'copilot', 'kimi', 'kiro', 'droid', 'amp', 'grok', 'hermes', 'kilo', 'qodercli', 'qwen', 'letta', 'maki', 'muse']
@@ -266,6 +266,17 @@ export const CATALOG: Section[] = [
     rows: [
       { label: 'Trusted proxy', key: 'web.proxy', value: 'off', text: true },
       { label: 'Public address', key: 'web.publicUrl', value: '', text: true },
+    ],
+  },
+  {
+    // guest task links: a separate loopback listener for a relay of its own, off by default. Links are built from the
+    // explicit HTTPS base, never from request headers, and the private app stays online when it is off or unavailable
+    name: 'Guest links',
+    levels: ['all', 'machine'],
+    about: 'Share one task\'s text with guests who have no account, on a separate loopback port for a relay you point there. Off by default. Set both a port and the public HTTPS base your relay maps to it; links use that base, never a request header.',
+    rows: [
+      { label: 'Guest port', key: 'guest.port', value: 'off', text: true, hint: 'A loopback port of its own, not the app\'s. Off until set.' },
+      { label: 'Guest public address', key: 'guest.publicUrl', value: '', text: true, hint: 'The HTTPS base your relay maps to the guest port, like https://guests.example.com.' },
     ],
   },
   {
@@ -560,6 +571,13 @@ export class Settings {
     return { proxy: this.get('web.proxy'), publicUrl: this.get('web.publicUrl') }
   }
 
+  /** the guest listener's own loopback port and explicit public base; off by default */
+  guest(): { port: number | null; publicUrl: string } {
+    const raw = this.get('guest.port').trim().toLowerCase()
+    const n = raw === '' || raw === 'off' ? null : Number.parseInt(raw, 10)
+    return { port: n !== null && Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : null, publicUrl: guestBase(this.get('guest.publicUrl')) }
+  }
+
   /** how long a task's shared browser may sit idle before it closes, in ms, at a level; null: it never does */
   idleClose(l: Level = 'machine'): number | null {
     const n = Number.parseFloat(this.pick('browser.idleClose', l).value)
@@ -820,6 +838,8 @@ export function refuse(key: string, value: string): string | undefined {
   if (key === 'time.zone' && !validZone(value.trim())) return `${value} is no time zone: write one like Europe/Stockholm.`
   if (key === 'web.proxy') return proxyError(value)
   if (key === 'web.publicUrl') return publicUrlError(value)
+  if (key === 'guest.port') return guestPortError(value)
+  if (key === 'guest.publicUrl') return guestBaseError(value)
   if (num && numValue(num, value) === undefined) return `Write a number from ${num.min} to ${num.max}${num.step ? '' : ' (whole)'}${num.unit ? `, in ${num.unit}` : ''}${num.off ? ', or off' : num.zero ? ' (0 is off)' : ''}.`
   const options = ROWS.find((r) => r.key === key)?.options
   if (options && !cli && key !== 'reviewer.agent' && key !== 'alerts' && key !== 'task.fallback' && !options.includes(value)) return `Pick one of: ${options.join(' · ')}.`
@@ -827,6 +847,18 @@ export function refuse(key: string, value: string): string | undefined {
 }
 
 const numOf = (key: string) => ROWS.find((r) => r.key === key)?.num
+
+/** why the guest port can't be kept: off/empty, or a whole number from 1024 to 65535 other than the app's own */
+function guestPortError(value: string): string | undefined {
+  const v = value.trim().toLowerCase()
+  if (!v || v === 'off') return undefined
+  if (!/^\d{2,5}$/.test(v)) return 'Write a whole port from 1024 to 65535, or off.'
+  const n = Number(v)
+  if (n < 1024 || n > 65535) return 'Write a whole port from 1024 to 65535, or off.'
+  const app = Number(process.env.SHEPHERDR_PORT ?? 7787)
+  if (n === app) return `Pick a port other than the app's own (${app}).`
+  return undefined
+}
 
 /** the keys a task's own --set takes: every new brief's words, the Reviewer's line included. A role's private rules
  *  never are: no task carries them (Settings → Private instructions), so a key here is never one of those */
