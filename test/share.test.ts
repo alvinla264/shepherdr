@@ -274,6 +274,7 @@ describe('decisions survive a restart', () => {
     shares.data.messages.find((x) => x.id === m.id)!.delivery = 'queued'
     const restarted = new Shares(io(state), () => ({ port: 7788, publicUrl: 'https://guests.example' }), () => {}, false)
     restarted.data = structuredClone(shares.data)
+    restarted.now = shares.now
     await restarted.resume()
     expect(state.delivered).toHaveLength(1)
     expect(state.delivered[0].cid).toBe(`guest:${s.id}:${m.id}`)
@@ -293,6 +294,7 @@ describe('decisions survive a restart', () => {
     shares.revoke('T-1')
     const restarted = new Shares(io(state), () => ({ port: 7788, publicUrl: 'https://guests.example' }), () => {}, false)
     restarted.data = structuredClone(shares.data)
+    restarted.now = shares.now
     await restarted.resume()
     expect(state.delivered).toEqual([])
     expect(restarted.data.messages.find((x) => x.id === m.id)!.delivery).toBe('failed')
@@ -396,6 +398,7 @@ describe('the review fixes', () => {
     state.waiting = false
     const restarted = new Shares(io(state), () => ({ port: 7788, publicUrl: 'https://guests.example' }), () => {}, false)
     restarted.data = structuredClone(shares.data)
+    restarted.now = shares.now
     await restarted.resume()
     expect(state.delivered).toHaveLength(1)
   })
@@ -419,6 +422,7 @@ describe('durable decisions and retention', () => {
     const before = state.delivered.length
     const restarted = new Shares(io(state), () => ({ port: 7788, publicUrl: 'https://guests.example' }), () => {}, false)
     restarted.data = structuredClone(shares.data)
+    restarted.now = shares.now
     await restarted.resume()
     expect(state.delivered).toHaveLength(before)
   })

@@ -795,7 +795,7 @@ export default definePlugin({
     reg.tasksFooter.push(Automations, ArchivedLink)
     reg.overlays.push(ConfirmArchive)
     reg.agentHeader.push({ order: 40, View: PrLink })
-    reg.agentMenu.push({ order: 45, View: ShareItem })
+    reg.agentMenu.push({ order: 60, View: ShareItem })
     reg.overlays.push(ShareDialog)
   },
 })

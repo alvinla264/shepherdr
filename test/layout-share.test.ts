@@ -17,6 +17,8 @@ describe.skipIf(!browser)('sharing one task with guests', () => {
       const page = await browser!.newPage({ viewport })
       try {
         await page.goto(url())
+        // a phone opens the chat; its Tasks tab holds the rows
+        if (viewport.width < 700) await page.getByRole('button', { name: /^Tasks/ }).click()
         const row = page.locator(`li[data-flip="${task}"]`)
         await row.waitFor()
         await row.getByRole('button', { name: 'More for this task' }).click()
