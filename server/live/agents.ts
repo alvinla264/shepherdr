@@ -399,7 +399,7 @@ export class Agents extends Emitter<Events> {
   private starting = new Map<string, Promise<AgentInfo | null>>()
   /** agents being stopped for a restart: what you send waits for the one it starts */
   private stopping = new Set<string>()
-  private delivering = new Set<string>()
+  private delivering = new Map<string, Promise<void>>()
   /** what went in lately with a screen's id: the chat gives the id back once it reads the message from the log */
   private delivered: OutItem[] = []
   /** Durable internal news receipts, unlike the screen's short-lived send history. */
@@ -1467,10 +1467,22 @@ export class Agents extends Emitter<Events> {
     return first ? this.holdOf(key, first) : undefined
   }
 
-  /** hand over what waited, oldest first, while the agent can take it */
-  async deliver(key: string) {
-    if (this.delivering.has(key)) return
-    this.delivering.add(key)
+  /**
+   * Hand over what waited, oldest first, while the agent can take it. A call made while one is already typing waits for
+   * that one rather than answering as though the words were through: nobody in Shepherdr awaits it, so this only makes
+   * an awaited delivery mean what it says.
+   */
+  deliver(key: string): Promise<void> {
+    const on = this.delivering.get(key)
+    if (on) return on
+    const p = this.drain(key).finally(() => {
+      if (this.delivering.get(key) === p) this.delivering.delete(key)
+    })
+    this.delivering.set(key, p)
+    return p
+  }
+
+  private async drain(key: string) {
     let next: OutItem | undefined
     try {
       for (;;) {
@@ -1535,8 +1547,6 @@ export class Agents extends Emitter<Events> {
       // tried again on the next status change; what a screen sent fails now, so it doesn't wait on an agent that can't
       // take it
       this.fail(key, `The agent didn't take it: ${(e as Error).message}`)
-    } finally {
-      this.delivering.delete(key)
     }
   }
 
