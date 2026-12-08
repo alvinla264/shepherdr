@@ -21,6 +21,8 @@ describe.skipIf(!browser)('sharing one task with guests', () => {
         if (viewport.width < 700) await page.getByRole('button', { name: /^Tasks/ }).click()
         const row = page.locator(`li[data-flip="${task}"]`)
         await row.waitFor()
+        // the row's ⋯ is tucked away until the pointer is over the row
+        await row.hover()
         await row.getByRole('button', { name: 'More for this task' }).click()
         await page.getByRole('menuitem', { name: 'Share with guests…' }).click()
         const sheet = page.getByRole('alertdialog')
