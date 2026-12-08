@@ -2945,7 +2945,11 @@ function StickToBottom({ chatKey, children }: { chatKey: string; children: React
   const unseen = ids.filter((id) => !read.current!.has(id))
   /** you read to the bottom since the line was drawn: new ones later start a new line */
   const caughtUp = useRef(false)
-  useEffect(() => {
+  // a layout effect, not an effect after the paint: the New line goes in the same paint as the reply it marks. Set after
+  // the paint, the reply showed for one frame where the chat's end put it, then the line (24px and the list's gap) took
+  // its room above it and dropped the reply 38px (measured frame by frame, and by layout-activity's own recording): a
+  // reply arriving while you read further up bobbed while what you were reading held still
+  useLayoutEffect(() => {
     if (!away) {
       for (const id of ids) read.current!.add(id)
       caughtUp.current = true

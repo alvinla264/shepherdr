@@ -269,14 +269,14 @@ describe.skipIf(!browser)('activity', () => {
     const was = chat.messages
     // a chat well more than a screen long, so reading further up is a real scroll and the arrow that says so shows
     const long = Array.from({ length: 30 }, (_, i) => ({ id: `hold-${i}`, who: 'agent' as const, text: `Line ${i + 1} of a reply that takes a line or two at a phone's width.`, at: Date.now() + i }))
-    type Shot = { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean }
+    type Shot = { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean; line: boolean }
     /** every frame until stopped: where the chat is scrolled, each message's place on screen, and the rows under the
      *  messages (the chat's room at its end, the tag's row above the message box) */
     const watch = () =>
       page.evaluate(() => {
         const list = document.querySelector('[data-messages]') as HTMLElement
         const box = list.parentElement!.parentElement as HTMLElement
-        const shots: { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean }[] = []
+        const shots: { top: number; short: number; rows: [string, number][]; room: number; tag: number; shown: boolean; line: boolean }[] = []
         const w = window as unknown as { shots: typeof shots; done: boolean }
         w.shots = shots
         w.done = false
@@ -290,6 +290,8 @@ describe.skipIf(!browser)('activity', () => {
             tag: slot ? Math.round(slot.getBoundingClientRect().height) : 0,
             // the tag itself, not just the row kept for it: drawn and in the accessibility tree
             shown: !!document.querySelector('button[data-jobs]'),
+            // where the replies that came in while you read further up begin
+            line: !!document.querySelector('[data-new-line]'),
           })
           if (!w.done) requestAnimationFrame(frame)
         }
@@ -298,12 +300,16 @@ describe.skipIf(!browser)('activity', () => {
     const shots = () => page.evaluate(() => (window as unknown as { shots: Shot[] }).shots)
     const stop = () => page.evaluate(() => ((window as unknown as { done: boolean }).done = true))
     /** how far the message that moves most ends up from where it first showed: counts what shows over many frames
-     *  too, not only a step between two of them */
+     *  too, not only a step between two of them. Only the messages that were there when the recording began: one that
+     *  arrives during it has no place it was held at, and its own entrance (motion.ts: 10px up and 2% smaller, which a
+     *  recording started before it measures in full) is not what you were reading moving */
     const drift = (rec: Shot[]) => {
+      const before = new Set((rec[0]?.rows ?? []).map(([k]) => k))
       const first = new Map<string, number>()
       let worst = 0
       for (const f of rec) {
         for (const [k, top] of f.rows) {
+          if (!before.has(k)) continue
           const was = first.get(k)
           if (was === undefined) first.set(k, top)
           else worst = Math.max(worst, Math.abs(top - was))
@@ -398,6 +404,11 @@ describe.skipIf(!browser)('activity', () => {
       expect(drift(readOn)).toBeLessThan(1)
       expect([...new Set(readOn.map((f) => f.top))]).toEqual([up.top])
       expect(await arrow.getAttribute('aria-label')).toMatch(/^1 new reply: jump to the latest$/)
+      // and the New line came with it, in the same frame: it was a separate frame once, and the reply it marks dropped
+      // the height of it and the list's gap (38px, which this recording caught on main)
+      const withIt = readOn.filter((f) => f.rows.some(([k]) => k === 'hold-unseen'))
+      expect(withIt.length).toBeGreaterThan(2)
+      expect(withIt.every((f) => f.line)).toBe(true)
 
       // a reply that does arrive: the chat comes to it, as it should, so the holding above is not a chat that stopped
       // following its own replies
