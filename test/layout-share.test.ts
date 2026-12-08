@@ -27,11 +27,13 @@ describe.skipIf(!browser)('sharing one task with guests', () => {
         await page.getByRole('menuitem', { name: 'Share with guests…' }).click()
         const sheet = page.getByRole('alertdialog')
         await sheet.waitFor()
+        // the sheet opens at once; its link state arrives a moment later
+        await sheet.getByText(/Anyone with the link can read this task/).waitFor()
         expect(await sheet.getByText(/Anyone with the link can read this task/).count()).toBe(1)
         // both modes, with read only the safe default
         expect(await sheet.getByRole('button', { name: 'Read only' }).getAttribute('aria-pressed')).toBe('true')
         expect(await sheet.getByRole('button', { name: 'Can submit messages' }).count()).toBe(1)
-        expect(await sheet.getByText('7 days (default)').count()).toBe(1)
+        expect(await sheet.locator('select').first().inputValue()).toBe('7')
         await sheet.getByRole('button', { name: 'Create link' }).click()
         const link = sheet.getByLabel('Guest link')
         await link.waitFor()
