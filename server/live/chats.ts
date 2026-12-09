@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
+import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type ExchangeNote, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, yours, type Parsed } from './chatlines.ts'
@@ -58,6 +58,14 @@ export function turnOf(ev: LogEvent[], sent: { at: number }[]): { kind: 'yours' 
   return now.some((e) => e.kind === 'user' && yours(e.text)) ? { kind: 'yours' } : { kind: 'own', id: start.id }
 }
 
+/**
+ * What each agent was sent, without Shepherdr's own hidden lines and a guest's words: neither is the human's own words.
+ * A trusted decision that needs the human (an exchange starts only from them) reads this, never a peer's delivery.
+ */
+export function humanSends<T extends { cid?: string; text: string }>(sent: T[]): T[] {
+  return sent.filter((o) => !o.cid?.startsWith('guest:') && !!stripHidden(o.text))
+}
+
 /** a reply you will see that already landed in the agent's own turn (a hidden <no-reply> is none) */
 export const landed = (ev: LogEvent[]) => {
   const start = ev.findLastIndex((e) => e.kind === 'turn-start')
@@ -90,6 +98,8 @@ export interface Posted {
   artifact?: ArtifactPost
   /** a secret the agent asked for: its masked box */
   secret?: SecretAsk
+  /** one message of a coordinator-to-coordinator exchange, drawn as attributed peer words */
+  exchange?: ExchangeNote
   /** text shown with it, when it stands alone */
   text?: string
   /** a line of yours Shepherdr shows for you (an answer typed as keys, or a command, which the log doesn't keep) */
@@ -785,13 +795,24 @@ export class Chats {
     }
   }
 
-  private turn(key: string, ev: LogEvent[]): ReturnType<typeof turnOf> {
+  /**
+   * Whose turn its agent is in, by its own log: 'yours' when a human's words are in it (or started it), 'own' when it
+   * started itself on Shepherdr's news, an automation or an exchange line, 'over' when it isn't in one, and 'unknown'
+   * where its log can't say. A trusted decision that needs the human's own words (an exchange starts only from them)
+   * reads this, never the command's words.
+   */
+  turnKind(key: string): ReturnType<typeof turnOf>['kind'] {
+    this.pull(key)
+    return this.turn(key, this.events.get(key) ?? [], humanSends(this.agents.sentLately(key))).kind
+  }
+
+  private turn(key: string, ev: LogEvent[], sent = this.agents.sentLately(key)): ReturnType<typeof turnOf> {
     const latest = this.histories.get(this.files(key).at(-1) ?? '')
     // While a turn's ownership is unverified, say so instead of reading the tail of its events as a finished turn.
     if (latest?.rebuilding && !latest.context) return { kind: 'unknown' }
     const flow = latest?.context?.flow
-    if (!flow || (!flow.start && !flow.end)) return turnOf(ev, this.agents.sentLately(key))
-    if (this.agents.sentLately(key).some((o) => o.at > (flow.end?.at ?? -Infinity))) return { kind: 'yours' }
+    if (!flow || (!flow.start && !flow.end)) return turnOf(ev, sent)
+    if (sent.some((o) => o.at > (flow.end?.at ?? -Infinity))) return { kind: 'yours' }
     return flow.start ? flow.human ? { kind: 'yours' } : { kind: 'own', id: flow.start.id } : { kind: 'over' }
   }
 
@@ -915,8 +936,11 @@ export class Chats {
       const i = lately.findIndex((o) => at >= o.at - 3000 && o.words === words(text))
       return i < 0 ? undefined : lately.splice(i, 1)[0].cid
     }
-    // Shepherdr's update cards are messages too, among the rest by time, so a reaction can quote one
-    const cards = l.posted.filter((p) => p.card).map((p) => cardMessage(p.card!, p.at))
+    // Shepherdr's update cards, and the messages of a coordinator exchange, are messages too, among the rest by time:
+    // both chats read the thread in the order it happened, and a reaction can quote one
+    const cards = l.posted
+      .filter((p) => p.card || p.exchange)
+      .map((p) => (p.card ? cardMessage(p.card, p.at) : { id: p.id, who: 'agent' as const, at: p.at, text: p.text, exchange: p.exchange }))
     let sessions = 0
     let newSession = false
     for (const e of ev) {
@@ -1026,7 +1050,7 @@ export class Chats {
     msgs.push(...cards)
     // JSONL order is authoritative even after a clock adjustment. Keep posted cards in time slots without
     // allowing timestamp sorts to reverse transcript messages (also used to convert older event pages).
-    const transcript = historyEvents || this.files(key).some((f) => this.histories.has(f)) ? msgs.filter((m) => !m.card) : []
+    const transcript = historyEvents || this.files(key).some((f) => this.histories.has(f)) ? msgs.filter((m) => !m.card && !m.exchange) : []
     const transcriptSet = new Set(transcript)
     const sortMessages = () => {
       msgs.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
@@ -1039,7 +1063,7 @@ export class Chats {
     /** the replies an artifact came with: one each */
     const hosting = new Set<Message>()
     for (const p of l.posted) {
-      if (p.card) continue
+      if (p.card || p.exchange) continue
       if (p.who === 'you') {
         // a command as you typed it: once the log has it (by its id, or by its name: /new is /clear to Claude Code), the
         // log's line shows, in your words

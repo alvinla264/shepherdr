@@ -430,6 +430,8 @@ export interface Message {
   secret?: SecretAsk
   /** Shepherdr's own short rendering of Browser Mark-up notes, which a guest link never shares */
   browser?: boolean
+  /** one message of a coordinator-to-coordinator exchange: another space's coordinator's words, attributed */
+  exchange?: ExchangeNote
   at?: number
 }
 
@@ -576,6 +578,39 @@ export interface UpdateCard {
   handoff?: { to: string; text: string }
   /** a task that needs you: a copy of what it asks, answered here as in its own chat */
   ask?: CardAsk
+  /** a coordinator-to-coordinator exchange: the thread, whom it is with, where it got to, and its Stop */
+  exchange?: ExchangeCard
+}
+
+/** one message of an exchange, shown in both coordinators' chats as attributed peer words, never as the human's */
+export interface ExchangeNote {
+  thread: string
+  /** the space and machine it comes from, as they show ("gtm · vm-str") */
+  from: string
+  /** the space and machine it goes to */
+  to: string
+  /** its place in the thread, of the most it may have */
+  n: number
+  of: number
+  /** this chat's coordinator is the one that wrote it */
+  out?: boolean
+  status: 'queued' | 'delivered' | 'expired' | 'stopped' | 'failed'
+  /** why it still waits, or what went wrong */
+  why?: string
+}
+
+/** an exchange's card in a coordinator's chat: one per thread, replaced in place, with its Stop while it goes */
+export interface ExchangeCard {
+  thread: string
+  /** the other coordinator: "gtm · vm-str" */
+  with: string
+  n: number
+  of: number
+  state: 'active' | 'stopped' | 'expired' | 'finished' | 'failed'
+  /** one line about where it stands, as its card says it */
+  line: string
+  /** the human may Stop it: it is still going */
+  stop?: boolean
 }
 
 /** what a needs-you card asks, from its task's chat: its question cards, or the agent's plain question */
@@ -613,7 +648,7 @@ export const cardMessage = (card: UpdateCard, at?: number): Message => ({
   id: card.id,
   who: 'agent',
   at,
-  text: `${card.task ?? (card.mode ? modeName(card.mode) : (card.health?.machine ?? card.red ?? ''))} ${card.text}`,
+  text: card.exchange ? `Exchange with ${card.exchange.with} · ${card.text}` : `${card.task ?? (card.mode ? modeName(card.mode) : (card.health?.machine ?? card.red ?? ''))} ${card.text}`,
   card,
 })
 
@@ -1021,6 +1056,8 @@ export type Action =
   /** place: the level it is set at, as a place id (all when none); a machine's or project's goes to that machine */
   | { type: 'setting'; key: string; value: string | null; place?: string }
   /** archive a task (on: true; its agent stops first) or bring it back; chat is its agent's key (ID/Agent) */
+  /** the human stops a coordinator-to-coordinator exchange from either of its two chats: nothing not yet delivered goes in */
+  | { type: 'exchange-stop'; chat: string; thread: string }
   | { type: 'archive'; chat: string; on: boolean }
   /** pin a task to the top of its lists (on: true) or unpin it */
   | { type: 'pin'; chat: string; on: boolean }
