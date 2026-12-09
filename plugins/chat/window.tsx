@@ -4,7 +4,7 @@
 // message and follows new ones, the scrollbar and a jump to the bottom stay honest, a message jumped to (a search hit,
 // a quote, an alert's link) is drawn however far down the chat it is, and a row drawn again above what shows (a reply
 // folding, a picture loading) keeps what shows where it showed.
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { Component, Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useArrive } from '@client/motion.ts'
 import { GAP, Sizes, atTop, offset, onReveal, windowAt, type Place } from './window.ts'
 
@@ -17,6 +17,22 @@ const AT_BOTTOM = 80
     day or meets the New line */
 export type RowInfo = { key: string; at: number; first: string; dated: boolean; ids?: string[] }
 
+/** Read the scroll position before React changes the rows, not after the browser may have anchored them itself. */
+class BeforeRowsChange extends Component<{ capture: () => void; children: ReactNode }> {
+  getSnapshotBeforeUpdate() {
+    this.props.capture()
+    return null
+  }
+
+  componentDidUpdate() {}
+
+  render() {
+    return this.props.children
+  }
+}
+
+type Anchor = { el: HTMLElement; top: number }
+
 export function Window({ chat, list, rows, draw, tail }: { chat: string; list: RefObject<HTMLDivElement | null>; rows: RowInfo[]; draw: (i: number) => ReactNode; tail?: ReactNode }) {
   const sizes = useRef(new Sizes()).current
   const top = useRef<HTMLDivElement>(null)
@@ -25,7 +41,8 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
   const [free, setFree] = useState<{ start: number; end: number; toEnd: boolean; key?: string } | null>(null)
   const scroller = useRef<HTMLElement | null>(null)
   /** what shows at the top of the viewport (or the message jumped to), and where it was, so a change above it keeps it */
-  const anchor = useRef<{ el: HTMLElement; top: number } | null>(null)
+  const anchor = useRef<Anchor | null>(null)
+  const before = useRef<{ anchor: Anchor; scrollTop: number } | null>(null)
   /** a message asked for (window.ts's reveal), drawn and brought into view once it is */
   const focus = useRef<string | null>(null)
   /** how far (px) down the whole list the first row drawn starts, and which row that is: kept as the rows are measured, so
@@ -103,14 +120,18 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
     }
     // what shows stays where it showed: a reply above it folded, a picture loaded, a row drawn again was measured
     // taller or shorter, as scroll anchoring would keep it (an edit above what shows, as in any chat, moves it)
-    if ((!anchor.current || !anchor.current.el.isConnected) && box && !now.current.atTail) {
+    if (!anchor.current?.el.isConnected && box && !now.current.atTail) {
       anchor.current = spot(el, keys, sizes, box.scrollTop, start.current)
     }
+    const was = before.current
+    before.current = null
     const a = anchor.current
     if (a?.el.isConnected && box && !now.current.atTail) {
-      const now = a.el.offsetTop
-      if (now !== a.top) box.scrollTop += now - a.top
-      a.top = now
+      const top = a.el.offsetTop
+      // Keep the last measured offset for changes between draws (such as an image loading). Apply its delta to the
+      // pre-update scrollTop, so Chromium's adjustment during this draw does not get applied a second time.
+      if (was?.anchor === a && top !== a.top) box.scrollTop = was.scrollTop + top - a.top
+      a.top = top
     }
     // the rows are new (a scroll, a jump): the words the chat's search marks go with them (find.tsx)
     const which = `${drawn.start}:${drawn.end}`
@@ -180,7 +201,15 @@ export function Window({ chat, list, rows, draw, tail }: { chat: string; list: R
   for (let i = drawn.start; i < drawn.end; i++) out.push(draw(i))
   out.push(<div key="window-bottom" data-window-bottom ref={bottom} aria-hidden="true" className="shrink-0" />)
   if (tail) out.push(<Fragment key="window-tail">{tail}</Fragment>)
-  return <>{out}</>
+  return (
+    <BeforeRowsChange capture={() => {
+      const a = anchor.current
+      const box = scroller.current
+      before.current = !atTail && !focus.current && a?.el.isConnected && box ? { anchor: a, scrollTop: box.scrollTop } : null
+    }}>
+      {out}
+    </BeforeRowsChange>
+  )
 }
 
 /** where a window read from the scroll position ends, once the chat has grown at its end: a window that reached the end
