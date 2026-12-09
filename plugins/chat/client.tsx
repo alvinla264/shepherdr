@@ -103,6 +103,7 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
     <div
       data-msg={msg.id}
       data-chat={chat.key}
+      data-exchange={msg.exchange?.thread}
       data-you={you ? '' : undefined}
       className={clsx(
         'group/msg relative flex flex-col',
@@ -154,7 +155,6 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
           ? unit(
               <div
                 data-anchor
-                data-exchange={msg.exchange?.thread}
                 {...keys}
                 {...hold}
                 className={clsx(

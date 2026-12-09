@@ -281,9 +281,9 @@ describe('an exchange across two machines', () => {
     const { a, b } = two()
     const started = a.ex.start(place('~'), 'mac/gtm', 'Does Friday ship the sticker book?')
     settle(a, b)
-    const seen = b.posts.filter((p) => p.exchange && 'status' in p.exchange).map((p) => p.exchange as ExchangeNote)
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toMatchObject({ from: '~ · vm-str', to: 'gtm · Mac mini', status: 'delivered', n: 1 })
+    // once into its pane, and one chat entry for it (a redrawn card is the same entry)
+    expect(b.deliveries.filter((d) => d.place === place('gtm', 'mac'))).toHaveLength(1)
+    expect(last(b, place('gtm', 'mac'), `x:${started.thread.id}:${started.thread.notes[0].id}`)?.exchange).toMatchObject({ from: '~ · vm-str', to: 'gtm · Mac mini', status: 'delivered', n: 1 })
     expect(card(b, place('gtm', 'mac'))?.exchange).toMatchObject({ with: '~ · vm-str', stop: true })
     expect(last(a, place('~'), `x:${started.thread.id}:${started.thread.notes[0].id}`)?.exchange?.status).toBe('delivered')
     // mac answers: the owner numbers it, and both chats show it as mac's
@@ -307,7 +307,8 @@ describe('an exchange across two machines', () => {
     spool.post('mac', { v: 1, kind: 'sync', thread: mirror, at: b.state.now })
     spool.post('mac', { v: 1, kind: 'sync', thread: mirror, at: b.state.now })
     b.ex.pump()
-    expect(b.posts.filter((p) => p.exchange && 'status' in p.exchange && (p.exchange as ExchangeNote).n === 1)).toHaveLength(1)
+    expect(b.deliveries).toHaveLength(1)
+    expect(last(b, place('gtm', 'mac'), `x:${mirror.id}:${mirror.notes[0].id}`)?.exchange?.status).toBe('delivered')
     // two answers attempted at once, each on its own copy of the thread: the owner accepts the one whose turn it is
     const one = { ...mirror, notes: [...mirror.notes.map((n) => ({ ...n })), { id: 'race1', n: 2, from: place('gtm', 'mac'), text: 'two', at: b.state.now, status: 'queued' as const }] }
     const other = { ...mirror, notes: [...mirror.notes.map((n) => ({ ...n })), { id: 'race2', n: 2, from: place('gtm', 'mac'), text: 'three', at: b.state.now, status: 'queued' as const }] }

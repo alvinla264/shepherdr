@@ -23,7 +23,8 @@ const { hidden } = await import('../server/live/agents.ts')
 type Listed = { place: string; space: string; machine: string; label: string; mode: 'regular' | 'autopilot'; asleep: boolean; home?: boolean }
 
 const MAIN = process.env.SHEPHERDR_MAIN_HOME
-const MACHINE = placeId.machine()
+// the machine's own key, as a place id carries it (placeId.machine() is the m:<key> id the names are kept under)
+const MACHINE = placeId.machine().replace(/^m:/, '')
 
 const src = new LiveSource()
 afterAll(() => src.stop())
@@ -239,8 +240,11 @@ describe('what both chats show, and when', () => {
     try {
       w.seed(w.gtm)
       w.asked(w.home, 'Ask gtm about the release notes')
-      await src.cli(['exchange', 'send', 'gtm', 'Are the release notes ready?'], { chat: w.home, proof: proofFor(w.home) })
-      // the pane really took it: one hidden Shepherdr line, framed as another coordinator's quoted data
+      const sent = await src.cli(['exchange', 'send', 'gtm', 'Are the release notes ready?'], { chat: w.home, proof: proofFor(w.home) })
+      expect(sent.out).toContain('Started')
+      // the pane really took it (its delivery is a microtask after the command answered): one hidden Shepherdr line,
+      // framed as another coordinator's quoted data
+      await until(() => w.typed.some((x) => x.key === `fake-${w.gtm}`), () => src.exchange.pump())
       const line = w.typed.filter((x) => x.key === `fake-${w.gtm}`)
       expect(line).toHaveLength(1)
       expect(line[0].text.startsWith('<shepherdr><exchange')).toBe(true)
@@ -283,8 +287,7 @@ describe('what both chats show, and when', () => {
       expect(w.started).toEqual([])
       // its coordinator running: the same message, once
       w.seed(w.gtm)
-      src.exchange.pump()
-      src.exchange.pump()
+      await until(() => w.typed.length === 1, () => src.exchange.pump())
       expect(w.typed).toHaveLength(1)
       expect(w.started).toEqual([])
       expect(cardOf(w.home)!.line).not.toContain('waiting')
@@ -305,8 +308,7 @@ describe('what both chats show, and when', () => {
       expect(cardOf(w.home)!.line).toContain('busy')
       // its turn ends: the same message, once
       src.agents.live.get(`fake-${w.gtm}`)!.agent_status = 'idle'
-      src.exchange.pump()
-      src.exchange.pump()
+      await until(() => w.typed.length === 1, () => src.exchange.pump())
       expect(w.typed).toHaveLength(1)
     } finally {
       w.cleanup()
@@ -332,7 +334,8 @@ describe('what both chats show, and when', () => {
       await src.cli(['exchange', 'send', 'gtm', 'two'], { chat: w.home, proof: proofFor(w.home) })
       src.exchange.pump()
       const second = src.exchange.list(w.home).find((t) => t.id !== id)!
-      expect(second.notes[0].status).toBe('delivered')
+      await until(() => src.exchange.list(w.home).find((t) => t.id === second.id)?.notes[0].status === 'delivered', () => src.exchange.pump())
+      expect(src.exchange.list(w.home).find((t) => t.id === second.id)!.notes[0].status).toBe('delivered')
       expect(await src.act({ type: 'exchange-stop', chat: w.home, thread: second.id })).toEqual({ ok: true })
       expect(src.exchange.list(w.home).find((t) => t.id === second.id)!.state).toBe('stopped')
       expect(src.exchange.list(w.home).find((t) => t.id === second.id)!.notes[0].status).toBe('delivered')
@@ -354,6 +357,8 @@ describe('another machine', () => {
         src.exchange.pump()
         mac.ex.pump()
       }
+      // the initiator's own coordinator is running too: it is the one that takes mac's answer
+      w.seed(w.home)
       w.asked(w.home, 'Ask mac/gtm about Friday')
       const r = await src.cli(['exchange', 'send', 'mac/gtm', 'Does Friday ship the sticker book?'], { chat: w.home, proof: proofFor(w.home) })
       expect(r.code).toBe(0)
