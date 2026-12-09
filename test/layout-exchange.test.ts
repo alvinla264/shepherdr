@@ -16,12 +16,12 @@ describe.skipIf(!browser)('an exchange between two coordinators', () => {
     for (const [i, viewport] of widths.entries()) {
       const page = await browser!.newPage({ viewport })
       try {
-        await page.goto(url())
-        // the initiator's chat: its first message, from the main machine's home space to the mac space
+        await page.goto(url().replace('place=vm-str/home', 'place=vm-str/gtm'))
+        // the initiator's chat (gtm on this machine): its first message, to lilla-varlden on mac
         const first = page.locator('[data-msg="x:xdemo1:1"]')
         await first.waitFor()
         expect(await first.getAttribute('data-exchange')).toBe('xdemo1')
-        expect(await first.textContent()).toContain('home · vm-str')
+        expect(await first.textContent()).toContain('gtm · vm-str')
         expect(await first.textContent()).toContain('lilla-varlden · mac')
         expect(await first.locator('[data-exchange-status]').getAttribute('data-exchange-status')).toBe('delivered')
         // what waits says so, and why
@@ -48,7 +48,7 @@ describe.skipIf(!browser)('an exchange between two coordinators', () => {
         await page.goto(url().replace('place=vm-str/home', 'place=mac/lilla-varlden'))
         const there = page.locator('[data-msg="x:xdemo1:2"]')
         await there.waitFor()
-        expect(await there.textContent()).toContain('home · vm-str')
+        expect(await there.textContent()).toContain('gtm · vm-str')
         const other = page.locator('[data-exchange-card="xdemo1"]')
         expect(await other.count()).toBe(1)
         expect(await other.getAttribute('data-exchange-state')).toBe('stopped')

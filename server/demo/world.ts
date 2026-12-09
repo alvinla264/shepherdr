@@ -169,8 +169,9 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
   }
 
   /**
-   * An exchange between two spaces' coordinators, in both their chats: the main machine's home space contacted
-   * lilla-varlden on mac, and its coordinator is asleep, so the second message waits with a Stop the human can press.
+   * An exchange between two spaces' coordinators, in both their chats: gtm on vm-str contacted lilla-varlden on mac, and
+   * its coordinator is asleep, so the third message waits with a Stop the human can press. It sits in a space's chat, never
+   * the home space's, which the screen's other fixtures fill; both chats are marked read so nothing else's count moves.
    */
   private seedExchange() {
     const thread = 'xdemo1'
@@ -185,17 +186,20 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
     })
     const card = (n: number, withWhom: string, line: string): Message =>
       cardMessage({ id: `x:${thread}:card`, text: line, exchange: { thread, with: withWhom, n, of, state: 'active', line, stop: true } }, base + n + 0.5)
-    this.chats[D.VM]?.messages.push(
-      note(1, 'home · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', true),
-      note(2, 'lilla-varlden · mac', 'home · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', false),
-      note(3, 'home · vm-str', 'lilla-varlden · mac', 'Thank you: Friday’s notes will say the sticker book ships. Anything the release needs from here?', 'queued', true),
+    const here = 'p:vm-str:gtm'
+    const there = 'p:mac:lilla-varlden'
+    this.chats[here]?.messages.push(
+      note(1, 'gtm · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', true),
+      note(2, 'lilla-varlden · mac', 'gtm · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', false),
+      note(3, 'gtm · vm-str', 'lilla-varlden · mac', 'Thank you: Friday’s notes will say the sticker book ships. Anything the release needs from here?', 'queued', true),
       card(3, 'lilla-varlden · mac', '3 of 6 messages · waiting: Its coordinator is asleep.'),
     )
-    this.chats['p:mac:lilla-varlden']?.messages.push(
-      note(1, 'home · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', false),
-      note(2, 'lilla-varlden · mac', 'home · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', true),
-      card(2, 'home · vm-str', '2 of 6 messages · its last message waits for the other chat'),
+    this.chats[there]?.messages.push(
+      note(1, 'gtm · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', false),
+      note(2, 'lilla-varlden · mac', 'gtm · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', true),
+      card(2, 'gtm · vm-str', '2 of 6 messages · its last message waits for the other chat'),
     )
+    for (const key of [here, there]) this.read[key] = base + 10
   }
 
   /* ---------- adding projects ---------- */
