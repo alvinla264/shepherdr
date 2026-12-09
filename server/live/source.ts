@@ -46,6 +46,8 @@ import { fitHarness, harnessProblem, harnessWords, recentChat, restartHint, rest
 import { cap, HANDOFF_CAPS, redact } from './handoff.ts'
 import { Revivals, type Wrong } from './revive.ts'
 import { Sleep } from './sleep.ts'
+import { Exchange } from './exchange/exchange.ts'
+import { stateLine } from './exchange/thread.ts'
 import { missingWords, type PaneState } from './pane.ts'
 import { carryOn, Retries, type Retry } from './retry.ts'
 import { CATALOG, CLI_NAME, CLIS, kindOf, refuse, setForTask, repositorySection, Settings, type Level } from './settings.ts'
@@ -205,7 +207,52 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       }
       this.emit('snapshot')
       this.emit('chat', id)
+      // awake again: what an exchange queued for it goes in, without being woken for it (it is running now)
+      if (!this.sleep.isAsleep(id)) this.exchange.pump()
     },
+  })
+  /**
+   * Exchanges between two spaces' regular coordinators, on this machine or another: a bounded thread whose numbering
+   * one side keeps, delivered only to a coordinator that is awake and ready, never one that is started, woken or
+   * interrupted for it (exchange/). Its files sit in the main machine's folder, which every machine's worker shares.
+   */
+  exchange = new Exchange({
+    machine: HOST,
+    shared: process.env.SHEPHERDR_MAIN_HOME || HOME,
+    spaces: () =>
+      this.places.shown().map((p) => ({
+        place: p.id,
+        space: p.space?.name ?? HOME_KEY,
+        machine: HOST,
+        label: p.name,
+        mode: this.places.mode(p.id),
+        asleep: this.places.asleep(p.id),
+        home: !p.space,
+      })),
+    // a machine's name as the human reads it: this one's, or the one the sidebar shows for it
+    machineName: (m) => (m === HOST ? NAME : this.places.given()[placeId.machine(m)] ?? m),
+    // its coordinator is there, awake, reachable and between turns: the exchange never starts, wakes or interrupts one
+    ready: (id) => {
+      if (this.places.mode(id) !== 'regular' || !this.sleep.mayTake(id) || !this.agents.reachable || !this.agents.info(id)) return false
+      return ['idle', 'done'].includes(this.agents.status(id))
+    },
+    waiting: (id) => {
+      if (!this.places.find(id)) return 'Its space is not here any more.'
+      if (this.places.mode(id) !== 'regular') return 'Its coordinator is on Autopilot.'
+      if (this.sleep.isAsleep(id)) return 'Its coordinator is asleep.'
+      if (!this.agents.reachable) return "Its machine's herdr isn't answering."
+      if (!this.agents.info(id)) return this.sleep.mayStartOnItsOwn(id) ? "Its coordinator isn't running." : 'Only you can start its coordinator.'
+      return ['idle', 'done'].includes(this.agents.status(id)) ? undefined : 'Its coordinator is busy.'
+    },
+    label: (id) => this.places.nameOf(id),
+    post: (place, what) => {
+      this.chats.post(place, what)
+      this.emit('chat', place)
+    },
+    // the same idempotent send every other line uses, and never an ensure: nothing is started for an exchange
+    deliver: (place, text, cid) => this.agents.send(place, text, { cid }),
+    cancel: (want) => this.agents.dropWhere((o) => !!o.cid && want(o.cid)),
+    now: () => Date.now(),
   })
   /** when each chat last said that its agent wasn't in its terminal, so one line says it, not one a message */
   private missingAt = new Map<string, number>()
@@ -308,6 +355,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     )
     this.guests = new GuestServer(this.shares, () => this.settings.guest(), () => this.settings.guest().publicUrl.startsWith('https://'))
     this.timers.push(setInterval(() => void this.drainRequestedNews(), 1000))
+    // exchanges: what waits for a coordinator that became ready goes in, and what the other machine says arrives
+    this.timers.push(setInterval(() => this.exchange.pump(), 1000))
     this.configureAutopilot()
     this.agents.secretScope = (chat) => {
       const space = /^[^/]+\/(Agent|Reviewer)$/.test(chat) ? this.engine.task(chat.split('/')[0])?.project : this.places.find(chat)?.id === chat ? chat : undefined
@@ -374,6 +423,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       if (item.command) void followCommand(this.agents, this.chats, item, (key) => this.emit('chat', key))
       // a guest message the agent really took is recorded as delivered, so a restart never sends it again
       if (item.cid?.startsWith('guest:')) this.shares.delivered(item.cid)
+      // an exchange's message is delivered only once its coordinator's pane really took it
+      if (item.cid?.startsWith('exchange:')) this.exchange.sent(item.cid)
       // anything else that goes in wakes it: the count of tries starts again
       if (item.text !== carryOn(this.retries.get(item.key)?.reason ?? '')) this.retries.clear(item.key)
       this.engine.sent(item.key)
@@ -1142,6 +1193,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     if (working.length > 1) throw new Error(`${working.slice(0, -1).join(', ')} and ${working.at(-1)} are still working: pause or finish them first.`)
     if (working.length) throw new Error(`${working[0]} is still working: pause or finish it first.`)
     this.places.remove(pr.name)
+    // an exchange waiting for it fails, and never falls back to another coordinator
+    this.exchange.spaceGone(id)
     await this.agents.finish(id)
     this.emit('snapshot')
     return pr
@@ -1667,6 +1720,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         const history = recentChat(this.chats.chat(place).messages, 'Coordinator')
         if (old) { await this.stopPilotAgents(old, keepWorkers && mode === 'regular'); old.state = keepWorkers && mode === 'regular' ? 'workers' : 'stopped' }
         this.places.setMode(place, mode)
+        // an exchange waiting for it cannot go to an Autopilot coordinator, and never to another one
+        this.exchange.changed(place)
         // its browser's panel says who drives it now (and a take-over stops holding commands that have no coordinator)
         this.browsers?.refresh(spaceSession(place))
         const to = mode === 'autopilot' ? next!.config.harness : this.settings.harness('coordinator', this.spaceKey(place))
@@ -2468,6 +2523,9 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         await this.send(a.chat, line.browserNotes(this.user, { url: a.url, title: a.title, viewport: a.viewport }, notes), shots, true)
         return {}
       }
+      /** the human stops an exchange from either of its two chats: only what is not yet delivered is cancelled */
+      case 'exchange-stop':
+        return this.exchange.stopByHuman(a.chat, a.thread)
       case 'automation':
         try {
           // the screen only pauses, runs or removes one: agents add and change them, through the command
@@ -2656,6 +2714,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         if (bad) return { ok: false, error: bad }
         this.places.rename(a.id, name)
         if (emoji !== undefined) this.places.setEmoji(a.id, emoji)
+        // an exchange names a space by its place id, so a new name changes its label only
+        if (p) this.exchange.changed(p.id)
         this.emit('snapshot')
         return { ok: true }
       }
@@ -3222,6 +3282,81 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     }
   }
 
+  /**
+   * Which space's coordinator is asking: the authenticated session's own chat, never the command's words or an inherited
+   * SHEPHERDR_CHAT. Only a live regular coordinator has one, so a task, a reviewer, an Autopilot coordinator or a
+   * terminal cannot start, answer in or end an exchange.
+   */
+  private exchangeSender(ctx: { chat?: string; proof?: string }): string {
+    const owner = this.agents.secretAccess.authenticate(ctx.proof)
+    if (!owner)
+      throw new Error(
+        'An exchange needs the coordinator’s own authenticated session: run it from a coordinator chat, with the command your launch prompt names. Nothing else names who sends.',
+      )
+    const place = owner.chat
+    if (place.includes('/')) throw new Error('Only a space’s regular coordinator exchanges messages; a task’s agent or a reviewer has no exchange.')
+    if (owner.chain[0] !== place) throw new Error('That session’s scope does not cover this space.')
+    if (!this.places.find(place)) throw new Error('Only a space’s regular coordinator exchanges messages.')
+    if (this.places.mode(place) !== 'regular') throw new Error('Autopilot never starts or answers an exchange: a regular coordinator does, when the human asks.')
+    return place
+  }
+
+  /**
+   * Whether the turn asking is the human's own: the trusted session says which coordinator, and its own log says whose
+   * turn it is. A peer's message, or a turn Shepherdr started with news, is not a request to start an exchange, and no
+   * peer's words can become one. Where a log can't say, the chat must show the human's words newer than any peer's.
+   */
+  private humanAsked(place: string): boolean {
+    const turn = this.chats.turnKind(place)
+    if (turn === 'yours') return true
+    if (turn === 'own' || turn === 'over') return false
+    // its log can't say whose turn this is (a session not written down, a CLI whose log Shepherdr can't read): the
+    // human's words must be the newest thing in the chat, so a finished turn or a peer's line can never pass for it
+    const msgs = this.chats.chat(place)?.messages ?? []
+    const human = msgs.findLast((m) => m.who === 'you' && !!m.text?.trim())
+    if (!human) return false
+    return !msgs.some((m) => (m.at ?? 0) > (human.at ?? 0))
+  }
+
+  /** shepherdr exchange send|reply|finish|list: a bounded exchange with one other space's regular coordinator */
+  private exchangeCommand(op: string | undefined, rest: string[], ctx: { chat?: string; proof?: string }): string {
+    const from = this.exchangeSender(ctx)
+    const words = (parts: string[]) => parts.join(' ').trim()
+    switch (op) {
+      case 'send': {
+        const [want, ...said] = rest
+        if (!want || !words(said)) throw new Error('shepherdr exchange send <space> "<message>": one space, then what to say (shepherdr exchange list shows who; another machine’s space is machine/space).')
+        if (!this.humanAsked(from))
+          throw new Error('An exchange starts only from the human’s own words. A message from another coordinator, or a turn Shepherdr started, never starts one: ask the human to ask you.')
+        return this.exchange.start(from, want, words(said)).out
+      }
+      case 'reply': {
+        const [id, ...said] = rest
+        if (!id || !words(said)) throw new Error('shepherdr exchange reply <id> "<message>" (shepherdr exchange list shows its id).')
+        return this.exchange.reply(from, id, words(said)).out
+      }
+      case 'finish': {
+        const id = rest[0]
+        if (!id) throw new Error('shepherdr exchange finish <id> (shepherdr exchange list shows its id).')
+        return this.exchange.finish(from, id).out
+      }
+      case 'list':
+      case undefined: {
+        const mine = this.exchange.list(from)
+        if (!mine.length) return 'No exchanges here: shepherdr exchange send <space> "<message>" starts one, when the human asks for it.'
+        return mine
+          .map((t) => {
+            const end = t.a.place === from ? t.b : t.a
+            const who = `${this.places.nameOf(end.place) ?? end.label} · ${(this.places.given()[placeId.machine(end.machine)] ?? end.machine)}`
+            return `${t.id}  with ${who}  ${stateLine(t)}`
+          })
+          .join('\n')
+      }
+      default:
+        throw new Error('shepherdr exchange send <space> "<message>" · shepherdr exchange reply <id> "<message>" · shepherdr exchange finish <id> · shepherdr exchange list')
+    }
+  }
+
   private projectFor(p: Parsed, ctx: { chat?: string; cwd?: string }) {
     const named = one(p, 'space')
     if (named) {
@@ -3274,10 +3409,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     return `Noted: ${t.id} shows "${r.msg}"${cut}, ${r.progress}% done${r.left !== undefined ? `, about ${r.left} min left` : ''}.`
   }
 
-  private async command(p: Parsed, ctx: { chat?: string; cwd?: string; stdin?: string }): Promise<string> {
+  private async command(p: Parsed, ctx: { chat?: string; cwd?: string; stdin?: string; proof?: string }): Promise<string> {
     const [a0, a1, ...rest] = p.words
     if (!a0 || a0 === 'help' || p.flags.has('help')) return HELP
     switch (a0) {
+      case 'exchange':
+        return this.exchangeCommand(a1, rest, ctx)
       case 'status': {
         if (a1) return this.reportCommand(a1, rest, p, ctx)
         const kept = this.engine.keptLeftovers()

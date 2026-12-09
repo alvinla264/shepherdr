@@ -165,6 +165,41 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
     // a space whose Settings now say another CLI for its coordinator than the one it runs on
     const moved = this.places.find((p) => !p.home && this.chats[p.chat])
     if (moved) this.chats[moved.chat].restart = { on: 'Claude Code', want: 'Codex' }
+    this.seedExchange()
+  }
+
+  /**
+   * An exchange between two spaces' coordinators, in both their chats: gtm on vm-str contacted lilla-varlden on mac, and
+   * its coordinator is asleep, so the third message waits with a Stop the human can press. It sits in a space's chat, never
+   * the home space's, which the screen's other fixtures fill; both chats are marked read so nothing else's count moves.
+   */
+  private seedExchange() {
+    const thread = 'xdemo1'
+    const base = Date.now() + seq
+    const of = 6
+    const note = (n: number, from: string, to: string, text: string, status: 'queued' | 'delivered', out: boolean): Message => ({
+      id: `x:${thread}:${n}`,
+      who: 'agent',
+      at: base + n,
+      text,
+      exchange: { thread, from, to, n, of, ...(out ? { out: true } : {}), status, ...(status === 'queued' ? { why: 'Its coordinator is asleep.' } : {}) },
+    })
+    const card = (n: number, withWhom: string, line: string): Message =>
+      cardMessage({ id: `x:${thread}:card`, text: line, exchange: { thread, with: withWhom, n, of, state: 'active', line, stop: true } }, base + n + 0.5)
+    const here = 'p:vm-str:gtm'
+    const there = 'p:mac:lilla-varlden'
+    this.chats[here]?.messages.push(
+      note(1, 'gtm · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', true),
+      note(2, 'lilla-varlden · mac', 'gtm · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', false),
+      note(3, 'gtm · vm-str', 'lilla-varlden · mac', 'Thank you: Friday’s notes will say the sticker book ships. Anything the release needs from here?', 'queued', true),
+      card(3, 'lilla-varlden · mac', '3 of 6 messages · waiting: Its coordinator is asleep.'),
+    )
+    this.chats[there]?.messages.push(
+      note(1, 'gtm · vm-str', 'lilla-varlden · mac', 'The mac space asked whether the release notes for Friday should list the sticker book. Could you tell me what you know?', 'delivered', false),
+      note(2, 'lilla-varlden · mac', 'gtm · vm-str', 'It ships Friday with the sticker book, and the notes should say so. Nothing else in that release changed.', 'delivered', true),
+      card(2, 'gtm · vm-str', '2 of 6 messages · its last message waits for the other chat'),
+    )
+    for (const key of [here, there]) this.read[key] = base + 10
   }
 
   /* ---------- adding projects ---------- */
@@ -495,6 +530,23 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
 
   async act(a: Action): Promise<unknown> {
     switch (a.type) {
+      // the human stops an exchange from either of its two chats: both chats say so, and what waited never goes in
+      case 'exchange-stop': {
+        const chats = Object.values(this.chats).filter((c) => c.messages.some((m) => m.card?.exchange?.thread === a.thread))
+        if (!chats.some((c) => c.key === a.chat)) return { ok: false, error: 'That exchange is not here any more.' }
+        if (!chats.some((c) => c.messages.some((m) => m.card?.exchange?.thread === a.thread && m.card.exchange.stop))) return { ok: false, error: 'It is over already.' }
+        for (const chat of chats) {
+          for (const m of chat.messages) {
+            if (m.exchange?.thread === a.thread && m.exchange.status === 'queued') m.exchange = { ...m.exchange, status: 'stopped', why: undefined }
+            const x = m.card?.exchange
+            if (!x || x.thread !== a.thread) continue
+            m.card = { id: m.card!.id, text: `Stopped · ${x.n} of ${x.of}`, exchange: { ...x, state: 'stopped', line: `Stopped · ${x.n} of ${x.of}`, stop: false } }
+          }
+          this.emit('chat', chat.key)
+        }
+        this.emit('snapshot')
+        return { ok: true }
+      }
       // a task's guest link: in memory here, with the same rules as live
       case 'share-info':
       case 'share-create':

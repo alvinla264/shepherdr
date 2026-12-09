@@ -5,10 +5,10 @@ import clsx from 'clsx'
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentType, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { act, chatName, definePlugin, getDraft, getState, goChat, has, holdReload, openTask, registry, setDraft, setOutbox, setUI, taskOf, useDraft, useSnap, useSnapIn, useStore, useUI, type Attachment, type UI } from '@client/kernel.ts'
 import { keyOf, partsOf, priorOf, reasonOf, SEND_TIMEOUT, type Outgoing } from '@client/outbox.ts'
-import { AlertIcon, BackIcon, CameraIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PhotoIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReloadIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
+import { AlertIcon, BackIcon, CameraIcon, ChatIcon, CheckIcon, Count, DeleteIcon, dimmed, Dot, DownIcon, DownloadIcon, Empty, field, FileIcon, ic, IconButton, KeyIcon, LinkButton, LiveWave, MachineIcon, Menu, MenuItem, MenuSeparator, MenuSetting, MicIcon, ModeIcon, MoreIcon, NextIcon, PageIcon, PhotoIcon, PlanIcon, PlusIcon, Primary, QuestionIcon, ReloadIcon, ReplyIcon, RestartIcon, roundBtn, SearchIcon, SecretField, Sent, SmileIcon, Tab, Tabs, TextBox, UpIcon, useElapsed, XIcon } from '@client/ui.tsx'
 import { canDictate, dictate, dictSample, type Dictation } from '@client/dictation.ts'
 import { extOf, isImage } from '@shared/files.ts'
-import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type TaskAgentChoice, type UpdateCard } from '@shared/types.ts'
+import { modeName, QUESTION_DISMISSED, type CardAsk, type Chat, type ExchangeNote, type Message, type Place, type Question, type QuestionPart, type ReplyQuote, type SecretAsk, type TaskAgentChoice, type UpdateCard } from '@shared/types.ts'
 import { buzz, mine, openBar, openPicker, quick, react } from '@plugins/reactions/client.tsx'
 import { EDGE } from '@client/gestures.ts'
 import { still } from '@client/motion.ts'
@@ -103,6 +103,7 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
     <div
       data-msg={msg.id}
       data-chat={chat.key}
+      data-exchange={msg.exchange?.thread}
       data-you={you ? '' : undefined}
       className={clsx(
         'group/msg relative flex flex-col',
@@ -181,6 +182,7 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
                     ) : null}
                   </div>
                 ) : null}
+                {msg.exchange ? <ExchangeHead note={msg.exchange} /> : null}
                 {msg.waiting ? <div className="text-[0.75rem] text-fg2 phone:text-[0.8125rem]">{msg.waitsFor === 'menu' ? <>
                   Waiting for your answer above.{' '}
                   {(() => {
@@ -188,7 +190,21 @@ function Bubble({ msg, chat, from, out, last }: { msg: Message; chat: Chat; from
                     return blocker ? <LinkButton onClick={() => jumpTo(chat.key, blocker.id, { card: true })}>Go to question</LinkButton> : null
                   })()}
                 </> : waitLine(msg.waitsFor)}</div> : null}
-                {msg.text ? <div ref={text} data-text>{you ? <YourText text={msg.text} mention={msg.mention} /> : <Fold id={msg.id}><Markdown text={msg.text} /></Fold>}</div> : null}
+                {msg.text ? (
+                  <div ref={text} data-text>
+                    {you ? (
+                      <YourText text={msg.text} mention={msg.mention} />
+                    ) : msg.exchange ? (
+                      // another coordinator's words: shown as the plain text they are, never as this chat's own formatting
+                      <div className="wrap-anywhere whitespace-pre-wrap">{msg.text}</div>
+                    ) : (
+                      <Fold id={msg.id}>
+                        <Markdown text={msg.text} />
+                      </Fold>
+                    )}
+                  </div>
+                ) : null}
+                {msg.exchange ? <ExchangeFoot note={msg.exchange} /> : null}
               </div>,
               true,
             )
@@ -1071,6 +1087,45 @@ function CardText({ lead, text, aside }: { lead?: string; text: string; aside?: 
   )
 }
 
+/** an exchange message's header: the space and machine that sent it, the one it goes to, and its place in the thread */
+function ExchangeHead({ note }: { note: ExchangeNote }) {
+  return (
+    <div data-exchange-from={note.from} className="mb-0.5 flex flex-wrap items-baseline gap-x-1.5 text-[0.75rem] text-fg3 phone:text-[0.8125rem]">
+      <ChatIcon className="size-3.5 shrink-0 self-center" />
+      <span className="font-medium text-fg2">{note.from}</span>
+      <span aria-hidden="true">→</span>
+      <span>{note.to}</span>
+      <span className="tabular-nums">
+        · {note.n} of {note.of}
+      </span>
+    </div>
+  )
+}
+
+/** where an exchange message got to: waiting (and why), delivered, expired, stopped or failed */
+function ExchangeFoot({ note }: { note: ExchangeNote }) {
+  const bad = note.status === 'failed' || note.status === 'expired'
+  const text =
+    note.status === 'queued'
+      ? note.why
+        ? `Waiting: ${note.why}`
+        : 'Waiting for its coordinator'
+      : note.status === 'delivered'
+        ? 'Delivered'
+        : note.status === 'stopped'
+          ? 'Stopped before it was delivered'
+          : note.status === 'expired'
+            ? 'Expired: not delivered within 24 hours'
+            : note.why
+              ? `Not delivered: ${note.why}`
+              : 'Not delivered'
+  return (
+    <div data-exchange-status={note.status} className={clsx('mt-0.5 text-[0.75rem] text-pretty phone:text-[0.8125rem]', bad ? 'text-need' : 'text-fg3')}>
+      {text}
+    </div>
+  )
+}
+
 /** Shepherdr's update card about a task: a dot, its id and a few words (one line while they fit, more lines when they
     are prose); a tap opens the task, where its summary is; held (or the smiley beside it) it reacts, like a message. A
     mode card marks when the place's coordinator went on a mode; a restart card what its agent started again on; a
@@ -1124,6 +1179,29 @@ function Card({ card: c, chat, at, press, keys, className }: { card: UpdateCard;
         <pre className="whitespace-pre-wrap font-sans text-[0.8125rem] leading-relaxed text-fg2">{c.handoff.text}</pre>
       </div>
     )
+  // a coordinator-to-coordinator exchange: whom it is with, where it got to, and its Stop while it goes
+  if (c.exchange) {
+    const x = c.exchange
+    return (
+      <div data-anchor data-exchange-card={x.thread} data-exchange-state={x.state} {...press} {...keys} className={clsx(cardBox, 'flex-col items-stretch gap-1', className)}>
+        <span className={clsx(cardLine, 'gap-2')}>
+          <ChatIcon className={clsx(ic, 'shrink-0 text-fg2')} />
+          <b className="min-w-0 font-semibold text-pretty break-words">Exchange with {x.with}</b>
+          <span className={cardAside}>· {x.n} of {x.of}</span>
+        </span>
+        <span data-exchange-line className="text-[0.875rem] text-pretty text-fg2">
+          {x.line}
+        </span>
+        {x.stop ? (
+          <span className="flex justify-end">
+            <Primary soft data-exchange-stop onClick={() => void act({ type: 'exchange-stop', chat, thread: x.thread })}>
+              Stop
+            </Primary>
+          </span>
+        ) : null}
+      </div>
+    )
+  }
   if (!c.task)
     return (
       <div data-anchor data-mode-card={c.mode} {...press} {...keys} className={clsx(cardBox, className)}>
