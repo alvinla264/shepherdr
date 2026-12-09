@@ -243,6 +243,7 @@ function waitLine(why: Message['waitsFor']) {
   if (why === 'menu') return 'Waiting for your answer above.'
   if (why === 'start') return 'Goes in once the agent has started'
   if (why === 'turn') return 'Goes in once the agent finishes this step'
+  if (why === 'route') return 'Goes in once the agent can reach Shepherdr again'
   return 'Goes in once it can be reached'
 }
 

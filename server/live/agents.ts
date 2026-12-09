@@ -24,6 +24,7 @@ import { agentEnv, BOX, helperDir, q, run, runSync } from './box.ts'
 import { ROOT } from '../root.ts'
 import { leftAtPrompt } from './commands.ts'
 import { paneWrong, type Wrong } from './revive.ts'
+import type { ResumeLook } from './resume.ts'
 import { readCodexRuntime } from './codex-runtime.ts'
 import { capturedTranscript, privateRuntimePath } from './autopilot-sandbox.ts'
 import { SecretAccess } from './secret-access.ts'
@@ -38,6 +39,9 @@ const logName = (f: string) => f.slice(f.lastIndexOf('/') + 1)
  * readiness wait. Bounded, with backoff, and then one failure. Nothing is started, closed or renamed meanwhile.
  */
 export const RESUME_WAITS = [2_000, 4_000, 8_000, 16_000]
+
+/** what a wake's look says when herdr did not answer at all: it learned nothing, which is not the same as a missing agent */
+const HERDR_SILENT = 'herdr did not answer'
 
 export async function isolatedReady(kind: string, inspect: () => Promise<Pick<AgentInfo, 'agent' | 'interactive_ready'> | undefined>, pause = () => new Promise<void>((resolve) => setTimeout(resolve, 500)), attempts = 120) {
   for (let i = 0; i < attempts; i++) {
@@ -196,6 +200,8 @@ export interface AgentRecord {
   logs: string[]
   /** the CLI's own session id (claude, pi), for resuming */
   sessionId?: string
+  /** the herdr pane this run was started in: a look at it never takes an agent of the same name in another pane for it */
+  startedPane?: string
   started: number
   /** set when the agent's run ended for good (task done): writing resumes it */
   finished?: boolean
@@ -233,11 +239,19 @@ export interface OutItem {
 /** what starts an agent: its record, the first thing it is told, and where its pane comes from when it isn't its
  *  workspace by label (a task's herdr worktree space) */
 /** was: the label its workspace had before, renamed in place when that one is still open */
-export type Spec = Omit<AgentRecord, 'logs' | 'started'> & { first?: string; pane?: () => Promise<string>; was?: string; fresh?: boolean }
+export type Spec = Omit<AgentRecord, 'logs' | 'started'> & {
+  first?: string
+  pane?: () => Promise<string>
+  was?: string
+  fresh?: boolean
+  /** a launch for a Wake or a sleep resume: words for this chat wait for this run's route (holdForRoute) from before the CLI
+   *  can be listed, and the bind at the end of the launch opens that gate again */
+  gateRoute?: boolean
+}
 
-/** why what you send waits: a menu or permission prompt is up, the agent is starting (or its pane no longer holds it),
- *  or (a CLI command) mid-turn */
-export type Hold = 'menu' | 'start' | 'turn'
+/** why what you send waits: a menu or permission prompt is up, the agent is starting (or its pane no longer holds it), a
+ *  CLI command is mid-turn, or a wake has not bound its command route yet */
+export type Hold = 'menu' | 'start' | 'turn' | 'route'
 
 /** words meant for an agent met a pane that doesn't hold it: wait for its next run, or say why nothing was typed */
 export type MissingWords = 'hold' | 'refuse'
@@ -418,6 +432,12 @@ export class Agents extends Emitter<Events> {
    *  for it is tried again on each refresh, and fails after unreadyFor */
   private unready = new Map<string, number>()
   unreadyFor = 60_000
+  /** words meant for a chat whose wake found the run up without its command route bound: they wait for the route of that
+   *  same run (see holdForRoute). Not a timeout: typing into an agent whose `shepherdr` calls cannot reach the server only
+   *  splits one conversation in two, so a screen's words that keep waiting past holdFor are given back with Retry instead */
+  private routeHold = new Map<string, { launchId?: string }>()
+  /** where those holds are kept with the space (source.ts wires Places): a Shepherdr restart must not open the gate it shut */
+  routeHoldStore?: { get(key: string): string | undefined; set(key: string, launchId: string | undefined): void }
   /** the waits a wake's readiness check makes, in all (waitSleepResumed); a test shortens them or steers the clock */
   resumeWaits = RESUME_WAITS
   resumeWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -499,6 +519,11 @@ export class Agents extends Emitter<Events> {
       r.logs = uniqueLogs(r.logs ?? [])
       if (!r.launch) {
         r.launch = launchOf(r)
+        filled = true
+      }
+      // a record from before launch ids, or one adopted from herdr: its run gets one, so a wake's route gate can be scoped to it
+      if (!r.launchId) {
+        r.launchId = randomUUID()
         filled = true
       }
       this.byName.set(r.name, r.key)
@@ -738,6 +763,8 @@ export class Agents extends Emitter<Events> {
       if (!r.finished) { this.routes.set(r.key, `isolated:${r.isolation.run}`); this.emit('routed', r.key) }
       return
     }
+    // the run this bind is for: a bind that crosses a new launch must not hand the new run's chat a route to an older process
+    const launch = this.records[r.key]?.launchId
     const p = await herdr.processInfo(pane)
     const proc = p.foreground_processes?.find((x) => x.pid && isAgentProcess(r.kind, x.argv))
     if (!proc?.pid || r.finished || this.records[r.key]?.finished || this.stopping.has(r.key)) { this.routes.delete(r.key); this.secretAccess.revoke(r.key); return }
@@ -754,8 +781,11 @@ export class Agents extends Emitter<Events> {
       this.secretAccess.revoke(r.key)
       throw new Error(ROUTING_FAILURE)
     }
-    // A stop may have raced the asynchronous provisioning write. Never restore its authority.
-    if (this.records[r.key]?.finished || this.stopping.has(r.key)) { this.secretAccess.revoke(r.key); return }
+    // A stop, or a new launch, may have raced the asynchronous provisioning write. Never restore its authority.
+    if (this.records[r.key]?.finished || this.stopping.has(r.key) || this.records[r.key]?.launchId !== launch) {
+      this.secretAccess.revoke(r.key)
+      return
+    }
     this.routes.set(r.key, signature)
     this.emit('routed', r.key)
   }
@@ -1021,7 +1051,9 @@ export class Agents extends Emitter<Events> {
   /** an agent already running in herdr that Shepherdr should treat as this chat */
   adopt(key: string, a: AgentInfo, kind: string, workspace: string) {
     if (this.records[key]?.name === a.name) return
-    this.records[key] = { key, name: a.name!, kind, cwd: a.cwd ?? '', workspace, logs: [], started: Date.now(), launch: launchOf({ kind }) }
+    // a run of its own, with the pane it is in: a wake's route gate is scoped to it, and a look never takes another pane's
+    // agent of the same name for it
+    this.records[key] = { key, name: a.name!, kind, cwd: a.cwd ?? '', workspace, logs: [], started: Date.now(), launch: launchOf({ kind }), launchId: randomUUID(), startedPane: a.pane_id }
     this.byName.set(a.name!, key)
     this.learnSession(key, a)
     this.save()
@@ -1061,7 +1093,14 @@ export class Agents extends Emitter<Events> {
     if (this.stopping.has(spec.key) && !this.relaunching.has(spec.key)) return this.starting.get(spec.key) ?? Promise.reject(new Error('Coordinator transition in progress.'))
     this.launchAllowed?.(spec)
     const running = this.live.get(spec.name)
-    if (running) return this.bindRoute({ ...this.records[spec.key], ...spec } as AgentRecord, running.pane_id).then(() => running)
+    if (running) {
+      // gated before the bind below: a refresh meanwhile must not type words into a running agent whose route is not bound
+      if (spec.gateRoute) this.holdForRoute(spec.key)
+      return this.bindRoute({ ...this.records[spec.key], ...spec } as AgentRecord, running.pane_id).then(() => {
+        if (spec.gateRoute && this.routed(spec.key)) this.releaseRouteHold(spec.key)
+        return running
+      })
+    }
     const p0 = this.starting.get(spec.key)
     if (p0) return p0
     const p = this.launch(spec).finally(() => this.starting.delete(spec.key))
@@ -1085,7 +1124,8 @@ export class Agents extends Emitter<Events> {
     const prepared = await (this.prepare?.(input) ?? input)
     // preparation crosses awaits: whatever owned this launch may have stopped meanwhile
     this.launchAllowed?.(prepared)
-    const { first, pane: place, was, fresh, ...spec } = prepared
+    // gateRoute is for this launch only, never part of the record kept for the run
+    const { first, pane: place, was, fresh, gateRoute, ...spec } = prepared
     this.secretAccess.revoke(spec.key)
     this.routes.delete(spec.key)
     const old = this.records[spec.key]
@@ -1110,6 +1150,9 @@ export class Agents extends Emitter<Events> {
     this.records[spec.key] = r
     this.byName.set(r.name, r.key)
     this.save()
+    // the gate is armed before anything can list that CLI: a refresh during this launch must not type words into a run whose
+    // route is not bound yet (the bind below lifts it as soon as it succeeds)
+    if (gateRoute) this.holdForRoute(spec.key)
     task.mkdirSync(r.cwd, { recursive: true })
     // it starts in another folder now: its session goes with it, where --resume looks for it
     if (resume && !r.isolation && r.kind === 'claude' && r.sessionId && from !== r.cwd) {
@@ -1118,6 +1161,8 @@ export class Agents extends Emitter<Events> {
       if (log) r.logs = [...r.logs.filter((f) => !f.endsWith(`/${id}.jsonl`)), log]
     }
     const pane = replacement ?? (await this.spareFor(spec.key)) ?? (place && !r.isolation ? await place() : await this.paneFor(r, was))
+    // recorded before the start: a lost answer, or a restart in the middle of a wake, still knows which pane this run is in
+    r.startedPane = pane
     const args = this.args(r, !!resume)
     this.save()
     if (r.isolation) {
@@ -1130,9 +1175,11 @@ export class Agents extends Emitter<Events> {
       await startAgent({ name: r.name, kind: r.kind, pane, args })
     } catch (e) {
       console.error(`shepherdr: could not start ${r.name}: ${(e as Error).message}`)
-      r.finished = true
+      // A start whose answer was lost may have been taken all the same (herdr queues a launch, and its pane can still show
+      // the shell for a moment), so nothing here is closed or called finished on it: what that pane holds is the wake's own
+      // look at the run, and a launch that really never happened leaves a free pane for the next start. Only a start herdr
+      // itself refuses with no agent in the pane leaves words waiting, and they wait for the next run as they always did.
       this.save()
-      if (!replacement) await herdr.closePane(pane).catch(() => undefined)
       throw e
     }
     await this.refresh()
@@ -1149,6 +1196,7 @@ export class Agents extends Emitter<Events> {
       }
     }
     await this.bindRoute(r, pane)
+    if (gateRoute && this.routed(r.key)) this.releaseRouteHold(r.key)
     // CLIs without an option for extra instructions get them first, hidden from the chat; what waited for a pane that
     // no longer held the agent goes in right after them, before what the launch itself tells it. All of it waits until
     // the CLI is ready, ahead of what you sent meanwhile (a restart)
@@ -1305,6 +1353,16 @@ export class Agents extends Emitter<Events> {
     const st = this.status(key)
     // stopping for a restart: what you send goes to the agent it starts on
     if (st === 'gone' || this.records[key]?.finished || this.deliveryPaused.has(key) || this.stopping.has(key) || this.info(key)?.interactive_ready === false) return 'start'
+    // a wake found this run up with its command route still unbound: what it runs cannot reach Shepherdr yet, so words wait
+    // for that route. The hold belongs to the run the wake started: once its route is bound, or that run ended or was
+    // replaced, it lifts (and words that keep waiting past holdFor are given back with Retry, never typed unrouted). It is
+    // kept with the space as well, so a restart does not open the gate early
+    const hold = this.routeHeld(key)
+    if (hold) {
+      const r = this.records[key]
+      if (this.routed(key) || !r || r.finished || r.launchId !== hold.launchId) this.releaseRouteHold(key)
+      else return 'route'
+    }
     if (st === 'blocked' || this.menuUp?.(key)) return 'menu'
     if (item?.idle && st === 'working') return 'turn'
     return undefined
@@ -1716,52 +1774,175 @@ export class Agents extends Emitter<Events> {
     await this.refresh()
   }
 
-  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot.
-   *  `agent`: herdr's own answer to decide on, when the caller just asked it (waitSleepResumed). */
+  /**
+   * The wake's readiness contract for one session: a present, ready, routed process in its own pane, and never a run that
+   * replaced it. `agent`: herdr's own answer to decide on, when the caller just asked it (waitSleepResumed). What it
+   * returns keeps a run herdr verifies (ready, or running with its route still to bind) apart from one that is absent or
+   * over, so a caller never has to treat "not ready yet" as "failed".
+   */
+  async resumeState(key: string, agent = this.info(key)): Promise<ResumeLook> {
+    if (!agent) return { state: 'absent', unmet: ['herdr does not list it'] }
+    const r = this.records[key]
+    // A pane read that failed is not evidence that the pane is gone: herdr's own answer for this agent is what says the
+    // run is there, and its pane is read for what it now holds (the CLI, a shell after it ended, another program).
+    const info = await this.panes.info(agent.pane_id).catch(() => undefined)
+    const state = info ? paneState(r?.kind ?? agent.agent ?? '', info) : undefined
+    const registered = this.status(key) !== 'gone'
+    const ended = !!r?.finished
+    // herdr took a launch it has not settled yet: its pane may still show the shell the CLI is about to replace, which is a
+    // starting run, never one that is gone
+    const pending = agent.launch_pending === true
+    // the run this chat launched lives in that pane: an agent of the same name in another pane is not it (an adopted agent
+    // has no pane recorded, and then herdr's own answer for the name is all there is to go on)
+    const elsewhere = r?.startedPane !== undefined && agent.pane_id !== r.startedPane
+    const unmet: string[] = []
+    if (!registered) unmet.push('herdr does not list it')
+    if (ended) unmet.push('its run ended')
+    else if (elsewhere) unmet.push('the agent herdr names is not in the pane it was started in')
+    else if (pending) unmet.push('its CLI is still starting')
+    else if (state === 'shell' || state === 'other') unmet.push('its pane no longer holds it')
+    else if (state === undefined) unmet.push('its pane could not be read')
+    if (agent.interactive_ready === false) unmet.push('it is not taking input yet')
+    if (!this.routed(key)) unmet.push('its command route is not bound')
+    // a run herdr answers for, in the pane it was started in, whose pane does not hold its CLI and has no launch on its way,
+    // is gone: nothing later makes it ready. A launch herdr still calls pending is running, however its pane looks
+    const running = registered && !ended && !elsewhere && (pending || (state !== 'shell' && state !== 'other'))
+    return { state: !running ? 'absent' : unmet.length === 0 ? 'ready' : 'running', unmet }
+  }
+
+  /** A present but unready, unrouted or replaced process is not a completed resume, even after a server reboot. */
   async sleepResumed(key: string, agent = this.info(key)) {
-    return !!agent && this.status(key) !== 'gone' && agent.interactive_ready !== false && this.routed(key) && (await this.paneStateOf(key, agent)).state === 'agent'
+    return (await this.resumeState(key, agent)).state === 'ready'
   }
 
   /**
-   * Wait for a wake's session to be ready by the same contract (sleepResumed), looking again at that session and pane
-   * with backoff: herdr lists a starting CLI before it can take input, and its first look is not a failure. Nothing is
-   * started again, so a slow start never becomes a second process on the session it kept. Each look asks herdr for this
-   * one agent and decides on that answer (never on another look's cached listing); a look that cannot answer is taken
-   * again rather than counted as a failure. A run that ended is definitive and answers at once; no new wait starts once
-   * resumeWithin has passed, so the waits add up to about half a minute, and then the answer is false: the caller says
-   * so once, and its session and ownership stay for another Wake. A wait or look already under way can end after the
-   * budget.
+   * Wait for a wake's session to be ready by the same contract (resumeState), looking again at that session and pane with
+   * backoff: herdr lists a starting CLI before it can take input, and its first look is not a failure. Nothing is started
+   * again, so a slow start never becomes a second process on the session it kept. Each look asks herdr for this one agent
+   * and decides on that answer (never on another look's cached listing). A look that finds the run up but unroutable asks
+   * for that one route itself (bindRouteNow: the same bind the timer repairs with, without waiting out its 30 s throttle),
+   * so a route that was not bound yet is repaired here rather than turning a live session into a failed wake. A look whose
+   * question herdr did not answer is taken again rather than believed; a run that ended is definitive and answers at once.
+   * No new wait starts once resumeWithin has passed, so the waits add up to about half a minute, and the answer then says
+   * what was found: `ready`, `running` (awake, something still missing), `absent` or `unknown` (herdr never answered). A
+   * wait or look already under way can end after the budget.
    */
-  async waitSleepResumed(key: string): Promise<boolean> {
+  async waitSleepResumed(key: string): Promise<ResumeLook> {
     const since = this.resumeClock()
-    for (let look = 0; ; look++) {
-      // herdr's own answer for this session now, and what this look decides on: never another look's cached listing,
-      // and a look whose answer could not be read is not a ready session either
-      const agent = await this.agentNow(key)
-      // a look that threw could not tell: that is not a ready session, and not a reason to give it up either
-      if (agent && await this.sleepResumed(key, agent).catch(() => false)) return true
+    // nothing has answered yet: unknown, not absent
+    let look: ResumeLook = { state: 'unknown', unmet: [HERDR_SILENT] }
+    // whether the last look answered about this run at all, so a silence never passes an old sighting off as the current run
+    let current = false
+    for (let n = 0; ; n++) {
+      const asked = await this.agentNow(key)
+      current = false
+      if (asked.agent) {
+        current = true
+        // a look that threw could not tell: that is not a ready session, and not a reason to give it up either
+        look = await this.resumeState(key, asked.agent).catch(() => ({ state: 'unknown' as const, unmet: ['its pane could not be read'] }))
+        if (look.state === 'ready') return look
+        // confirmed running without its route: bind that one route now and decide on a fresh look, never on the bind's word
+        if (look.state === 'running' && !this.routed(key)) {
+          await this.bindRouteNow(key)
+          look = await this.resumeState(key, asked.agent).catch(() => look)
+          if (look.state === 'ready') return look
+        }
+      } else if (asked.answered) {
+        current = true
+        // herdr answered, and nothing of that name runs now
+        look = { state: 'absent', unmet: ['herdr does not list it'] }
+      }
       // its run ended (the CLI exited, a stop finished it): no later look can make this session ready
-      if (this.records[key]?.finished) return false
-      const wait = this.resumeWaits[look]
-      if (wait === undefined || this.resumeClock() - since >= this.resumeWithin) return false
+      if (this.records[key]?.finished) return { state: 'absent', unmet: ['its run ended'] }
+      const wait = this.resumeWaits[n]
+      if (wait === undefined || this.resumeClock() - since >= this.resumeWithin) {
+        if (current || look.state === 'unknown') return look
+        // the last look could not answer, so nothing here was verified of the run that is there now: what an earlier look
+        // saw is said for context only, and the answer is unknown (kept asleep, nothing closed, retried by a Wake)
+        return { state: 'unknown', unmet: [HERDR_SILENT, ...look.unmet.filter((w) => w !== HERDR_SILENT)] }
+      }
       await this.resumeWait(wait)
     }
   }
 
-  /** herdr's answer for this one agent now, for the look that decides on it: the timer's listing may be older */
-  private async agentNow(key: string): Promise<AgentInfo | undefined> {
+  /**
+   * A start that threw, looked at once: did its CLI come up anyway (a start over a socket that broke, a route bind that
+   * timed out)? Never waits, starts, closes or renames anything: herdr's own answer for this one agent, now.
+   */
+  async resumeNow(key: string): Promise<ResumeLook> {
+    const asked = await this.agentNow(key)
+    if (asked.agent) return this.resumeState(key, asked.agent).catch(() => ({ state: 'unknown' as const, unmet: ['its pane could not be read'] }))
+    // a launch that failed for its own reasons, with herdr answering that nothing runs: absent, and only then a failure
+    if (asked.answered) return { state: 'absent', unmet: [this.records[key]?.finished ? 'its run ended' : 'herdr does not list it'] }
+    return { state: 'unknown', unmet: [HERDR_SILENT] }
+  }
+
+  /**
+   * Ask herdr for one agent's route again, outside the timer's 30 s throttle (a wake's own look): the same bind the timer
+   * repairs routes with, so a route that was not bound yet is repaired while the wake waits for that same run. Never a
+   * start, a close or a rename, and its own failure never fails the wake.
+   */
+  async bindRouteNow(key: string): Promise<boolean> {
+    const r = this.records[key]
+    const a = this.info(key)
+    if (!r || !a || r.finished || this.stopping.has(key)) return false
+    try {
+      await this.bindRoute(r, a.pane_id)
+      return this.routed(key)
+    } catch {
+      // herdr out of reach, a pane read that timed out, a bind that was refused: the next look asks again
+      return false
+    }
+  }
+
+  /**
+   * Words meant for this chat wait until its command route is bound (a wake found the run up without it: what it runs
+   * cannot reach Shepherdr before then, so typing into it would only split the conversation). The hold is for the run that
+   * wake started: a later run, or one whose route is bound, is not held by it, and a screen's words that keep waiting past
+   * holdFor are given back with Retry rather than typed into an agent whose calls go nowhere. Kept with the space too, so a
+   * restart cannot open the gate before that route is bound.
+   */
+  holdForRoute(key: string) {
+    // scoped to the run the chat has now (the launch has made it by the time a wake arms this), never to one about to be
+    // replaced: a route the previous run still has must not lift the gate on the run that is starting
+    const launchId = this.records[key]?.launchId
+    if (launchId === undefined) return
+    this.routeHold.set(key, { launchId })
+    this.routeHoldStore?.set(key, launchId)
+  }
+
+  /** the hold kept for this chat, from this run of Shepherdr or from the space it was kept with */
+  private routeHeld(key: string): { launchId: string } | undefined {
+    const on = this.routeHold.get(key) as { launchId: string } | undefined
+    if (on) return on
+    const kept = this.routeHoldStore?.get(key)
+    if (!kept) return undefined
+    const hold = { launchId: kept }
+    this.routeHold.set(key, hold)
+    return hold
+  }
+
+  /** its words need no route gate any more (the wake verified the route, or the run it was for is gone) */
+  releaseRouteHold(key: string) {
+    this.routeHold.delete(key)
+    if (this.routeHoldStore?.get(key) !== undefined) this.routeHoldStore.set(key, undefined)
+  }
+
+  /** herdr's answer for this one agent now, for the look that decides on it: the timer's listing may be older. `answered`
+   *  says herdr replied at all, so a run it does not list is never confused with a herdr that did not answer. */
+  private async agentNow(key: string): Promise<{ agent?: AgentInfo; answered: boolean }> {
     const name = this.records[key]?.name
-    if (!name) return undefined
+    if (!name) return { answered: true }
     try {
       const agent = await herdr.agent(name)
-      if (!agent) return undefined
       this.reachable = true
       this.lastReach = Date.now()
+      if (!agent) return { answered: true }
       this.live.set(name, agent)
-      return agent
-    } catch {
-      // herdr out of reach, or no such agent yet: this look cannot tell, and the next one asks again
-      return undefined
+      return { agent, answered: true }
+    } catch (e) {
+      // herdr answered that no agent of that name runs; anything else (its socket, a timeout) said nothing about this run
+      return { answered: (e as HerdrError).code === 'agent_not_found' }
     }
   }
 

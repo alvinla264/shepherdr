@@ -12,6 +12,8 @@
 // Everything it touches outside this file is the host's (source.ts wires it): who may sleep, why it can't right now, the
 // space's timeout, its state and exact task ownership kept across a restart, safe stops, resumes, and its chat.
 
+import { awake, resumeWords, type ResumeLook } from './resume.ts'
+
 /** Only resume ownership is persisted; task policy and records never change for sleep. */
 export interface SleepTasks {
   candidates(id: string): string[]
@@ -44,11 +46,16 @@ export interface SleepHost {
   setAsleep(id: string, on: boolean): void
   /** is its coordinator in its terminal now: nothing to stop when it isn't */
   running(id: string): boolean
+  /** herdr never verified the last wake of this place (its start threw, or no look answered): its run may be up in its pane,
+   *  and the watchdog stops nothing there. Kept with the space, so a restart does not forget it */
+  unsure?(id: string): boolean
+  setUnsure?(id: string, on: boolean): void
   resumed?(id: string): boolean | Promise<boolean>
   /** stop it, its own pane alone, its session kept: throws with why when it couldn't */
   stop(id: string): Promise<void>
-  /** start it again on its session: throws with why when it didn't */
-  start(id: string): Promise<void>
+  /** start it again on its session, and look at the run it started: herdr verifies it (ready, or running with something
+   *  still missing) or the start failed and it throws with why */
+  start(id: string): Promise<ResumeLook>
   /** a line in its chat, when the human needs to know */
   post(id: string, text: string): void
   /** its sleeping state changed: the screen shows it */
@@ -188,20 +195,36 @@ export class Sleep {
         tasks?.save(id, outstanding)
         const failures: string[] = []
         const coordinatorReady = await Promise.resolve(this.host.resumed ? this.host.resumed(id) : this.host.running(id)).catch(() => false)
+        let backUp = false
         if (coordinatorAttempted && !coordinatorReady) {
-          try { await this.host.start(id) }
-          catch (error) { failures.push(`coordinator: ${why(error)}`) }
+          // written before the start: a restart of Shepherdr while this one waits must not hand its CLI to the watchdog
+          this.host.setUnsure?.(id, true)
+          try {
+            // the start answers with what it found: absent or unknown is a failed rollback too, and its words say why
+            const woke = await this.host.start(id)
+            if (awake(woke)) backUp = true
+            else failures.push(`coordinator: ${resumeWords(woke.unmet)}`)
+          } catch (error) { failures.push(`coordinator: ${why(error)}`) }
         }
         this.host.setAsleep(id, failures.length > 0)
+        // awake is written before the protection goes: a crash between the two leaves it awake and still protected, never the
+        // other way round, where the restarted watchdog would close the CLI this rollback just started
+        if (backUp) this.host.setUnsure?.(id, false)
         failures.push(...await this.resumeTasks(id))
         this.host.changed(id)
         const words = keys.length
           ? `Couldn't sleep the space: ${why(e)}.${failures.length ? ` Resume failed: ${failures.join('; ')}. Choose Wake to retry.` : ' Its agents are awake again.'}`
-          : `Couldn't stop its coordinator: ${why(e)}. It is still awake, and nothing else changed.`
+          : failures.length
+            ? `Couldn't stop its coordinator: ${why(e)}. Its restart did not come up: ${failures.join('; ')}. Choose Wake to retry.`
+            : backUp
+              ? `Couldn't stop its coordinator: ${why(e)}. It is awake again, and nothing else changed.`
+              : `Couldn't stop its coordinator: ${why(e)}. It is still awake, and nothing else changed.`
         if (failures.length) this.host.post(id, words)
         if (manual) throw new Error(words)
         return false
       }
+      // verified stopped: whatever a failed wake of it may have left is settled by this close
+      this.host.setUnsure?.(id, false)
       const timeout = this.host.timeout(id)
       this.host.post(
         id,
@@ -232,7 +255,9 @@ export class Sleep {
 
   /**
    * Wake it, on its own session: two wakes at once are one start. A start that fails leaves it asleep and says in its chat
-   * why, so Wake or a message can be tried again; nothing of the human's is dropped. `quiet`: no card for the waking
+   * why, so Wake or a message can be tried again; nothing of the human's is dropped. A start herdr verified it made (ready,
+   * or running with its command route still to bind) wakes the space: the run is up, so nothing may close it for a look that
+   * missed, and whatever else is missing is said once, apart, while its own tasks resume. `quiet`: no card for the waking
    * itself (your message is the answer), only for a failure.
    */
   wake(id: string, o: { quiet?: boolean } = {}): Promise<void> {
@@ -241,18 +266,41 @@ export class Sleep {
     const p = this.serialize(id, async () => {
       if (!this.isAsleep(id)) return
       // still asleep while it starts: nothing automatic reaches it (or is queued for it) until it is really up, and a
-      // start that fails needs no putting back
+      // start that fails needs no putting back. Written before the start, so a restart in the middle of the wait does not
+      // hand the CLI herdr may already have started to the watchdog (it is cleared only by a verified outcome)
+      this.host.setUnsure?.(id, true)
+      let woke: ResumeLook
       try {
-        await this.host.start(id)
+        woke = await this.host.start(id)
       } catch (e) {
+        // its launch said why; it may still have come up (a start over a socket that broke), so its pane is left to the next
+        // look instead of the watchdog
         const words = `Couldn't start its coordinator: ${why(e)}. It is still asleep: choose Wake again, or write to it.`
         this.host.post(id, words)
         throw new Error(words)
       }
+      // nothing herdr verified (it never answered): it may be up all the same, so it stays asleep with its session and
+      // ownership kept for a retry, and its pane is not the watchdog's to close on a query that missed
+      if (!awake(woke)) {
+        const words = `Couldn't start its coordinator: ${resumeWords(woke.unmet)}. It is still asleep: choose Wake again, or write to it.`
+        this.host.post(id, words)
+        throw new Error(words)
+      }
+      // herdr verified the run it started: it is awake even if its command route is not bound yet. Kept asleep, the
+      // watchdog would stop the very CLI this wake started on its next look. Awake is written first: a crash between the two
+      // leaves it awake and still protected, never asleep and unprotected
       this.host.setAsleep(id, false)
+      this.host.setUnsure?.(id, false)
       const failures = await this.resumeTasks(id)
       this.host.changed(id)
       this.idle.delete(id)
+      // one line per wake, naming what this run still lacks (a route that never bound, input herdr never saw ready):
+      // it is awake and keeps its session, and the words for its chat wait for that (holdForRoute) rather than being typed
+      // into an agent whose calls cannot reach Shepherdr
+      if (woke.state !== 'ready') {
+        this.host.post(id, `Its coordinator is awake, but not fully ready (${resumeWords(woke.unmet)}): its session and chat are kept, and the rest is repaired from here.`)
+        if (!failures.length) return
+      }
       if (failures.length) {
         const words = `Couldn't resume ${failures.join('; ')}. The other agents are awake; choose Wake or send again to retry the outstanding agents.`
         this.host.post(id, words)
@@ -280,6 +328,10 @@ export class Sleep {
       }
       if (this.isAsleep(id)) {
         this.idle.delete(id)
+        // a wake herdr never verified: its CLI may be up in that pane (the start threw, a look did not answer), so nothing
+        // here is closed on a query that missed. Its session, ownership and messages stay as they are for the next Wake, and
+        // that it was never verified is kept with the space, so a restart does not make it the watchdog's to close
+        if (this.host.unsure?.(id)) continue
         // Ownership is written before the asleep flag. A crash in between means no close began: relinquish
         // agents still running, recovering awake rather than claiming they sleep forever. This also reconciles a
         // partial wake whose start succeeded just before the process stopped; absent agents remain outstanding.
@@ -302,7 +354,10 @@ export class Sleep {
           continue
         }
         // herdr restores each pane's last command after a reboot: a sleeping coordinator's shell may come back, and its
-        // agent with it (Shepherdr was stopped before it could close it). It sleeps again, its own pane alone
+        // agent with it (Shepherdr was stopped before it could close it). It sleeps again, its own pane alone. Only a place
+        // still asleep is stopped here: a wake herdr verified as started clears that first (wake), so a run up on this
+        // session is never closed for a readiness or routing look that missed, and herdr out of reach stops nothing
+        // (the check above).
         if (!this.host.busy(id)) {
           await this.serialize(id, async () => {
             await this.host.recheck?.(id)

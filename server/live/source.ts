@@ -18,6 +18,7 @@ import { PilotRuns, pilotCommand, type PilotRun } from './autopilot.ts'
 import { PilotUsage } from './autopilot-usage.ts'
 import { killSandbox, prepareSandbox, sandboxAvailable, type SandboxLaunch } from './autopilot-sandbox.ts'
 import { Agents, hidden, queuedNews, type Spec } from './agents.ts'
+import { resumeWords } from './resume.ts'
 import { herdr } from './herdr.ts'
 import { followCommand, isCommand } from './commands.ts'
 import { effortsOf, findModel, knowsModels, modelsOf, modelsOnceKnown, modelsPending, nearest } from './models.ts'
@@ -186,13 +187,52 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     asleep: (id) => this.places.asleep(id),
     setAsleep: (id, on) => this.places.setAsleep(id, on),
     running: (id) => !!this.agents.info(id),
+    unsure: (id) => this.places.unsure(id),
+    setUnsure: (id, on) => this.places.setUnsure(id, on),
     resumed: (id) => this.agents.sleepResumed(id),
     stop: (id) => this.stopForSleep(id, id),
     start: async (id) => {
-      await this.coordinator(id, { wake: true })
-      // herdr lists a starting Pi before it takes input: keep looking at that session until it is really ready
-      if (!await this.agents.waitSleepResumed(id))
-        throw new Error('Its coordinator did not become ready; its session is kept for another Wake.')
+      // a wake whose last start herdr never verified may have that CLI up already: look once before starting a second process
+      // on the same session, and start nothing at all while herdr still cannot say
+      let up = false
+      if (this.places.unsure(id)) {
+        const before = await this.agents.resumeNow(id)
+        if (before.state === 'ready') {
+          // it was up and routable all along: nothing to start, and nothing left to keep from its chat
+          this.agents.releaseRouteHold(id)
+          return before
+        }
+        if (before.state === 'unknown') return before
+        // running but not routable yet: the bounded looks below are what repair that, on the run that is already up
+        up = before.state === 'running'
+      }
+      if (!up) {
+        try {
+          await this.coordinator(id, { wake: true })
+        } catch (e) {
+          // A launch can fail after its CLI is up (a start over a socket that broke, a route bind that timed out): one look at
+          // what herdr answers for now decides. A run that is up is then looked at with the same bounded check as any other
+          // start — route repair and all — rather than called a failed one, and never closed for it.
+          const now = await this.agents.resumeNow(id)
+          // a start herdr never answered about is not a verified failure: the line says what was not confirmed, in fixed
+          // words, rather than the launch's own message (which may carry a path)
+          if (now.state === 'unknown') throw new Error(`herdr did not answer about its coordinator (${resumeWords(now.unmet)}); its session is kept for another Wake.`)
+          if (now.state === 'absent') throw e
+        }
+      }
+      // herdr lists a starting Pi before it takes input, and its route binds when that CLI is up: keep looking at that same
+      // session (never starting it twice) until it is ready, or until herdr verifies it is up and something else is missing.
+      // Gated here too, scoped to the run that is up now: the launch armed it, and a run that was already up is gated here.
+      this.agents.holdForRoute(id)
+      const resume = await this.agents.waitSleepResumed(id)
+      if (resume.state === 'ready') {
+        // the route holds: the gate has nothing left to keep from its chat
+        this.agents.releaseRouteHold(id)
+        return resume
+      }
+      if (resume.state === 'running') return resume
+      // absent, or herdr never answered: the sleep keeps it asleep with its session, and the watchdog stops nothing
+      return resume
     },
     post: (id, text) => this.sleepSaid(id, text),
     changed: (id) => {
@@ -328,6 +368,11 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   constructor() {
     super()
+    // the gate a wake shuts on a chat whose route it could not bind, kept with the space: a restart must not open it early
+    this.agents.routeHoldStore = {
+      get: (key) => this.places.routeHold(key),
+      set: (key, launchId) => this.places.setRouteHold(key, launchId),
+    }
     this.shares = new Shares(
       {
         page: sharePage(
@@ -1429,6 +1474,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       system: coordinatorPrompt({ role: this.roleOf(id), name: c.label, path: o.path ?? c.path, machine: NAME, chat: id }, this.places.mode(id)) + (pilot && this.places.mode(id) === 'autopilot' ? `\n\nHeartbeat instructions:\n${this.heartbeats.read(id, this.roleOf(id), true)}\n\nRuntime settings:\n${this.pilotWords(pilot)}\n\nSaved progress:\n${readJson<Record<string,string>>('autopilot-progress.json', {})[id] ?? '(none yet)'}` : '') + '\n\n' + privatePrompt(this.settings.instructions('coordinator', this.spaceKey(id))),
       env: { ...agentEnv(id, ROOT), ...(has('browser') && this.places.mode(id) !== 'autopilot' ? spaceEnv(id) : {}) },
       ...(o.first ? { first: o.first } : {}),
+      // a coordinator a Wake starts: its words wait for that run's route, from before herdr can list its CLI
+      ...(o.wake ? { gateRoute: true } : {}),
     }
     return o.restart ? this.agents.restart({ ...spec, fresh: o.fresh || this.pilots.busy(id) }, o.restart) : this.agents.ensure({ ...spec, fresh: o.fresh || this.pilots.busy(id) })
   }
