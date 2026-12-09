@@ -1,9 +1,104 @@
 // Reactions, scrollbars and typing dots as a phone and a computer draw them, in a real browser (layout.ts).
 import { describe, expect, test } from 'bun:test'
+import type { CDPSession, Page } from 'playwright-core'
 import { cardMessage, type UpdateCard } from '../shared/types.ts'
 import { layout, pills, settled, type Box } from './layout.ts'
 
 const { browser, world, url } = await layout()
+
+/** A finger's presses on a message in this chat, in a real browser's own touch events. The point is read from where the
+ *  message is at that moment: the chat settles after it opens (a picture or an artifact's frame takes its space, the
+ *  phone follows the end), so a box read a second earlier can point beside it, and a press there starts no hold at all.
+ *  A hold keeps the finger down until the bar shows, which is a moment of the app's own (380 ms of holding, and longer on
+ *  a runner loaded with every other browser file): the test waits for it instead of ending the press on its own clock.
+ *  Should it not show, the failure says what the app had, so a red run on GitHub names the transition it lost. */
+function pressing(page: Page, cdp: CDPSession) {
+  const dialog = '[role=dialog][aria-label=React]'
+  const message = '[data-msg="long-agent"] [data-anchor]'
+  /** the message's box as it is now */
+  const box = () => page.$eval(message, (b) => b.getBoundingClientRect().toJSON()) as Promise<Box>
+  /** where a finger lands on it: 30 px in from its left, 16 down */
+  const point = async () => {
+    const b = await box()
+    return { x: b.left + 30, y: b.top + 16 }
+  }
+  /** forget the press before it, so one the page never saw is reported as that and not as the one before it */
+  const forget = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { got?: string[]; hit?: string; box?: string }
+      delete w.got
+      delete w.hit
+      delete w.box
+    })
+  const down = async (at: { x: number; y: number }) => {
+    await forget()
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] })
+  }
+  const lift = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  /** What the page itself saw, from its own events, so the press is judged as it landed and not as a later reading: what
+   *  was under the finger (and which message, with its box), and this press's pointer events — a press lost before the app
+   *  saw it reads differently from one it took and then let go. Installed once, before the first press. */
+  const record = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { got?: string[]; hit?: string; box?: string }
+      const mark = (e: Event) => {
+        const p = e as PointerEvent
+        const under = p.type === 'pointerdown' ? document.elementFromPoint(p.clientX, p.clientY) : null
+        if (under) {
+          w.got = []
+          const msg = (under.closest('[data-msg]') as HTMLElement | null)?.dataset.msg
+          const b = under.closest('[data-anchor]')?.getBoundingClientRect()
+          w.hit = `${Math.round(p.clientX)},${Math.round(p.clientY)} on ${under.tagName.toLowerCase()}${msg ? ` in ${msg}` : ', not on a message'}`
+          w.box = b ? `at ${Math.round(b.left)},${Math.round(b.top)} ${Math.round(b.width)}x${Math.round(b.height)}` : 'no message box'
+        }
+        const on = (e.target as Element | null)?.closest?.('[data-anchor]') ? ' on a message' : ''
+        ;(w.got ??= []).push(`${p.type}${p.pointerType ? ` for a ${p.pointerType}` : ''}${on}`)
+      }
+      for (const t of ['pointerdown', 'pointerup', 'pointercancel']) addEventListener(t, mark, true)
+    })
+  /** what the page had when the bar did not show: where the press landed and what it hit, the message it pressed as it was
+   *  then, the pointer events it got, the bar as drawn (a bar with no height is not visible) and the height the phone gave
+   *  it, and whether a hold was left waiting */
+  const why = (sel: string) =>
+    page.evaluate((sel) => {
+      const bar = document.querySelector(sel) as HTMLElement | null
+      const w = window as unknown as { got?: string[]; hit?: string; box?: string }
+      const pressing = !!document.querySelector('[data-anchor][data-pressing]')
+      return [
+        'the reactions bar did not show on a hold',
+        w.hit ? `the press landed ${w.hit}` : 'no pointerdown reached the page at all',
+        w.box ? `the message was ${w.box} as it landed` : '',
+        `the page got ${w.got?.length ? w.got.join(', ') : 'no pointer event'}${pressing ? ', and a message is still held' : ''}`,
+        `the bar is ${bar ? `${getComputedStyle(bar).visibility}, ${Math.round(bar.getBoundingClientRect().height)}px tall` : 'not drawn'}`,
+        `--app-h ${getComputedStyle(document.documentElement).getPropertyValue('--app-h').trim() || 'unset'} on a ${document.visibilityState} page`,
+      ]
+        .filter(Boolean)
+        .join('; ')
+    }, sel)
+  /** the bar, once a hold shows it: the moment is the app's own, so the wait has room for a busy runner, and one that
+   *  never shows fails saying what the app had instead of only that a selector timed out */
+  const bar = async (sel = dialog, ms = 5000) => {
+    try {
+      await page.waitForSelector(sel, { state: 'visible', timeout: ms })
+    } catch {
+      // a page that cannot even say what it had is a page that stopped answering: that is the finding
+      throw new Error(await why(sel).catch((e) => `the reactions bar did not show on a hold, and the page could not say what it had: ${(e as Error).message}`))
+    }
+  }
+  /** a press of ms that must open nothing */
+  const touch = async (ms: number) => {
+    await down(await point())
+    await page.waitForTimeout(ms)
+    await lift()
+  }
+  /** a hold, as a finger does it: down until the bar shows, then off it — and the bar stays */
+  const hold = async () => {
+    await down(await point())
+    await bar()
+    await lift()
+  }
+  return { dialog, box, point, down, lift, bar, touch, hold, record, gone: () => page.waitForSelector(dialog, { state: 'detached' }) }
+}
 
 describe.skipIf(!browser)('reactions on a phone', () => {
   test('reactions sit on the bubble\'s bottom right corner and stay on screen, yours and the agent\'s', async () => {
@@ -41,16 +136,10 @@ describe.skipIf(!browser)('reactions on a phone', () => {
     await page.goto(url())
     await page.waitForSelector('[data-msg="long-agent"] [data-anchor]')
     const cdp = await ctx.newCDPSession(page)
-    const touch = async (x: number, y: number, ms: number) => {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
-      await page.waitForTimeout(ms)
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    }
-    const box = (await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => b.getBoundingClientRect().toJSON())) as Box
-    const dialog = '[role=dialog][aria-label=React]'
-    const gone = () => page.waitForSelector(dialog, { state: 'detached' })
+    const { dialog, box, point, down, lift, bar, touch, hold, record, gone } = pressing(page, cdp)
+    await record()
     // a quick tap is only a tap
-    await touch(box.left + 30, box.top + 16, 60)
+    await touch(60)
     await page.waitForTimeout(400)
     expect(await page.$(dialog)).toBeNull()
     // a finger landing on a chat that is still scrolling stops it, it doesn't open anything
@@ -58,14 +147,13 @@ describe.skipIf(!browser)('reactions on a phone', () => {
       document.dispatchEvent(new Event('touchend'))
       document.dispatchEvent(new Event('scroll'))
     })
-    await touch(box.left + 30, box.top + 16, 600)
+    await touch(600)
     await page.waitForTimeout(300)
     expect(await page.$(dialog)).toBeNull()
     // the chat following a reply as it comes in doesn't count
     await page.waitForTimeout(300)
     await page.evaluate(() => document.dispatchEvent(new Event('scroll')))
-    await touch(box.left + 30, box.top + 16, 600)
-    await page.waitForSelector(dialog, { state: 'visible' })
+    await hold()
     await page.keyboard.press('Escape')
     await gone()
     // held down, the bubble eases in before it opens: how far it shrank while pressed, watched from the page itself
@@ -82,13 +170,13 @@ describe.skipIf(!browser)('reactions on a phone', () => {
       new MutationObserver(look).observe(b, { attributes: true })
       setInterval(look, 10)
     })
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.left + 30, y: box.top + 16 }] })
+    await down(await point())
     // it lifts out of a blurred chat while still held: emoji above it, Reply, Copy and Select text below, all on screen
-    await page.waitForSelector(dialog, { state: 'visible' })
+    await bar()
     const pressed = await page.evaluate(() => (window as unknown as { press: { on: boolean; scale: number } }).press)
     expect(pressed.on).toBe(true)
     expect(pressed.scale).toBeLessThan(1)
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await lift()
     await page.waitForTimeout(500)
     const lifted = async () =>
       page.$eval(dialog, (d) => {
@@ -111,8 +199,9 @@ describe.skipIf(!browser)('reactions on a phone', () => {
       expect(b.right).toBeLessThanOrEqual(390)
     }
     // the agent's message stays on its left, the bar on that side too
-    expect(Math.abs(open.copy.left - box.left)).toBeLessThan(2)
-    expect(Math.abs(open.row.left - box.left)).toBeLessThan(2)
+    const held = await box()
+    expect(Math.abs(open.copy.left - held.left)).toBeLessThan(2)
+    expect(Math.abs(open.row.left - held.left)).toBeLessThan(2)
     expect(await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => getComputedStyle(b).visibility)).toBe('hidden')
     for (const item of ['Reply', 'Copy', 'Select text']) expect(await page.$(`[role=menuitem]:has-text("${item}")`)).not.toBeNull()
     // the finger lifting off didn't close it; a tap on 🙌 reacts and sets the message back down
@@ -121,8 +210,7 @@ describe.skipIf(!browser)('reactions on a phone', () => {
     await gone()
     expect(await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => getComputedStyle(b).visibility)).toBe('visible')
     // a tap outside sets it down too
-    await touch(box.left + 30, box.top + 16, 600)
-    await page.waitForSelector(dialog, { state: 'visible' })
+    await hold()
     await page.waitForTimeout(450)
     await page.touchscreen.tap(195, 30)
     await gone()
@@ -130,8 +218,9 @@ describe.skipIf(!browser)('reactions on a phone', () => {
     await page.$eval('[data-msg="tall-agent"] button[aria-expanded=false]', (b) => (b as HTMLElement).click())
     await page.$eval('[data-msg="tall-agent"]', (m) => m.scrollIntoView({ block: 'start' }))
     await page.waitForTimeout(350)
-    await touch(100, 500, 600)
-    await page.waitForSelector(dialog, { state: 'visible' })
+    await down({ x: 100, y: 500 })
+    await bar()
+    await lift()
     await page.waitForTimeout(500)
     const tall = await lifted()
     for (const b of [tall.row, tall.copy, tall.menu!]) {
@@ -167,8 +256,9 @@ describe.skipIf(!browser)('reactions on a phone', () => {
       })
       // it shows enough to hold: the screen this short still leaves the chat room for a finger on a message
       expect(spot.shows).toBeGreaterThan(40)
-      await touch(100, spot.y, 600)
-      await page.waitForSelector(dialog, { state: 'visible' })
+      await down({ x: 100, y: spot.y })
+      await bar()
+      await lift()
       await page.waitForTimeout(500)
       const short = await page.$eval(dialog, (d) => {
         const r = (el: Element) => el.getBoundingClientRect().toJSON()
@@ -198,8 +288,6 @@ describe.skipIf(!browser)('reactions on a phone', () => {
     await settled(page)
     await page.$eval('[data-msg="long-agent"]', (m) => m.scrollIntoView({ block: 'center' }))
     await page.waitForTimeout(350)
-    const at = (await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => b.getBoundingClientRect().toJSON())) as Box
-    const hold = () => touch(at.left + 30, at.top + 16, 600)
     // Reply shows what it answers over the box, and the box takes the typing
     await hold()
     await page.tap('[role=menuitem]:has-text("Reply")')
@@ -254,17 +342,35 @@ describe.skipIf(!browser)('reactions with reduced motion', () => {
     const ctx = await browser!.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce', colorScheme: 'dark' })
     const page = await ctx.newPage()
     await page.goto(url())
-    const bubble = await page.waitForSelector('[data-msg="long-agent"] [data-anchor]')
+    await page.waitForSelector('[data-msg="long-agent"] [data-anchor]')
     await page.waitForTimeout(400)
-    const b = (await bubble.boundingBox())!
     const cdp = await ctx.newCDPSession(page)
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.x + 30, y: b.y + 16 }] })
-    await page.waitForTimeout(330)
-    expect(await bubble.evaluate((el) => getComputedStyle(el).scale)).toBe('none')
-    await page.waitForTimeout(200)
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    const lift = await page.waitForSelector('[role=dialog][aria-label=React] .overflow-hidden', { state: 'visible' })
-    expect(await lift.evaluate((el) => el.getAnimations().length)).toBe(0)
+    const { point, down, lift, bar, record } = pressing(page, cdp)
+    await record()
+    // watched by the page itself while the message is held (the press lasts a moment, too short to catch from here on a
+    // busy machine): with reduced motion it is never scaled for the press, down or up, and nothing on the bar flies
+    await page.$eval('[data-msg="long-agent"] [data-anchor]', (b) => {
+      const w = window as unknown as { press: { on: boolean; scaled: boolean; open: boolean } }
+      w.press = { on: false, scaled: false, open: false }
+      const look = () => {
+        if (!b.hasAttribute('data-pressing')) return
+        w.press.on = true
+        w.press.open ||= !!document.querySelector('[role=dialog][aria-label=React]')
+        if (!w.press.open && getComputedStyle(b).scale !== 'none') w.press.scaled = true
+      }
+      new MutationObserver(look).observe(b, { attributes: true })
+      setInterval(look, 10)
+    })
+    // held until the bar is up: the moment is the app's own (380 ms of holding, and longer on a busy runner), and the
+    // finger is still down while the press's own look is judged
+    await down(await point())
+    const copy = '[role=dialog][aria-label=React] .overflow-hidden'
+    await bar(copy)
+    const pressed = await page.evaluate(() => (window as unknown as { press: { on: boolean; scaled: boolean } }).press)
+    expect(pressed.on).toBe(true)
+    expect(pressed.scaled).toBe(false)
+    expect(await (await page.$(copy))!.evaluate((el) => el.getAnimations().length)).toBe(0)
+    await lift()
     expect(await page.$('[role=menuitem]:has-text("Reply")')).not.toBeNull()
     await ctx.close()
   }, 30_000)
