@@ -189,7 +189,9 @@ describe('who may start an exchange', () => {
       w.asked(w.home)
       const r = await src.cli(['exchange', 'send', 'gtm', 'hi'], { chat: w.home, proof: proofFor(w.home) })
       expect(r.code).toBe(1)
-      expect(r.out).toContain(`mac/gtm, ${MACHINE}/gtm`)
+      // both named, in the order the message sorts them (the runner's own host name sorts either side of "mac")
+      expect(r.out).toContain('mac/gtm')
+      expect(r.out).toContain(`${MACHINE}/gtm`)
       expect(r.out).toContain('Say which')
       expect(src.exchange.list(w.home)).toHaveLength(0)
     } finally {
