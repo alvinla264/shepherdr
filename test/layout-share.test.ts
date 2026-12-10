@@ -60,55 +60,84 @@ function freePort() {
   return port
 }
 
+/** guest links off, as a machine that never set them up, with an explicitly set web address the form may suggest */
+function unconfigured() {
+  world.guests.stop()
+  world.guest = { port: null, publicUrl: '' }
+  world.stores['vm-str'].set('guest.port', null, 'machine')
+  world.stores['vm-str'].set('guest.publicUrl', null, 'machine')
+  world.stores['vm-str'].set('web.publicUrl', 'https://demo.example', 'machine')
+}
+
+/** the row's ⋯ → Share with guests…, and the sheet it opens */
+async function openSheet(page: import('playwright-core').Page, task: string) {
+  const row = page.locator(`li[data-flip="${task}"]`)
+  await row.waitFor()
+  await row.hover()
+  await row.getByRole('button', { name: 'More for this task' }).click()
+  await page.getByRole('menuitem', { name: 'Share with guests…' }).click()
+  const sheet = page.getByRole('alertdialog')
+  await sheet.waitFor()
+  return sheet
+}
+
+/** what an unconfigured machine's sheet says, before anything is saved */
+async function expectSetupForm(sheet: import('playwright-core').Locator) {
+  // what is missing, with the form there rather than a trip to Settings
+  await sheet.getByText(/Guest links are off/).waitFor()
+  expect(await sheet.getByLabel('Guest port').inputValue()).toBe('7788')
+  expect(await sheet.getByLabel('Guest address').inputValue()).toBe('https://demo.example/chat')
+  // prefilled from Settings → Web is only a suggestion the owner checks
+  expect(await sheet.getByText(/Check it: your guest host may differ/).count()).toBe(1)
+  // the exact once-only forwarding target and prefix, before saving
+  const rule = sheet.getByText(/Forward .* with \/chat stripped/)
+  await rule.waitFor()
+  expect(await rule.textContent()).toContain('http://127.0.0.1:7788/')
+  // opening the sheet shares nothing
+  expect(await sheet.getByRole('button', { name: 'Create link' }).count()).toBe(0)
+}
+
 describe.skipIf(!browser)('setting guest links up from the sheet', () => {
-  test('an unconfigured sheet says what is missing and sets it up there, once for the machine (phone and desktop)', async () => {
-    // an explicitly set web address the form may suggest, as a machine that never set guest links up
-    world.stores['vm-str'].set('web.publicUrl', 'https://demo.example', 'machine')
-    for (const [task, viewport] of [
-      ['HP-201', { width: 390, height: 844 }],
-      ['GTM-15', { width: 1440, height: 900 }],
-    ] as const) {
-      world.guests.stop()
-      world.guest = { port: null, publicUrl: '' }
-      world.stores['vm-str'].set('guest.port', null, 'machine')
-      world.stores['vm-str'].set('guest.publicUrl', null, 'machine')
-      const port = freePort()
-      const page = await browser!.newPage({ viewport })
-      try {
-        await page.goto(url())
-        if (viewport.width < 700) await page.getByRole('button', { name: /^Tasks/ }).click()
-        const row = page.locator(`li[data-flip="${task}"]`)
-        await row.waitFor()
-        await row.hover()
-        await row.getByRole('button', { name: 'More for this task' }).click()
-        await page.getByRole('menuitem', { name: 'Share with guests…' }).click()
-        const sheet = page.getByRole('alertdialog')
-        await sheet.waitFor()
-        // what is missing, with the form there rather than a trip to Settings
-        await sheet.getByText(/Guest links are off/).waitFor()
-        expect(await sheet.getByLabel('Guest port').inputValue()).toBe('7788')
-        expect(await sheet.getByLabel('Guest address').inputValue()).toBe('https://demo.example/chat')
-        // prefilled from Settings → Web is only a suggestion the owner checks
-        expect(await sheet.getByText(/Check it: your guest host may differ/).count()).toBe(1)
-        // the exact once-only forwarding target and prefix, before saving
-        const rule = sheet.getByText(/Forward .* with \/chat stripped/)
-        await rule.waitFor()
-        expect(await rule.textContent()).toContain('http://127.0.0.1:7788/')
-        // opening the sheet shares nothing
-        expect(await sheet.getByRole('button', { name: 'Create link' }).count()).toBe(0)
-        await sheet.getByLabel('Guest port').fill(String(port))
-        await sheet.getByRole('button', { name: 'Save guest links' }).click()
-        // the listener is up, and this task's link is made at once under the one public base
-        await sheet.getByText(new RegExp(`Guest listener on 127\\.0\\.0\\.1:${port}`)).waitFor()
-        await sheet.getByRole('button', { name: 'Create link' }).click()
-        const link = sheet.getByLabel('Guest link')
-        await link.waitFor()
-        const value = await link.inputValue()
-        expect(value).toStartWith('https://demo.example/chat/#')
-        expect(value).not.toContain(String(port))
-      } finally {
-        await page.close()
-      }
+  test('an unconfigured phone sheet says what is missing, there (phone)', async () => {
+    unconfigured()
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 } })
+    try {
+      await page.goto(url())
+      await page.getByRole('button', { name: /^Tasks/ }).click()
+      const sheet = await openSheet(page, 'GTM-14')
+      await expectSetupForm(sheet)
+    } finally {
+      await page.close()
     }
   })
+
+  test('the setup is kept once for the machine, and every task then makes its link (desktop)', async () => {
+    unconfigured()
+    const port = freePort()
+    const page = await browser!.newPage({ viewport: { width: 1440, height: 900 } })
+    try {
+      await page.goto(url())
+      const sheet = await openSheet(page, 'GTM-16')
+      await expectSetupForm(sheet)
+      await sheet.getByLabel('Guest port').fill(String(port))
+      await sheet.getByRole('button', { name: 'Save guest links' }).click()
+      // the listener is up, and this task's link is made at once under the one public base
+      await sheet.getByText(new RegExp(`Guest listener on 127\\.0\\.0\\.1:${port}`)).waitFor()
+      await sheet.getByRole('button', { name: 'Create link' }).click()
+      const link = sheet.getByLabel('Guest link')
+      await link.waitFor()
+      const value = await link.inputValue()
+      expect(value).toStartWith('https://demo.example/chat/#')
+      expect(value).not.toContain(String(port))
+      // the settings were kept for the machine: another task's sheet asks for nothing and makes its own link
+      await sheet.getByRole('button', { name: 'Close' }).click()
+      const other = await openSheet(page, 'GTM-14')
+      expect(await other.getByText(/Guest links are off/).count()).toBe(0)
+      expect(await other.getByLabel('Guest address').count()).toBe(0)
+      expect(await other.getByRole('button', { name: 'Create link' }).count()).toBe(1)
+      expect(await other.getByText(/Guest listener on 127\.0\.0\.1:/).count()).toBe(1)
+    } finally {
+      await page.close()
+    }
+  }, 45_000)
 })
