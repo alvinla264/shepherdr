@@ -95,6 +95,24 @@ export function guestBaseError(value: string): string | undefined {
 /** the explicit guest base as links use it: no trailing slash, nothing for an address that makes no sense */
 export const guestBase = (value: string) => (guestBaseError(value) ? '' : value.trim().replace(/\/+$/, ''))
 
+/** why a guest port can't be kept: off/empty, or a whole number from 1024 to 65535 other than the app's own */
+export function guestPortError(value: string): string | undefined {
+  const v = value.trim().toLowerCase()
+  if (!v || v === 'off') return undefined
+  if (!/^\d{2,5}$/.test(v)) return 'Write a whole port from 1024 to 65535, or off.'
+  const n = Number(v)
+  if (n < 1024 || n > 65535) return 'Write a whole port from 1024 to 65535, or off.'
+  const app = Number(process.env.SHEPHERDR_PORT ?? 7787)
+  if (n === app) return `Pick a port other than the app's own (${app}).`
+  return undefined
+}
+
+/** a name a guest link can never live at: the loopback the listener itself uses is not a public address */
+export function loopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || /^127\./.test(h)
+}
+
 /** the public address as links use it: no trailing slash, and nothing for an address that makes no sense */
 const cleanBase = (value: string) => (publicUrlError(value) ? '' : value.trim().replace(/\/+$/, ''))
 

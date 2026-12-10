@@ -9,6 +9,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { Action, ChatHistoryPage, Message, ShareMode, TaskShare } from '../shared/types.ts'
 import { readJson, writeJson } from './store.ts'
 import { stripHidden } from './live/chatlines.ts'
+import { guestBase, guestBaseError, guestPortError, loopbackHost } from './web.ts'
 
 /** how long a link lasts by default, and the range the owner may pick */
 export const SHARE_DAYS = 7
@@ -121,15 +122,69 @@ export interface GuestConfig {
   publicUrl: string
 }
 
+/** the port a new setup suggests: its own loopback port, never the app's */
+export const GUEST_SETUP_PORT = 7788
+
+/** where the owner's setup form starts, and what it proposes */
+export interface ShareSetup {
+  /** this machine's guest port as kept, text ('' when unset) */
+  port: string
+  /** this machine's guest public base as kept ('' when unset) */
+  base: string
+  /** the port to propose: the dedicated one */
+  suggestPort: number
+  /** an HTTPS base ending in /chat to propose, when an explicitly set web address gives one */
+  suggestBase: string
+  /** suggestBase came from Settings → Web, so the guest host may differ and the owner must confirm it */
+  fromWeb: boolean
+}
+
 /** what the owner's sheet needs about one task */
 export interface ShareInfo {
   ok: true
   available: boolean
   problem?: string
+  /** the guest listener's loopback port, once it runs */
+  port?: number
   title: string
   /** the active link, if any */
   share?: { url: string; mode: ShareMode; expiresAt: number }
   pending: number
+  /** the setup form's starting point: only what this machine keeps, never a request header or a guessed host */
+  setup: ShareSetup
+}
+
+/** the explicit HTTPS address a new setup proposes, with the single /chat route, or nothing when it isn't usable */
+export function suggestGuestBase(explicit: string): string {
+  const base = guestBase(explicit)
+  if (!base) return ''
+  let path = ''
+  try {
+    const url = new URL(base)
+    // no loopback name is a public address, however it was typed
+    if (loopbackHost(url.hostname)) return ''
+    path = url.pathname.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
+  // a route of its own under the app's address: the private app never shares its own path with guests
+  return path.endsWith('/chat') ? base : `${base}/chat`
+}
+
+/** why a setup can't be kept, or nothing. Both values are checked before either is applied, so a bad address never
+ *  leaves a half-applied setup behind */
+export function setupProblem(input: { port: string; publicUrl: string }): string | undefined {
+  const port = input.port?.trim() ?? ''
+  if (!port || port.toLowerCase() === 'off') return `Write the guest port to use, like ${GUEST_SETUP_PORT}.`
+  const portBad = guestPortError(port)
+  if (portBad) return portBad
+  const base = input.publicUrl?.trim() ?? ''
+  if (!base) return 'Write the HTTPS address your relay forwards to this machine, like https://relay.example/chat.'
+  const baseBad = guestBaseError(base)
+  if (baseBad) return baseBad
+  // the listener's own loopback can never be the address a guest opens
+  if (loopbackHost(new URL(base).hostname)) return 'Write a public HTTPS address guests can open, not this machine’s loopback.'
+  return undefined
 }
 
 /** what the owner's sheet reads to decide on guest messages */
@@ -155,6 +210,8 @@ export interface ShareIO {
   deliver(task: string, text: string, cid: string): Promise<{ waiting?: boolean } | void>
   /** drop this share's approved messages still waiting in that task's outbox: an ended link delivers nothing more */
   cancel(task: string, share: string, message?: string): void
+  /** the explicitly set Web public address (Settings → Web): a suggestion for the setup form, never a request header */
+  webBase?(): string
 }
 
 export type ShareAction = Extract<Action, { type: 'share-info' | 'share-create' | 'share-revoke' | 'share-queue' | 'share-decide' }>
@@ -187,9 +244,9 @@ export function guestDeliveryText(m: Pick<GuestMessage, 'id' | 'name' | 'text'>)
 
 /** why guest links can't work from these settings, or nothing (the listener's own bind error is GuestStatus.problem) */
 export function guestConfigProblem(cfg: GuestConfig) {
-  if (cfg.port === null && !cfg.publicUrl) return 'Guest links are off. Set a guest port and a public HTTPS address in Settings → Guest links.'
-  if (cfg.port === null) return 'No guest port is set. Set one in Settings → Guest links.'
-  if (!cfg.publicUrl) return 'No guest public address is set. Set the HTTPS base your relay maps to the guest port in Settings → Guest links.'
+  if (cfg.port === null && !cfg.publicUrl) return 'Guest links are off: they need a port of their own and the HTTPS address your relay forwards here.'
+  if (cfg.port === null) return 'No guest port is set: the listener needs one of its own, like 7788.'
+  if (!cfg.publicUrl) return 'No guest HTTPS address is set: the address your relay forwards here, like https://relay.example/chat.'
   return undefined
 }
 
@@ -339,16 +396,26 @@ export class Shares {
   info(task: string, guest?: GuestStatus): ShareInfo {
     const t = this.io.task(task)
     if (!t) throw fail('No such task.')
-    const problem = guestConfigProblem(this.config()) ?? guest?.problem
+    const cfg = this.config()
+    const problem = guestConfigProblem(cfg) ?? guest?.problem
     const s = this.activeFor(task)
-    const base = this.config().publicUrl
+    // an explicitly set address is only ever suggested; the owner confirms it, because the guest host may differ
+    const web = !cfg.publicUrl ? suggestGuestBase(this.io.webBase?.() ?? '') : ''
     return {
       ok: true,
-      available: !!guest?.available && !guestConfigProblem(this.config()),
+      available: !!guest?.available && !guestConfigProblem(cfg),
       ...(problem ? { problem } : {}),
+      ...(guest?.port !== undefined ? { port: guest.port } : {}),
       title: t.title,
-      ...(s ? { share: { url: shareUrl(base, s.id), mode: s.mode, expiresAt: s.expiresAt } } : {}),
+      ...(s ? { share: { url: shareUrl(cfg.publicUrl, s.id), mode: s.mode, expiresAt: s.expiresAt } } : {}),
       pending: this.pending(task),
+      setup: {
+        port: cfg.port !== null ? String(cfg.port) : '',
+        base: cfg.publicUrl,
+        suggestPort: GUEST_SETUP_PORT,
+        suggestBase: cfg.publicUrl || web,
+        fromWeb: !!web,
+      },
     }
   }
 

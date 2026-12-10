@@ -4,30 +4,46 @@ Share one task's text with people who have no Shepherdr account and no tailnet a
 task, chooses what it allows, and can revoke it at any time. Guests get a small page of their own on a separate loopback
 port; the private app is never opened to them.
 
-Off by default. Nothing starts until Settings → Guest links has both a port and the public address your relay uses.
+Off by default. A task's **Share with guests…** sheet sets it up when it is needed: one port and one public address for
+the whole machine, then every task's **Create link** uses that address. Settings → Guest links keeps the same two values
+for a change by hand.
+
+The public address ends in `/chat`, one route reused by every task link. The relay forwards it with that prefix stripped,
+so the listener still sees its own `/` and `/g/…` routes:
 
 ```text
 guest ──HTTPS──► your relay ──► 127.0.0.1:7788 (guest listener)     one task's text, one name, one approval queue
 you   ──HTTPS──► your relay ──► 127.0.0.1:7787 (the private app)     everything else, as before
+                  /chat/… is forwarded with /chat stripped
 ```
 
 ## Set it up
 
-1. Pick a loopback port of its own, such as `7788`, and the HTTPS host (and path, if you use one) your relay will point
-   at it, such as `https://tasks.example.com`. Keep it a different name from the private app's.
+1. In a task, open its ⋯ menu → **Share with guests…**. When guest links aren't set up, the sheet says what is missing
+   and asks for:
+
+   - a loopback port of its own, such as `7788` (never the app's), and
+   - the HTTPS address guests use, such as `https://tasks.example.com/chat` (ending in `/chat`).
+
+   The sheet shows the exact link base and the one forwarding rule before you save. It prefills an address you already
+   set (Settings → Web or Guest links) as a suggestion: check it, because the private and guest hosts may differ. Save
+   applies both at once for this machine; an invalid address changes nothing, and a port already in use leaves the
+   private app running and says so.
+
+   The same two values from a shell:
 
    ```sh
    shepherdr set guest.port 7788 --machine
-   shepherdr set guest.publicUrl https://tasks.example.com --machine
+   shepherdr set guest.publicUrl https://tasks.example.com/chat --machine
    ```
 
-   Or set both in Settings → Guest links. The listener starts in seconds, and links are built from that public address,
-   never from a request's headers.
+   Links are built from that address, never from a request's headers.
 
-2. Point your relay at that port. No login gate: guests have no account. No WebSockets, no uploads, no path rewriting
-   into the private app. The relay must pass a configured path prefix through **stripped**, so the listener sees `/g/…`.
+2. Point your relay at that port once. No login gate: guests have no account. No WebSockets, no uploads, and nothing
+   forwarded into the private app. `https://tasks.example.com/chat/…` goes to `http://127.0.0.1:7788/` with `/chat`
+   stripped, so the listener sees `/` and `/g/…`.
 
-   nginx:
+   nginx, a host of its own:
 
    ```nginx
    # a host of its own: no auth_request, and never the private app's port
@@ -47,30 +63,32 @@ you   ──HTTPS──► your relay ──► 127.0.0.1:7787 (the private app)
      proxy_buffering off;
      # leave the listener's Cache-Control: no-store in place (never add caching here)
 
-     location / {
-       proxy_pass http://127.0.0.1:7788;
+     location /chat/ {
+       proxy_pass http://127.0.0.1:7788/;   # the trailing slash strips /chat
+     }
+     # guests need nothing else on this host
+     location / { return 404; }
+   }
+   ```
+
+   Caddy, with the same strip:
+
+   ```caddyfile
+   tasks.example.com {
+     handle_path /chat/* {
+       reverse_proxy 127.0.0.1:7788
      }
    }
    ```
 
-   Caddy:
+   A base without `/chat` (`https://tasks.example.com`) works as before: forward it as it is. Any path base works if the
+   relay strips that prefix.
 
-   ```caddyfile
-   tasks.example.com {
-     reverse_proxy 127.0.0.1:7788
-   }
-   ```
+3. Back in the sheet, **Create link** builds this task's URL under that address at once, with nothing else to set per
+   task. Pick Read only or Can submit messages, pick an expiry (7 days by default), and copy the link.
 
-   A path (`https://example.com/shepherdr-guests`) also works, with the prefix stripped:
-
-   ```nginx
-   location /shepherdr-guests/ {
-     proxy_pass http://127.0.0.1:7788/;   # the trailing slash strips the prefix
-   }
-   ```
-
-3. In a task, open its ⋯ menu and choose **Share with guests…**, pick Read only or Can submit messages, pick an expiry
-   (7 days by default), and copy the link.
+   The sheet says whether the local listener is running. It never claims your relay reaches it: open the link once to
+   test that.
 
 ## What a guest sees
 
