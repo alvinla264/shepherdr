@@ -154,7 +154,8 @@ export function Dialog({ title, children, buttons, safe, cancel = 'Cancel', onCa
         e.stopImmediatePropagation()
         cancelling.current()
       } else if (e.key === 'Tab' && box.current) {
-        const bs = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+        // every control the dialog can hold, not only its buttons: a sheet with a form keeps its own fields in the loop
+        const bs = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')]
         const at = bs.indexOf(document.activeElement as HTMLElement)
         e.preventDefault()
         bs[(at + (e.shiftKey ? bs.length - 1 : 1)) % bs.length]?.focus()

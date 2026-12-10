@@ -450,7 +450,9 @@ export class GuestServer {
       this.server = server
       this.state = { available: true, port: server.port ?? cfg.port }
     } catch (e) {
-      this.state = { available: false, problem: `The guest port ${cfg.port} is not available: ${(e as Error).message}. The private app keeps running.` }
+      // the listener's own words already end in a full stop or a question mark
+      const why = (e as Error).message.replace(/[.!?\s]+$/, '')
+      this.state = { available: false, problem: `The guest port ${cfg.port} is not available: ${why}. The private app keeps running.` }
     }
   }
 

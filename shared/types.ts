@@ -1101,6 +1101,9 @@ export type Action =
   | { type: 'share-queue'; task: string }
   /** approve (deliver the exact text once to the task's agent) or decline one guest message */
   | { type: 'share-decide'; task: string; message: string; approve: boolean }
+  /** set up guest links on this machine from the owner's sheet: a validated port and HTTPS base, applied at once for
+   *  every task and never sharing one by itself */
+  | { type: 'share-setup'; task: string; port: string; publicUrl: string }
 
 /** an agent's terminal as herdr draws it: its recent lines (ANSI), and the pane's size in cells (none from an older
  *  machine) */

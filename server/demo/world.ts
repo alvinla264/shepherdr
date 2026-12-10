@@ -14,7 +14,7 @@ import { harnessProblem, harnessWords, restartClis, taskAgentChoices } from '../
 import { nextWords } from '../live/trigger.ts'
 import { secretPages, Vault } from '../live/secrets.ts'
 import { GuestServer } from '../guest.ts'
-import { sharePage, Shares, type GuestConfig, type ShareAction } from '../shares.ts'
+import { sharePage, Shares, setupProblem, type GuestConfig, type ShareAction } from '../shares.ts'
 
 const DEFAULT_WAYS = { review: defaultOf('brief.review') !== 'off', mustFix: defaultOf('review.mustFix')!, rounds: Number.parseInt(defaultOf('review.rounds')!, 10), merge: defaultOf('brief.merge')!, waitChecks: defaultOf('brief.merge') === 'after GitHub checks' }
 const DEFAULT_REVIEWER = { kind: kindOf(defaultOf('reviewer.agent')!)! }
@@ -127,6 +127,8 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
           return { waiting: false }
         },
         cancel: () => {},
+        // the demo's own Settings page holds the web address, as a live machine's does
+        webBase: () => this.stores[D.DEMO_HOST].get('web.publicUrl'),
       },
       () => this.guest,
       () => this.emit('snapshot'),
@@ -554,6 +556,21 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       case 'share-queue':
       case 'share-decide':
         return this.shares.act(a as ShareAction, this.guests.status)
+      // guest links set up from the owner's sheet: kept at this machine's level, as live keeps them, and the listener starts
+      case 'share-setup': {
+        const problem = setupProblem(a)
+        if (problem) return { ok: false, error: problem }
+        const store = this.stores[D.DEMO_HOST]
+        const port = store.set('guest.port', String(Number.parseInt(a.port, 10)), 'machine')
+        if (!port.ok) return port
+        const base = store.set('guest.publicUrl', a.publicUrl.trim(), 'machine')
+        if (!base.ok) return base
+        this.guest = { port: Number.parseInt(a.port, 10), publicUrl: a.publicUrl.trim().replace(/\/+$/, '') }
+        this.guests.reconfigure()
+        this.sections = D.settings(this.stores, this.checklists, this.pluginsOff)
+        this.emit('snapshot')
+        return this.shares.act({ type: 'share-info', task: a.task }, this.guests.status)
+      }
       case 'send': {
         const at = Date.now()
         // writing in a sleeping space's chat wakes its coordinator, as it does live: the words go in once it is awake

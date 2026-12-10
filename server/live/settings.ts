@@ -18,7 +18,7 @@ import type { SetBy } from '../../shared/brief.ts'
 import { settingsBlock, settingsLines, SEVERITIES, type Said, type Ways } from './prompts.ts'
 import { effortFor, effortsOf, findModel, knowsModels, LEVELS, modelsOf } from './models.ts'
 import { eventRules, eventsText, eventWords, nextWords, OWN_ZONE, timeRule, timeWords, validZone, type EventRule } from './trigger.ts'
-import { guestBase, guestBaseError, proxyError, publicUrlError, type WebConfig } from '../web.ts'
+import { guestBase, guestBaseError, guestPortError, proxyError, publicUrlError, type WebConfig } from '../web.ts'
 
 /** every agent kind herdr can start (interactive chat requires runtime log discovery and a reader) */
 const FALLBACK_KINDS = ['pi', 'claude', 'codex', 'gemini', 'cursor', 'devin', 'agy', 'cline', 'omp', 'mastracode', 'opencode', 'copilot', 'kimi', 'kiro', 'droid', 'amp', 'grok', 'hermes', 'kilo', 'qodercli', 'qwen', 'letta', 'maki', 'muse']
@@ -273,10 +273,10 @@ export const CATALOG: Section[] = [
     // explicit HTTPS base, never from request headers, and the private app stays online when it is off or unavailable
     name: 'Guest links',
     levels: ['all', 'machine'],
-    about: 'Share one task\'s text with guests who have no account, on a separate loopback port for a relay you point there. Off by default. Set both a port and the public HTTPS base your relay maps to it; links use that base, never a request header.',
+    about: 'Share one task\'s text with guests who have no account, on a separate loopback port for a relay you point there. Off by default. A task\'s Share sheet sets both values up for the whole machine; these rows change them by hand. Links use that address, never a request header.',
     rows: [
       { label: 'Guest port', key: 'guest.port', value: 'off', text: true, hint: 'A loopback port of its own, not the app\'s. Off until set.' },
-      { label: 'Guest public address', key: 'guest.publicUrl', value: '', text: true, hint: 'The HTTPS base your relay maps to the guest port, like https://guests.example.com.' },
+      { label: 'Guest public address', key: 'guest.publicUrl', value: '', text: true, hint: 'The HTTPS address your relay forwards here, like https://relay.example/chat.' },
     ],
   },
   {
@@ -847,18 +847,6 @@ export function refuse(key: string, value: string): string | undefined {
 }
 
 const numOf = (key: string) => ROWS.find((r) => r.key === key)?.num
-
-/** why the guest port can't be kept: off/empty, or a whole number from 1024 to 65535 other than the app's own */
-function guestPortError(value: string): string | undefined {
-  const v = value.trim().toLowerCase()
-  if (!v || v === 'off') return undefined
-  if (!/^\d{2,5}$/.test(v)) return 'Write a whole port from 1024 to 65535, or off.'
-  const n = Number(v)
-  if (n < 1024 || n > 65535) return 'Write a whole port from 1024 to 65535, or off.'
-  const app = Number(process.env.SHEPHERDR_PORT ?? 7787)
-  if (n === app) return `Pick a port other than the app's own (${app}).`
-  return undefined
-}
 
 /** the keys a task's own --set takes: every new brief's words, the Reviewer's line included. A role's private rules
  *  never are: no task carries them (Settings → Private instructions), so a key here is never one of those */

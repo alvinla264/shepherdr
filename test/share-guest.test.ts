@@ -187,3 +187,58 @@ describe('links use the configured base, never a request header', () => {
     expect(url.includes('?')).toBe(false)
   })
 })
+
+describe('one /chat route through a prefix-stripping relay', () => {
+  // a relay as the human's does it once: /chat/… goes to the listener with /chat stripped, and nothing else does
+  const relay = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async (req) => {
+      const u = new URL(req.url)
+      if (u.pathname !== '/chat' && !u.pathname.startsWith('/chat/')) return new Response('not found', { status: 404 })
+      const rest = u.pathname.slice('/chat'.length) || '/'
+      const headers = new Headers()
+      for (const h of ['cookie', 'content-type', 'x-shepherdr-guest']) {
+        const v = req.headers.get(h)
+        if (v) headers.set(h, v)
+      }
+      return fetch(`${base}${rest}${u.search}`, {
+        method: req.method,
+        headers,
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text(),
+      })
+    },
+  })
+  afterAll(() => relay.stop(true))
+  const at = (path: string) => `http://127.0.0.1:${relay.port}${path}`
+  const chatBase = () => `http://127.0.0.1:${relay.port}/chat`
+
+  test('a task link is one base under /chat, and the relay strips it to the listener’s own / and /g/ routes', async () => {
+    const s = shares.create('T-1', 'read', 7, true)
+    const link = shareUrl(chatBase(), s.id)
+    expect(link).toBe(`${chatBase()}/#${s.id}`)
+    expect(link.split('#')[0]).toBe(`${chatBase()}/`)
+
+    const page = await fetch(at('/chat/'))
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('Shared task')
+
+    const opened = await fetch(at('/chat/g/open'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: s.id }) })
+    expect(opened.status).toBe(200)
+    const cookie = cookieOf(opened)
+    expect(cookie).toStartWith('shep_guest=')
+    const v = await fetch(at('/chat/g/view'), { headers: { cookie } })
+    expect(v.status).toBe(200)
+    expect((await v.json()) as Record<string, unknown>).toMatchObject({ needName: true, title: 'T-1 · First task' })
+  })
+
+  test('the guest route still never reaches the private app', async () => {
+    for (const path of ['/chat/api/snapshot', '/chat/api/action', '/chat/assets/app.js']) {
+      const r = await fetch(at(path), { method: path.endsWith('action') ? 'POST' : 'GET' })
+      expect(r.status).toBe(404)
+      expect(JSON.stringify(await r.json())).not.toContain('T-1')
+    }
+    // and a path outside /chat is not the relay's to serve at all
+    expect((await fetch(at('/api/snapshot'))).status).toBe(404)
+  })
+})

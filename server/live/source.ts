@@ -63,7 +63,7 @@ import { has, PLUGIN_KEY, pluginSection, setPluginOn } from '../plugins.ts'
 import { TOOK_OVER, type TookOver } from '../../scripts/take-over.ts'
 import { web, webLine, type WebConfig } from '../web.ts'
 import { GuestServer } from '../guest.ts'
-import { sharePage, Shares, type GuestStatus, type ShareAction } from '../shares.ts'
+import { sharePage, Shares, setupProblem, type GuestStatus, type ShareAction } from '../shares.ts'
 
 function userName(): string {
   const set = readJson<{ user?: string }>('config.json', {}).user
@@ -394,6 +394,8 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
           return { waiting: r.waiting }
         },
         cancel: (id, share, message) => this.agents.dropWhere((o) => o.key === `${id}/Agent` && (message ? o.cid === `guest:${share}:${message}` : !!o.cid?.startsWith(`guest:${share}:`))),
+        // an explicitly set web address is a suggestion for the owner's setup form only, never a request's headers
+        webBase: () => this.settings.web().publicUrl,
       },
       () => this.settings.guest(),
       () => this.emit('snapshot'),
@@ -2738,6 +2740,23 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
       case 'share-queue':
       case 'share-decide':
         return this.shares.act(a as ShareAction, this.guestStatus())
+      // guest links set up from the owner's sheet: machine-wide, both values checked before either is kept, and never a
+      // task shared by itself. The private app keeps running whatever the listener does
+      case 'share-setup': {
+        const problem = setupProblem(a)
+        if (problem) return { ok: false, error: problem }
+        const at = this.settings.pick('guest.port', 'machine')
+        const port = this.settings.set('guest.port', String(Number.parseInt(a.port, 10)), 'machine')
+        if (!port.ok) return port
+        const base = this.settings.set('guest.publicUrl', a.publicUrl.trim(), 'machine')
+        if (!base.ok) {
+          // never leave half a setup behind: put the port back exactly as it was
+          this.settings.set('guest.port', at.from === 'machine' ? at.value : null, 'machine')
+          return base
+        }
+        this.settingChanged('guest.port')
+        return this.shares.act({ type: 'share-info', task: a.task }, this.guestStatus())
+      }
       case 'rename': {
         const name = typeof a.name === 'string' ? a.name.replace(/\s+/g, ' ').trim() : null
         if (this.places.sections[a.id] || a.id === PINNED) {
