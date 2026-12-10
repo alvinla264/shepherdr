@@ -100,6 +100,42 @@ export class Places {
   sleeping: Record<string, number> = readJson('sleep.json', {})
   /** Only agents owned by a space sleep; never task state, policy or queued messages. */
   private sleepTasks: Record<string, string[]> = readJson('sleep-tasks.json', {})
+  /** chats whose wake found the run up without its command route bound, by chat key and that run's launch id: words for
+   *  them wait for the route (agents.holdForRoute), and keeping it with the space means a restart does not open that gate
+   *  before the route is bound */
+  private routeHolds: Record<string, string> = readJson('sleep-route-holds.json', {})
+
+  /** the run a wake left without its route, for this chat, if it did: its launch id ('' when that run had none) */
+  routeHold(key: string): string | undefined {
+    return this.routeHolds[key]
+  }
+
+  setRouteHold(key: string, launchId: string | undefined) {
+    if (launchId === undefined) {
+      if (!(key in this.routeHolds)) return
+      delete this.routeHolds[key]
+    } else {
+      if (this.routeHolds[key] === launchId) return
+      this.routeHolds[key] = launchId
+    }
+    writeJson('sleep-route-holds.json', this.routeHolds)
+  }
+  /** spaces whose last wake herdr never verified (its start threw, or no look answered), by when: the CLI of that start may
+   *  be up in its pane, so the watchdog stops nothing there until a wake or a Sleep verifies what runs. Kept across a
+   *  restart, because that CLI outlives one */
+  private unverified: Record<string, number> = readJson('sleep-unverified.json', {})
+
+  /** herdr never verified the last wake of this place: its run may be up, and nothing may be closed on a query that missed */
+  unsure(id: string) {
+    return this.unverified[id] !== undefined
+  }
+
+  setUnsure(id: string, on: boolean) {
+    if (on === this.unsure(id)) return
+    if (on) this.unverified[id] = Date.now()
+    else delete this.unverified[id]
+    writeJson('sleep-unverified.json', this.unverified)
+  }
 
   sleepingTasks(id: string): string[] {
     return [...(this.sleepTasks[id] ?? [])]
@@ -305,6 +341,8 @@ export class Places {
     this.spaces = this.spaces.filter((p) => p.name !== name)
     // a forgotten space's coordinator is not kept asleep for when it comes back: it starts when it is added again
     if (this.asleep(placeId.space(name))) this.setAsleep(placeId.space(name), false)
+    this.setUnsure(placeId.space(name), false)
+    this.setRouteHold(placeId.space(name), undefined)
     this.setSleepingTasks(placeId.space(name), [])
     this.save()
   }

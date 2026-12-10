@@ -48,7 +48,7 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean } = {}) {
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; startLost?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean; agentGetDown?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
@@ -60,7 +60,7 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
   answer = (method, p) => {
     switch (method) {
       case 'agent.list': return { agents: [...agents.values()] }
-      case 'agent.get': return { agent: agents.get(p.target) }
+      case 'agent.get': return o.agentGetDown ? fail('timeout', 'herdr agent.get timed out') : { agent: agents.get(p.target) }
       case 'agent.wait': return (o.wait?.() ?? Promise.resolve()).then(() => {
         const agent = agents.get(p.target)!
         agent.interactive_ready = true
@@ -91,6 +91,11 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
       }
       case 'agent.start': {
         if (o.refuseStart) fail('launch_failed', 'could not start the replacement')
+        // herdr took the launch and its answer was lost on the way back: the CLI is up in that pane all the same
+        if (o.startLost) {
+          if (!agents.has(p.name)) agents.set(p.name, { ...old, agent: p.kind, pane_id: p.pane_id, interactive_ready: true })
+          fail('lost', 'the connection to herdr broke during agent.start')
+        }
         if (agents.has(p.name)) fail('duplicate_agent_name', 'old agent still owns the name')
         started.push({ pane: p.pane_id, args: p.args })
         const agent = { ...old, agent: p.kind, pane_id: p.pane_id, interactive_ready: !o.wait, launch_pending: !!o.wait }
@@ -322,3 +327,143 @@ test('a coordinator started again after its CLI exited is not judged outdated on
     expect(w.a.waiting(key)).toEqual([])
   } finally { w.a.stop() }
 }, 20_000)
+
+// What a wake's bounded look at one session decides: a routed, ready CLI is ready; the same CLI herdr answers for with its
+// route still unbound is running, not failed (and the look asks for that one route itself); a pane read that timed out is
+// not evidence the CLI went away; and a pane whose shell is back in the foreground means the run is over. Nothing here
+// starts, closes or renames anything.
+test("a wake's look calls a routed CLI ready and an unrouted one running, repairing only that one route", async () => {
+  const w = world()
+  try {
+    await w.a.refresh()
+    w.a.resumeWaits = [0, 0]
+    w.a.resumeWait = async () => undefined
+    const binds: string[] = []
+    w.a.bindRouteNow = async (target) => {
+      binds.push(target)
+      return false
+    }
+    const unrouted = await w.a.waitSleepResumed(key)
+    expect(unrouted.state).toBe('running')
+    expect(unrouted.unmet).toEqual(['its command route is not bound'])
+    // one bind each look that found it unrouted, on that one agent, and never a start or a close
+    expect(binds.length).toBeGreaterThanOrEqual(2)
+    expect(binds.every((target) => target === key)).toBe(true)
+    expect(w.started).toEqual([])
+    expect(w.closed).toEqual([])
+    // the same session, once its route is bound, is ready
+    w.a.routed = () => true
+    const ready = await w.a.waitSleepResumed(key)
+    expect(ready).toMatchObject({ state: 'ready', unmet: [] })
+    expect(w.started).toEqual([])
+    expect(w.closed).toEqual([])
+  } finally { w.a.stop() }
+})
+
+test("a pane read that timed out is not evidence that the CLI herdr answers for went away", async () => {
+  const w = world()
+  try {
+    await w.a.refresh()
+    w.a.panes.info = async () => {
+      throw Error('pane.process_info timed out')
+    }
+    w.a.resumeWaits = [0]
+    w.a.resumeWait = async () => undefined
+    w.a.bindRouteNow = async () => false
+    const look = await w.a.waitSleepResumed(key)
+    expect(look.state).toBe('running')
+    expect(look.unmet).toContain('its pane could not be read')
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+  } finally { w.a.stop() }
+})
+
+test('a run whose CLI exited is not running, so only a real failure keeps it asleep for a retry', async () => {
+  const w = world({ atShell: true })
+  try {
+    await w.a.refresh()
+    w.a.resumeWaits = []
+    const look = await w.a.waitSleepResumed(key)
+    expect(look.state).toBe('absent')
+    expect(look.unmet).toContain('its pane no longer holds it')
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+    // and no later look makes it ready: its run is over, so its session waits for another Wake
+    expect(await w.a.resumeNow(key)).toMatchObject({ state: 'absent' })
+  } finally { w.a.stop() }
+})
+
+// A start whose answer never came back is not a start that never happened: herdr takes a launch by queueing it, so the pane
+// may hold the CLI within the moment, or very soon. Closing it there loses the agent the human just asked for (and its
+// session's work with it), so a failed launch closes nothing and its record is not called finished.
+test('a start whose answer was lost does not close its pane or finish the run', async () => {
+  const w = world({ startLost: true })
+  try {
+    // its CLI is not running now (the record is, its session too): this start is no replacement, so nothing reserves a pane
+    w.agents.delete(name)
+    await w.a.refresh()
+    const failure = await w.a.ensure(spec).then(() => undefined, (e: Error) => e)
+    expect(failure).toBeInstanceOf(Error)
+    // the pane that start was given is still there, and the run keeps its session for the next start
+    expect(w.closed).toEqual([])
+    expect([...w.panes].some((pane) => pane.startsWith('parent:new-'))).toBe(true)
+    expect(w.a.record(key)?.finished).toBe(false)
+    expect(w.a.record(key)?.sessionId).toBe('saved-session')
+  } finally { w.a.stop() }
+}, 25_000)
+
+// A herdr that does not answer says nothing about one run: that is unknown, never absent, so nothing is closed or started
+// on it and its session, ownership and messages wait for a retry.
+test('a herdr that does not answer is unknown, never absent', async () => {
+  const w = world({ agentGetDown: true })
+  try {
+    await w.a.refresh()
+    w.a.resumeWaits = [0]
+    w.a.resumeWait = async () => undefined
+    const look = await w.a.waitSleepResumed(key)
+    expect(look.state).toBe('unknown')
+    expect(look.unmet).toContain('herdr did not answer')
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+    // the one look a failed start makes says the same, so its caller keeps the session instead of calling it gone
+    expect(await w.a.resumeNow(key)).toMatchObject({ state: 'unknown' })
+  } finally { w.a.stop() }
+})
+
+// herdr takes a launch by queueing it, so a moment can pass with the agent named and its pane still showing the shell the
+// CLI is about to replace. That is a starting run, not one that is gone: nothing of the wake's own lines may call it absent.
+test('a launch herdr has taken but not settled yet is running, not absent', async () => {
+  const w = world({ atShell: true })
+  try {
+    await w.a.refresh()
+    w.agents.get(name)!.launch_pending = true
+    w.a.resumeWaits = []
+    const look = await w.a.waitSleepResumed(key)
+    expect(look.state).toBe('running')
+    expect(look.unmet).toContain('its CLI is still starting')
+    expect(look.unmet).not.toContain('its pane no longer holds it')
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+    expect(w.a.record(key)?.finished).toBe(false)
+  } finally { w.a.stop() }
+})
+
+// The run this chat started lives in the pane it started it in. herdr answering for that name in another pane is not that
+// run (a leftover registration, or someone else's agent), so it is not called ready or running, and nothing is closed.
+test('an agent herdr names in another pane is not the run this chat started', async () => {
+  const w = world()
+  try {
+    await w.a.refresh()
+    const started = await w.a.restart(spec)
+    w.agents.set(name, { ...w.agents.get(name)!, pane_id: sibling.pane_id })
+    await w.a.refresh()
+    w.a.resumeWaits = []
+    w.a.bindRouteNow = async () => false
+    const look = await w.a.waitSleepResumed(key)
+    expect(look.state).toBe('absent')
+    expect(look.unmet).toContain('the agent herdr names is not in the pane it was started in')
+    expect(w.closed).toEqual([old.pane_id])
+    expect(w.started).toHaveLength(1)
+    expect(w.panes.has(started!.pane_id)).toBe(true)
+  } finally { w.a.stop() }
+})

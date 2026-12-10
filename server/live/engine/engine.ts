@@ -19,6 +19,7 @@ import { ROOT } from '../../root.ts'
 import { has } from '../../plugins.ts'
 import { browserEnv } from '../browser.ts'
 import { hidden, ROUTING_FAILURE, type Agents, type Spec } from '../agents.ts'
+import { resumeWords } from '../resume.ts'
 import type { Chats } from '../chats.ts'
 import { HOST, placeId, type Places, type Space } from '../places.ts'
 import { privatePrompt, goLine, handOverLine, restartLine, resumedLine, settingsBlock, prNewsLine, queuedLine, splitBrief, taskFirst, taskPrompt, finalNoteAsk } from '../prompts.ts'
@@ -399,10 +400,36 @@ export class Engine extends Emitter<Events> {
     // Reserve capacity synchronously before launch crosses awaits (other spaces may wake concurrently).
     this.starting.add(t.id)
     try {
-      await this.launch(t)
-      // one task's slow start is waited out here: it is its own failure, never the whole wake's
-      if (!await this.agents.waitSleepResumed(key))
-        throw new Error('Its agent did not become ready; its session is kept for another Wake.')
+      // a resume whose last start herdr never verified may already have that CLI up: look once rather than start a second
+      // process on the same session, and start nothing at all while herdr still cannot say what runs
+      const before = await this.agents.resumeNow(key)
+      if (before.state === 'ready') {
+        this.agents.releaseRouteHold(key)
+        return
+      }
+      if (before.state === 'unknown')
+        throw new Error(`herdr did not answer about its agent (${resumeWords(before.unmet)}); its session is kept for another Wake.`)
+      const up = before.state === 'running'
+      if (!up) {
+        try {
+          await this.launch(t, undefined, undefined, undefined, undefined, true)
+        } catch (e) {
+          // its launch can fail after the CLI is up (a start over a socket that broke, a route bind that timed out): one look
+          // decides, and a run that is up gets the same bounded check as any other start instead of being called failed
+          const now = await this.agents.resumeNow(key)
+          if (now.state === 'unknown') throw new Error(`herdr did not answer about its agent (${resumeWords(now.unmet)}); its session is kept for another Wake.`)
+          if (now.state === 'absent') throw e
+        }
+      }
+      // scoped to the run that is up now: the launch already armed it; a task whose agent was already running is gated here, so
+      // what waits for it never goes into a run whose route is not bound
+      this.agents.holdForRoute(key)
+      // one task's slow start is waited out here: it is its own failure, never the whole wake's. Its route has to be bound
+      // before what waits for it goes in, so a task that is up but unrouted keeps its ownership and is retried.
+      const resume = await this.agents.waitSleepResumed(key)
+      if (resume.state !== 'ready')
+        throw new Error(`Its agent did not become ready (${resumeWords(resume.unmet)}); its session is kept for another Wake.`)
+      this.agents.releaseRouteHold(key)
     } finally { this.starting.delete(t.id) }
   }
 
@@ -1191,7 +1218,7 @@ export class Engine extends Emitter<Events> {
    * Its agent, in its herdr space. A worktree that is gone (a stop with no work put it away) is made again first, in
    * the same folder, so its agent's session (kept by folder) is found again; never a finished task's.
    */
-  private async launch(t: TaskRec, first?: string, made?: Made, as?: Harness, restart?: () => Promise<string | void>) {
+  private async launch(t: TaskRec, first?: string, made?: Made, as?: Harness, restart?: () => Promise<string | void>, gateRoute = false) {
     if (!this.mayLaunchTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     const key = this.key(t)
     const rec = this.agents.record(key)
@@ -1222,6 +1249,8 @@ export class Engine extends Emitter<Events> {
       env,
       first,
       pane: () => this.wt.agentPane({ home, wt: t.worktree!, label: labelOf(t), tab: 'Agent', env, made }),
+      // a resume of a sleeping space's task: its words wait for that run's route, from before herdr can list its CLI
+      ...(gateRoute ? { gateRoute: true } : {}),
     }
     if (!this.mayLaunchTask(t)) throw new Error(`${t.id}'s space is asleep: choose Wake first.`)
     return restart ? this.agents.restart(spec, restart) : this.agents.ensure(spec)

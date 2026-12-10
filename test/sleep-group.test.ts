@@ -16,7 +16,7 @@ function group() {
     timeout: () => 60_000, asleep: () => asleep, setAsleep: (_, on) => { asleep = on },
     running: () => alive.has(ID),
     stop: async () => { if (failStop === ID) throw Error('close failed'); alive.delete(ID); stopped.push(ID) },
-    start: async () => { if (failStart === ID) throw Error('start failed'); alive.add(ID); started.push(ID) },
+    start: async () => { if (failStart === ID) throw Error('start failed'); alive.add(ID); started.push(ID); return { state: 'ready' as const, unmet: [] } },
     post: (_, text) => { said.push(text) }, changed: () => undefined,
     tasks: {
       candidates: () => ['T-1/Agent', 'T-2/Agent'].filter(k => alive.has(k)),

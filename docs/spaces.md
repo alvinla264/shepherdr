@@ -71,9 +71,15 @@ also has a side panel: its live herdr terminal, its files, its diff against main
   waiting in its terminal, nothing it started still running in the background, no message waiting to go in, and no
   restart, folder move or mode change under way. A failed close or start changes nothing and says why in its chat, so
   it can be tried again. A CLI that herdr lists but that is still loading is looked at again on its own session for
-  about half a minute (in steps; a look or wait already under way can take longer) before Wake calls it a failure, and
-  it is never started a second time meanwhile. Sleep and Wake are yours to choose: an agent or a command has no way to
-  do either.
+  about half a minute (in steps; a look or wait already under way can take longer), and a route that is not bound yet is
+  bound for that one agent while Wake waits, so a CLI that is up is never called a failed start; it is never started a
+  second time meanwhile. A run herdr verifies is awake even when something else is still missing: its chat says once what
+  that was, and words for its chat wait for its input readiness and its route, never typing into an agent whose calls cannot
+  reach Shepherdr: a message of yours that keeps waiting ten minutes is given back with Retry, not dropped. Only a
+  run herdr answers that nothing runs is a failure, and then its session and anything it owns stay for another Wake. A herdr
+  that does not answer is neither: it says nothing about that run, so nothing is closed on it, even across a Shepherdr
+  restart, and its session, tasks and messages stay as they are until a Wake can verify them. Sleep and Wake are yours to
+  choose: an agent or a command has no way to do either.
   Settings → Coordinators can sleep it by itself after a timeout (off by default, 30 minutes suggested when turned on):
   from then on it runs only while you use it, and a reboot or a Shepherdr restart leaves it asleep until you write to it
   or choose Wake. A home space and an Autopilot space never sleep.

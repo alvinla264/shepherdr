@@ -22,7 +22,11 @@ type World = {
   running?: boolean
   asleep?: boolean
   failStop?: string
+  /** the close reached herdr and its answer was lost: herdr may have closed the pane all the same */
+  stopLost?: boolean
   failStart?: string
+  /** what a restart answers: herdr verified the run it started, unless a test says what it still lacked */
+  startLook?: { state: 'ready' | 'running' | 'absent' | 'unknown'; unmet: string[] }
 }
 
 /** the rules over a stand-in for the rest of Shepherdr: nothing here starts, stops or posts by itself */
@@ -30,6 +34,8 @@ function world(o: World = {}) {
   const said: string[] = []
   const calls = { stop: 0, start: 0, changed: 0, asleep: [] as boolean[] }
   const w = { o, asleep: !!o.asleep }
+  // what herdr answers for its agent: a close that went through takes it with it
+  let alive = o.running ?? true
   const host = {
     places: () => [ID],
     ready: () => w.o.ready !== false,
@@ -41,14 +47,21 @@ function world(o: World = {}) {
       w.asleep = on
       calls.asleep.push(on)
     },
-    running: () => w.o.running ?? true,
+    running: () => alive,
     stop: async () => {
       calls.stop++
-      if (w.o.failStop) throw new Error(w.o.failStop)
+      if (w.o.failStop) {
+        if (w.o.stopLost) alive = false
+        throw new Error(w.o.failStop)
+      }
+      alive = false
     },
     start: async () => {
       calls.start++
       if (w.o.failStart) throw new Error(w.o.failStart)
+      alive = true
+      // herdr verifies the run it started: ready, unless a test says what it still lacked
+      return w.o.startLook ?? { state: 'ready' as const, unmet: [] }
     },
     post: (_id: string, text: string) => said.push(text),
     changed: () => {
@@ -189,6 +202,27 @@ describe('sleeping, waking and failing safely', () => {
     expect(a.sleep.mayStartOnItsOwn(ID)).toBe(false)
   })
 
+  test('a rollback whose restart herdr never verified keeps the space asleep and says why', async () => {
+    // the close reached herdr and its answer was lost: the agent is gone, so Sleep starts it again on the session it kept
+    const w = world({
+      failStop: 'the connection to herdr broke during pane.close',
+      stopLost: true,
+      startLook: { state: 'absent', unmet: ['herdr does not list it'] },
+    })
+    // a coordinator on its own is answered with its own words: its restart did not come up, and its session is kept
+    await expect(w.sleep.sleep(ID, true)).rejects.toThrow('Its restart did not come up: coordinator: herdr does not list it')
+    expect(w.calls.start).toBe(1)
+    // nothing claims it sleeps, and its session and ownership stay for another Wake
+    expect(w.state()).toBe(true)
+    expect(w.said).toEqual([expect.stringContaining('Its restart did not come up')])
+    // a restart herdr does verify is the ordinary rollback: awake again, and it says so
+    const ok = world({ failStop: 'the connection to herdr broke during pane.close', stopLost: true })
+    await expect(ok.sleep.sleep(ID, true)).rejects.toThrow('It is awake again, and nothing else changed')
+    expect(ok.state()).toBe(false)
+    // a coordinator on its own has no agents to speak of: the words go back to the screen that asked, not to its chat
+    expect(ok.said).toEqual([])
+  })
+
   test('it stays asleep, and takes nothing automatic, until the start is really done', async () => {
     let release: (v: unknown) => void = () => undefined
     let started = false
@@ -207,6 +241,7 @@ describe('sleeping, waking and failing safely', () => {
       start: async () => {
         await new Promise((r) => (release = r))
         started = true
+        return { state: 'ready' as const, unmet: [] }
       },
       post: (_id, text) => said.push(text),
       changed: () => undefined,
@@ -287,6 +322,7 @@ describe('sleeping, waking and failing safely', () => {
       },
       start: async () => {
         order.push('start')
+        return { state: 'ready' as const, unmet: [] }
       },
       post: () => undefined,
       changed: () => undefined,
