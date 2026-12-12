@@ -17,6 +17,8 @@ const FILES: Record<string, string> = {
   'docs/logo.png': '\0PNG',
   'docs/report.md':
     '# Q3 report\n\nRevenue is up on last quarter.\n\n- Webhooks are live\n- Enrichment covers three providers\n- Outbound starts next week\n\nRead the [rollout notes](https://example.com/rollout).\n',
+  'docs/table.md':
+    '# Quarterly\n\n| Quarter | Revenue | Costs | Margin | Notes |\n| --- | --- | --- | --- | --- |\n| Q1 | 120 | 80 | 40 | a long note that keeps going and going, so the table has to scroll sideways on a phone rather than squeeze every column down to a word a line |\n| Q2 | 150 | 90 | 60 | outbound starts next week |\n',
   'docs/page.html':
     '<!doctype html>\n<html>\n<head>\n<style>h1{color:rgb(194 65 12)}</style>\n</head>\n<body>\n<h1>Enrichment preview</h1>\n<p>Company <b>Acme</b> with 40 employees.</p>\n<script>document.querySelector("b").textContent += " Ltd"</script>\n</body>\n</html>\n',
 }

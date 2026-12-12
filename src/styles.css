@@ -549,6 +549,12 @@
 
 /* A file read as a document (a worktree's Markdown): the chat's prose, with a document's heading scale */
 @utility prose-doc {
+  /* a table's cells keep a floor wide enough to read, so the table gets wider than a narrow panel and scrolls sideways
+     (prose-reply's own overflow) instead of squeezing every column down to a word a line; a chat bubble keeps the
+     chat's wrap, where a sideways scrollbar under a short bubble would be worse */
+  & .prose-reply :is(th, td) {
+    min-width: 6em;
+  }
   & .prose-reply h1 {
     font-size: 1.5em;
   }
