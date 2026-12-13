@@ -426,13 +426,14 @@ function FileView({ scope, path }: { scope: Scope; path: string }) {
 }
 
 /** Markdown as the chat draws it (same sanitiser), in the space the code view uses, capped where the DOM would get
-    too big */
+    too big. `touch-manipulation`, not the panel's `touch-pan-y`: a table wider than a phone's pane is panned sideways
+    by the finger, as the chat's own scroller does when it isn't sliding */
 function MarkdownFile({ text }: { text: string }) {
   const cut = text.length > MARKDOWN_MAX
   return (
     <>
       {cut ? <Note>Only its first {(MARKDOWN_MAX / 1000).toFixed(0)} KB shows.</Note> : null}
-      <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain">
+      <div className="min-h-0 flex-1 touch-manipulation overflow-y-auto overscroll-contain">
         <div className="prose-doc px-4 py-3 phone:px-5 phone:py-4">
           <Markdown text={cut ? text.slice(0, MARKDOWN_MAX) : text} />
         </div>
