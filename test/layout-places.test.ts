@@ -674,6 +674,44 @@ describe.skipIf(!browser)('the places tree', () => {
     await page.close()
   }, 30_000)
 
+  test('a space picked by a press that drifts a few pixels opens, its own chat on screen; the row it never left stays a click (desktop)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 1440, height: 800 } })
+    const at = () => new URL(page.url()).searchParams.get('place')
+    const chat = () => page.locator('[data-messages]').first().innerText()
+    /** down on a space's row, drift dy px, let go: a click as a hand that is not perfectly still makes it */
+    const pressOn = async (id: string, dy: number) => {
+      await settled(page)
+      // the row's own button (its ⋯, the menu, is another)
+      const b = (await page.locator(`#places li[data-project="${id}"] button:not([aria-haspopup])`).boundingBox())!
+      await page.mouse.move(b.x + 30, b.y + b.height / 2)
+      await page.mouse.down()
+      if (dy) await page.mouse.move(b.x + 30, b.y + b.height / 2 + dy, { steps: 2 })
+      await page.mouse.up()
+    }
+    try {
+      await page.goto(url())
+      await page.waitForSelector('#places li')
+      await page.getByRole('textbox', { name: 'Message home…' }).waitFor()
+      expect(await chat()).toContain('Free up some disk space.')
+      // 5 px while the button is down carries the row nowhere: it is still a click, so the space it pressed opens, with its
+      // own chat and its row the one picked (before, the press took the click and the chat on screen stayed)
+      await pressOn('p:vm-str:gtm', 5)
+      await page.waitForFunction(() => new URL(location.href).searchParams.get('place') === 'vm-str/gtm', null, { timeout: 5000 })
+      await page.getByText('GTM-15 is ready to merge').first().waitFor()
+      expect(await chat()).toContain('GTM-15 is ready to merge')
+      expect(await page.getByRole('textbox', { name: 'Message gtm…' }).count()).toBe(1)
+      expect(await row(page, 'gtm').locator('[aria-current]').count()).toBe(1)
+      // the same press standing still, on another space: a click too, and its chat
+      await pressOn('p:vm-str:herdr-projects', 0)
+      await page.waitForFunction(() => new URL(location.href).searchParams.get('place') === 'vm-str/herdr-projects', null, { timeout: 5000 })
+      await page.getByText('HP-201 needs you').first().waitFor()
+      expect(await chat()).toContain('HP-201 needs you')
+      expect(at()).toBe('vm-str/herdr-projects')
+    } finally {
+      await page.close()
+    }
+  }, 30_000)
+
   test('a narrow sidebar cuts names short; the + and counts stay inside', async () => {
     const page = await browser!.newPage({ viewport: { width: 1280, height: 800 } })
     await page.addInitScript(() => localStorage.setItem('shepherdr.sidebars', JSON.stringify({ left: 200, right: 400, open: true })))
