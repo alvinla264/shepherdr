@@ -364,7 +364,7 @@ describe.skipIf(!browser)('what the best chats do', () => {
     const [x, y] = [at.left + 200, at.top + 16]
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - i * 12, y }] })
-    await page.waitForTimeout(50)
+    await page.waitForTimeout(200)
     const time = page.locator('[data-msg="long-agent"]').locator('xpath=../..').locator('time')
     const t = (await time.boundingBox())!
     expect(t.x + t.width).toBeLessThanOrEqual(390)

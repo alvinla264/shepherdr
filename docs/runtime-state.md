@@ -8,6 +8,33 @@ Both coordinator and task chats use the same path. Observations are tied to the 
 start time. Old logs cannot supply a new launch's values; a resumed Codex thread can supply current state before its
 next turn via the existing daemon. No thread is started or resumed to inspect it.
 
+## Changing the model from the chat
+
+The model button beside the message box shows `Chat.model`, built from the same CLI observation as the + menu
+(`Chat.agent.runtime`): a model its CLI had reported is marked `· last used` when its agent is asleep or stopped, and
+**Not reported** when nothing said. It never fills a missing observation from Settings, a launch argument or a pending
+pick. It offers `Chat.model.choices`, the CLI's own catalogue by
+exact id (pi: `provider/model`), and `model-choices` reads it again when the list opens. The button is read only while
+the agent works, waits on you, sleeps, has stopped or finished, and for an Autopilot coordinator. It carries this
+launch's identity (`Chat.model.runtime`) and the model the list showed (`from`), so a pick drawn before a restart,
+replacement or another model change is refused rather than applied to a different run or to a model the human did not
+see.
+
+A change applies to the one chat it was made in: it never changes the CLI kind, Settings, another chat, a task mention
+or an Autopilot coordinator. `model-switch` rechecks the agent at apply time and refuses rather than interrupt a turn,
+open a prompt, wake a sleeping agent or start a stopped one.
+
+- **pi** changes in place: `/model provider/model` on the running session, then it waits for the `model_change` entry
+  that same session appends. pi writes modelId and provider apart, and the reader keeps both so the catalogue joins them
+  into the exact model; the old label stays until that report names it. If two providers offer the same bare model id,
+  the report alone cannot tell them apart, so no in-place change is verified; it asks for a restart instead.
+- **Claude Code** and **Codex** need a restart: `/model` opens their own picker, and neither offers Shepherdr a path
+  that both takes the exact model and proves that change on this session before another turn (Codex's daemon can observe
+  a model on a loaded thread, but not make that change through it). The screen asks first (`model-switch` with
+  `restart: true`), then restarts this same chat, CLI and session; it keeps the effort its CLI reports where the new
+  model takes it, uses the CLI's default where it doesn't (never a Settings level, never a rounded one), and saves no
+  Settings. Restart agent… stays available from the ⋯ and + menus.
+
 ## Sources and limits
 
 - **Codex:** `turn_context.model`, `effort` (older versions), `reasoning_effort`, and

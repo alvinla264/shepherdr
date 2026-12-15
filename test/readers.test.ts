@@ -436,7 +436,7 @@ describe('pi reader', () => {
     ])
     const runtime = ev.filter((e) => e.kind === 'runtime')
     expect(runtime.map((e) => e.kind === 'runtime' && e.runtime)).toEqual([
-      { source: 'session', at: runtime[0]!.at, model: 'gpt' },
+      { source: 'session', at: runtime[0]!.at, provider: 'openai', model: 'gpt' },
       { source: 'session', at: runtime[1]!.at, effort: 'off' },
       // the reply names the model the CLI actually used, which a model_change may not
       { source: 'session', at: runtime[2]!.at, model: 'gpt-6.1-sol' },

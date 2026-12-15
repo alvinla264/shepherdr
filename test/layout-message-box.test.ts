@@ -526,21 +526,26 @@ describe.skipIf(!browser)('the keyboard, like iMessage and Slack', () => {
       // up, down, and up and down again in one go, a long way: the chat scrolls, the keyboard stays
       const top = () => page.evaluate(() => document.querySelector('[data-msg]')!.closest('.overflow-y-auto')!.scrollTop)
       const at = await top()
-      await slide([x, 300], [x, 600])
+      // inside the chat, above the model row and the box: the box is taller now, so no fixed screen point is used
+      const to = Math.round(box.top) - 80
+      const from = Math.max(80, to - 240)
+      await slide([x, from], [x, to])
       await still()
       const up = await top()
       expect(up).toBeLessThan(at - 100)
-      await slide([x, 600], [x, 200])
+      await slide([x, to], [x, from])
       await still()
       expect(await top()).toBeGreaterThan(up + 100)
       await touch('touchStart', x, 250)
-      for (const y of [400, 550, 300, 150, 500, box.top - 4]) await touch('touchMove', x, y)
+      for (const y of [400, 550, 300, 150, 500, box.top - 80]) await touch('touchMove', x, y)
       await touch('touchEnd')
       await keeps()
       // sideways keeps it too, and so does a thumb's arc from the edge that opens the drawer, dipping past the box
       await slide([x, 400], [x - 50, 405])
       await keeps()
-      const y0 = box.bottom - 120
+      // in the chat, above the whole composer block (its jobs line and model row included), even with the keyboard up
+      const wrapTop = await page.$eval('[data-composer]', (b) => b.parentElement!.getBoundingClientRect().top)
+      const y0 = wrapTop - 20
       await touch('touchStart', 4, y0)
       for (const [dx, dy] of [[12, 16], [18, 28], [76, 80], [216, 135]]) await touch('touchMove', 4 + dx, y0 + dy)
       await touch('touchEnd')

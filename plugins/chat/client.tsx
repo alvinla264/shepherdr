@@ -24,6 +24,7 @@ import { answeredBy, cancelReply, canReply, isArtifact, jumpTo, startReply } fro
 import { busy, typing, working } from './typing.ts'
 import { JobsSheet, JobsTag, LiveLine, TurnLine } from './activity.tsx'
 import { AgentControls, PlaceRestartItem, RestartSheet, TaskRestartItem } from '@client/restart.tsx'
+import { ModelBar } from '@client/model.tsx'
 import { afterEdit, inWords, mentionAt, mentionMatches, mentionParts, placePick, sentWords, tokenOf, type Edit, type Picked } from '@client/mention.ts'
 
 /* ---------- messages ---------- */
@@ -2273,6 +2274,8 @@ function Composer({ chatKey, placeholder, cli }: { chatKey: string; placeholder:
       ))}
       {/* what @ offers here: the task agents of this space's machine, from its own catalog; a pick never starts one */}
       {at && offers ? <MentionList chatKey={chatKey} found={found} cur={cur} picked={mention} onPick={pick} onHover={(i) => setAt((m) => (m && m.cur !== i ? { ...m, cur: i } : m))} /> : null}
+      {/* what it runs on now, beside the box: always visible, and the one place its model changes */}
+      <ModelBar chatKey={chatKey} />
       {/* a pill: the corners are half its one-line height, so one line has round ends; taller, the buttons keep their
           size and spot in the bottom corners, with the same curve around them (like iMessage) */}
       <div
