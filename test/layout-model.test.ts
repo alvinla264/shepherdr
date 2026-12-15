@@ -11,7 +11,7 @@ afterAll(() => setModels('pi', undefined))
 
 const runtime = (model: string, modelLabel: string, effort?: string) => ({ model, modelLabel, ...(effort ? { effort } : {}), source: 'session' as const, at: Date.now() })
 const at = (path: string) => `http://127.0.0.1:${server!.port}/${path}`
-const button = (page: Page) => page.locator('[data-model-button]').last()
+const button = (page: Page) => page.locator('[data-model-button]').first()
 
 describe.skipIf(!browser)('the model beside the message box', () => {
   test('is always there in a coordinator and a task chat, and names the CLI’s own observed model, on phone and desktop', async () => {
@@ -27,7 +27,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
         try {
           for (const [taskId, want, absent] of [[undefined, 'Sonnet 5.5', 'Opus 5.5'], ['GTM-15', 'GPT-6.1-Sol', 'GPT-6-Sol']] as const) {
             await page.goto(at(`?place=${encodeURIComponent(p.id)}${taskId ? `&task=${taskId}` : ''}`))
-            await page.locator('[data-composer]').last().waitFor()
+            await page.locator('[data-composer]').first().waitFor()
             // nothing to open: it is there with the box, before any menu
             const b = button(page)
             await b.waitFor()
@@ -75,15 +75,15 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       const b = button(page)
       await b.waitFor()
       const box = (await b.boundingBox())!
-      const composer = (await page.locator('[data-composer]').last().boundingBox())!
-      const words = await page.locator('[data-model-label]').last().evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }))
+      const composer = (await page.locator('[data-composer]').first().boundingBox())!
+      const words = await page.locator('[data-model-label]').first().evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }))
       // cut with an ellipsis, its whole name still there for a screen reader, inside the phone's width
       expect(words.scroll).toBeGreaterThan(words.client)
       expect(await b.getAttribute('aria-label')).toContain(long)
       expect(box.x + box.width).toBeLessThanOrEqual(320)
       // attached above the box, never over it, and the words keep room to type
       expect(box.y + box.height).toBeLessThanOrEqual(composer.y + 1)
-      expect((await page.locator('[data-composer] textarea').last().boundingBox())!.width).toBeGreaterThan(60)
+      expect((await page.locator('[data-composer] textarea').first().boundingBox())!.width).toBeGreaterThan(60)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
       // Escape closes it from the keyboard too
       await b.click()
@@ -167,7 +167,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await page.keyboard.press('Escape')
       // a working task: visible, read only, with why
       await page.goto(at('?place=p%3Avm-str%3Aherdr-projects&task=HP-202'))
-      const b2 = page.locator('[data-model-button]').last()
+      const b2 = page.locator('[data-model-button]').first()
       await b2.waitFor()
       await b2.click()
       expect(await page.getByRole('menu', { name: 'Models' }).textContent()).toMatch(/working/i)
@@ -177,7 +177,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       doneWas = world.chats[done].agent
       world.chats[done].agent = { kind: 'claude', model: 'claude-opus-5-5', modelLabel: 'Opus 5.5', effort: 'high', runtime: runtime('claude-opus-5-5', 'Opus 5.5', 'high') }
       await page.goto(at('?place=p%3Avm-str%3Agtm&task=GTM-12'))
-      const b3 = page.locator('[data-model-button]').last()
+      const b3 = page.locator('[data-model-button]').first()
       await b3.waitFor()
       expect(await b3.textContent()).toContain('Opus 5.5')
       expect(await b3.textContent()).toContain('last used')
@@ -208,7 +208,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
       const b = button(page)
       await b.waitFor()
-      const box = page.locator('[data-composer] textarea').last()
+      const box = page.locator('[data-composer] textarea').first()
       // read further up: the picker must leave that place alone
       await page.evaluate(() => {
         const el = document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement
@@ -216,7 +216,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       })
       const reading = await page.evaluate(() => (document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop)
       await box.fill('a draft to keep')
-      await page.getByRole('button', { name: 'Attach files and more' }).last().click()
+      await page.getByRole('button', { name: 'Attach files and more' }).first().click()
       await page.setInputFiles('input[name="file"]', [{ name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') }])
       const files = page.getByRole('list', { name: 'Attached files' })
       await files.getByText('keep.txt').waitFor()
@@ -232,7 +232,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       // a message on its way while the picker opens again: it is left to go in
       sending.hold = new Promise<void>((r) => (release = r))
       await box.fill('on its way')
-      await page.locator('[data-composer] button[aria-label=Send]').last().click()
+      await page.locator('[data-composer] button[aria-label=Send]').first().click()
       const waiting = page.getByText('on its way').last()
       await waiting.waitFor()
       await b.click()
@@ -262,8 +262,8 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
       const b = button(page)
       await b.waitFor()
-      const box = page.locator('[data-composer] textarea').last()
-      await page.getByRole('button', { name: 'Attach files and more' }).last().click()
+      const box = page.locator('[data-composer] textarea').first()
+      await page.getByRole('button', { name: 'Attach files and more' }).first().click()
       await page.setInputFiles('input[name="file"]', [{ name: 'span.txt', mimeType: 'text/plain', buffer: Buffer.from('span') }])
       const files = page.getByRole('list', { name: 'Attached files' })
       await files.getByText('span.txt').waitFor()

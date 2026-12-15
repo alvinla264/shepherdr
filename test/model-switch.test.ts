@@ -155,7 +155,7 @@ describe('changing it from the chat', () => {
     src.modelPoll = 5
     observed = { model: 'openai/gpt-5.5', source: 'session', at: Date.now() - 1000 }
     try {
-      expect(await switchTo('openai/gpt-5.7')).toMatchObject({ ok: false, error: expect.stringContaining("didn't report the change") })
+      expect(await switchTo('openai/gpt-5.7')).toMatchObject({ ok: false, error: expect.stringContaining('nothing changed') })
       expect(sent).toHaveLength(1)
       expect(observed.model).toBe('openai/gpt-5.5')
     } finally {
