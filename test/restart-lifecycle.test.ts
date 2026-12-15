@@ -68,6 +68,9 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
     if (!pids.has(pane)) pids.set(pane, 4000 + pids.size)
     return pids.get(pane)!
   }
+  // what the pane reports after the helper's write: a pid that exited while it wrote, and something else took its place
+  const swaps = new Map<string, number>()
+  const reads = new Map<string, number>()
   const hang = new Set<string>()
   /** the panes herdr has not answered for yet: a pass that came back while these are still open did not wait on them */
   const open = new Set<string>()
@@ -134,9 +137,13 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
         // No real PID: route provisioning must not bind a test to a host process. What herdr reports of a pane: a live pi
         // writes over its own command line as it starts, so it reads `pi` alone there whatever files it was started with;
         // a pane whose agent ended (`atShell`) or that holds none shows the shell at its prompt
+        const read = (reads.get(p.pane_id) ?? 0) + 1
+        reads.set(p.pane_id, read)
+        const swapped = swaps.get(p.pane_id)
+        const pid = swapped !== undefined && read > 1 ? swapped : pidOf(p.pane_id)
         const info: ProcessInfo = (o.atShell && p.pane_id === old.pane_id) || !agent
           ? { shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ argv: ['/bin/sh'] }] }
-          : { shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ argv: ['pi'], ...(o.routing ? { pid: pidOf(p.pane_id) } : {}) }] }
+          : { shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ argv: ['pi'], ...(o.routing ? { pid } : {}) }] }
         return { process_info: info }
       }
       case 'agent.prompt': {
@@ -157,7 +164,7 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
     ...(o.peer ? { [peerKey]: { ...peerSpec, sessionId: 'peer-session', logs: [], started: 1, finished: false, startedPane: sibling.pane_id } } : {}),
   })
   writeJson('outbox.json', [])
-  return { a: new Agents(), panes, agents, closed, started, messages, refused, binds, hang, open, gone, pidOf }
+  return { a: new Agents(), panes, agents, closed, started, messages, refused, binds, hang, open, gone, swaps, pidOf }
 }
 
 test('restart preserves a parent worktree group, its other agent, and the coordinator session', async () => {
@@ -841,5 +848,33 @@ test('a write the helper says a newer one overtook installs nothing, and its own
     expect(w.a.record(key)?.finished).toBe(false)
     // the proof this attempt minted does not authenticate, so nothing of it is believed later
     expect(w.a.secretAccess.authenticate(proof)).toBeUndefined()
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a process that exited while its route was written is not bound, and nothing of that write is believed', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let proof = ''
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    proof = route.capability
+    return { code: 0, out: 'bound\n', err: '' }
+  }
+  try {
+    await w.a.refresh()
+    // the verified pid is gone after the write, and another process has its place in that pane
+    w.swaps.set(old.pane_id, 9999)
+    await w.a.repairRoutes()
+    expect(w.binds.at(-1)!.pid).toBe(w.pidOf(old.pane_id))
+    expect(w.a.routed(key)).toBe(false)
+    // the proof minted for that pid does not authenticate, and the run is left for the next pass
+    expect(proof).toMatch(/^[a-f0-9]{64}$/)
+    expect(w.a.secretAccess.authenticate(proof)).toBeUndefined()
+    expect(w.a.record(key)?.finished).toBe(false)
+    // the pane answers with that run's own pid again: the next pass binds it
+    w.swaps.delete(old.pane_id)
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(true)
   } finally { w.a.stop() }
 }, 20_000)

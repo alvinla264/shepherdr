@@ -972,6 +972,20 @@ export class Agents extends Emitter<Events> {
       this.withdrawProof(key, capability)
       return this.routeDeferred(key, 'a newer route write holds its files (asked again later)')
     }
+    // the process that was verified in its pane is still the one there after the write: a pid that exited while the helper
+    // read it (and was reused since) is not this run, so nothing is installed for it
+    try {
+      const after = await this.withinRoute(herdr.processInfo(pane), Math.max(250, endsAt - Date.now()))
+      const still = after.foreground_processes?.find((x) => x.pid && isAgentProcess(r.kind, x.argv))
+      if (still?.pid !== proc.pid) {
+        this.withdrawProof(key, capability)
+        return this.routeDeferred(key, 'its pane holds a different process now (asked again later)')
+      }
+    } catch (e) {
+      // herdr did not answer about the pane again: nothing was verified after the write, so this attempt installs nothing
+      this.withdrawProof(key, capability)
+      return this.routeDeferred(key, routeCondition(e))
+    }
     this.routes.set(key, signature)
     this.routeSaid.delete(key)
     this.emit('routed', key)
