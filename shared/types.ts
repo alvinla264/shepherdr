@@ -669,6 +669,37 @@ export interface ChatHistoryPage {
   error?: string
 }
 
+/** one model the model button offers, by the exact id this CLI takes (pi: provider/model) */
+export interface ChatModelChoice {
+  id: string
+  /** what the screen says: Opus 5.5 */
+  label: string
+  /** the levels it takes, lowest first */
+  efforts: string[]
+  /** this exact model can change in place, on the session running now, and its CLI reports it there */
+  inPlace?: boolean
+}
+
+/** what the model button beside the message box shows and offers: the CLI's own observation, never Settings or a pick */
+export interface ChatModel {
+  /** what its CLI reports it runs on now, in the catalogue's words; "Not reported" when it hasn't said */
+  label: string
+  /** the catalogue's exact id for that model, when it is one this CLI offers */
+  id?: string
+  /** from its last run: its agent is asleep or stopped, so this is not what is running */
+  lastUsed?: boolean
+  /** its CLI, as the screen says it: Claude Code */
+  cli: string
+  /** the effort its CLI reports, for a restart to keep where the new model takes it */
+  effort?: string
+  /** this launch's identity: a pick is refused if the chat has started another run since the list was drawn */
+  runtime?: string
+  /** the models this CLI offers, in its own order; none when it can't say */
+  choices?: ChatModelChoice[]
+  /** why no change can happen now, in the human's words; nothing when it can */
+  unavailable?: string
+}
+
 export interface Chat {
   /** Disposable Pi history: only verified recent events, with older pages loaded on demand. */
   history?: ChatHistory
@@ -691,6 +722,8 @@ export interface Chat {
   cli: string
   /** what this CLI lets the + menu change; only what it supports is listed */
   controls?: ChatControls
+  /** what it runs on now, and the models it may change to: beside the message box */
+  model?: ChatModel
   /** Recorded launch values, never inferred from Settings. Missing values are CLI defaults, not observed telemetry. */
   agent?: { kind: string; model?: string; modelLabel?: string; effort?: string; runtime?: AgentRuntime }
   /** Settings for its role now say something else than what its agent runs on: a calm hint offers a restart */
@@ -744,6 +777,8 @@ export interface MentionRef {
  *  unless changed), each a CLI kind with a model id and level (none: the CLI's own) */
 /** CLI-reported state, kept separate from the selected next-launch policy. */
 export interface AgentRuntime {
+  /** pi records the provider beside modelId: together they name the exact catalogue model */
+  provider?: string
   model?: string
   modelLabel?: string
   effort?: string
@@ -1019,6 +1054,12 @@ export type Action =
   /** what a repository space's coordinator chat offers as a task's agent and model now (source.ts, restart.ts): a
       read of the catalog, starting nothing */
   | { type: 'agent-choices'; chat: string }
+  /** the models the model button may offer for a chat (the CLI's own catalogue, read now); starting nothing */
+  | { type: 'model-choices'; chat: string }
+  /** change this chat's model, and only this chat's: in place on the same session where its CLI takes the exact id and
+      reports it there; otherwise only with restart: true, which keeps the chat, its session and its work. from: the
+      model the picker showed, so a change made meanwhile is refused rather than applied to another runtime */
+  | { type: 'model-switch'; chat: string; model: string; restart?: boolean; from: string; runtime: string }
   | { type: 'react'; chat: string; message: string; emoji: string }
   /** a secret kept at a level (all, m:<machine>, p:<machine>:<space>), or removed (null); kept on the main machine, so
       it names no chat or place to be passed on by. card: the agent's ask it answers, told once it is kept */

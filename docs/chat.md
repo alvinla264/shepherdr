@@ -19,6 +19,15 @@ Every agent, coordinator or task agent, gets the same chat.
   typed, without the pair or a model's label in it.
 - What you send shows in the chat the moment you tap Send, faded until it is in. If it can't go through, it says so
   under the message, with Retry and Remove; it is still there after a reload.
+- The model beside the message box (phone and desktop, coordinators and task agents) names what the agent's CLI reports
+  running on now, not Settings' default or a pick not yet verified: **Not reported** when the CLI hasn't said, and
+  `· last used` for a model it had reported once its agent is asleep or stopped. It is read only while the agent works, waits on you, sleeps, has
+  stopped or has finished, and for an Autopilot coordinator. Pick another model there to change this chat alone. pi
+  changes in place on the same session (its own `model_change` has to name the exact model, provider included; where two
+  providers share a bare model id, it asks for a restart instead); Claude Code and Codex ask
+  first, then restart this chat on the same CLI and session, keeping the effort where the new model takes it and saving
+  no Settings. A rejected change leaves the old model, the draft and the chat as they were. Restart agent… stays in
+  the ⋯ and + menus for every other use.
 - Write to a busy agent any time: it goes in at once and steers the agent mid-turn (Claude Code, Codex and pi take it
   at their next step). It waits only while the agent shows a menu or permission prompt, where typed text could pick an
   option (the bubble says so, and it goes in once the prompt is answered), or while the agent is still starting.

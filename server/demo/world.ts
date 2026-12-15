@@ -2,7 +2,7 @@
 // the real thing would, so every screen and case can be walked through without touching real agents.
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apart, asEmoji, artifactQuote, cardMessage, modeCard, nameProblem, QUESTION_DISMISSED, slugify, type Action, type ActivityAsk, type AddSpace, type Artifact, type Chat, type FolderEntry, type Folders, type Machine, type Message, type Place, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type TermScreen, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
+import { apart, asEmoji, artifactQuote, cardMessage, modeCard, nameProblem, QUESTION_DISMISSED, slugify, type Action, type ActivityAsk, type AddSpace, type Artifact, type Chat, type ChatModel, type FolderEntry, type Folders, type Machine, type Message, type Place, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type TermScreen, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Source, type SourceEvents } from '../source.ts'
 import * as D from './data.ts'
 import { ARTIFACT_DATA, ARTIFACT_HTML, thumb } from './artifacts.ts'
@@ -20,6 +20,7 @@ const DEFAULT_WAYS = { review: defaultOf('brief.review') !== 'off', mustFix: def
 const DEFAULT_REVIEWER = { kind: kindOf(defaultOf('reviewer.agent')!)! }
 import { excerpt } from '../live/chatlines.ts'
 import { modelsOnceKnown, TABLE } from '../live/models.ts'
+import { modelChoices, runtimeModel } from '../live/model-switch.ts'
 import { Browsers, spaceSession } from '../live/browser.ts'
 import { shortUrl } from '../../shared/browser.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, setOrder, sortPlaces, type PlaceOrder, type SectionDefs } from '../../shared/order.ts'
@@ -164,6 +165,9 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
       for (const m of c.messages) m.at = at++
       if (cards[c.key]) c.messages.unshift(...cards[c.key])
     }
+    // one coordinator its CLI has reported on: its model button shows what runs now, not the launch record
+    const seen = this.chats['p:vm-str:gtm']
+    if (seen?.agent?.kind === 'claude') seen.agent = { ...seen.agent, runtime: { model: 'claude-sonnet-5-5', modelLabel: 'Sonnet 5.5', effort: 'high', source: 'session', at: Date.now() } }
     // a space whose Settings now say another CLI for its coordinator than the one it runs on
     const moved = this.places.find((p) => !p.home && this.chats[p.chat])
     if (moved) this.chats[moved.chat].restart = { on: 'Claude Code', want: 'Codex' }
@@ -382,7 +386,43 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
   chat(key: string) {
     // an agent nobody has written to yet still has a chat: an empty one
     if (!this.chats[key] && key.includes('/')) this.chats[key] = { key, cli: this.cliOf(key), messages: [], controls: this.cliOf(key) === 'Claude Code' ? CLAUDE_CONTROLS() : OTHER_CONTROLS() }
-    return this.chats[key]
+    const c = this.chats[key]
+    if (c) c.model = this.modelInfo(c)
+    return c
+  }
+
+  /** what the model button shows here, by the same rules as live: its agent's own observation, the models its CLI
+   *  offers, and why it can't change now (asleep, stopped, mid-turn, handed to you, Autopilot) */
+  private modelInfo(c: Chat): ChatModel {
+    const kind = kindOf(c.cli) ?? c.agent?.kind ?? 'claude'
+    const t = c.key.includes('/') ? this.task(c.key.split('/')[0]) : undefined
+    const place = this.places.find((p) => p.id === c.key)
+    const asleep = !t && !!place?.asleep
+    const running = !asleep && (!t || t.status === 'work' || t.status === 'need' || t.status === 'ready' || t.status === 'merging')
+    const runtime = c.agent?.runtime
+    const observed = runtime?.modelLabel ?? runtimeModel(runtime)
+    const choices = modelChoices(kind)
+    const id = choices.find((x) => x.id === runtimeModel(runtime))?.id ?? choices.find((x) => x.label === observed)?.id
+    let unavailable: string | undefined
+    if (c.key.includes('/') && !c.key.endsWith('/Agent')) unavailable = 'Only a task agent changes its model here.'
+    else if (!t && place?.mode === 'autopilot') unavailable = 'Autopilot coordinators change model in Settings.'
+    else if (asleep) unavailable = 'Its coordinator is asleep.'
+    else if (t && (t.status === 'done' || t.archived)) unavailable = `${t.id} is done.`
+    else if (t && (t.status === 'todo' || t.status === 'queued')) unavailable = "Its agent hasn't started yet."
+    else if (!running) unavailable = "Its agent isn't running."
+    else if (t?.status === 'need') unavailable = "It's waiting on you: answer it first."
+    else if (t?.status === 'work' || t?.status === 'merging') unavailable = "It's working: try again when it's idle."
+    else if (!choices.length) unavailable = "Its CLI hasn't named its models yet."
+    return {
+      label: observed ?? 'Not reported',
+      ...(id ? { id } : {}),
+      ...(observed && !running ? { lastUsed: true } : {}),
+      cli: CLI_NAME[kind] ?? kind,
+      ...(runtime?.effort ? { effort: runtime.effort } : {}),
+      ...(c.agent ? { runtime: JSON.stringify({ kind: c.agent.kind, model: c.agent.model, modelLabel: c.agent.modelLabel, effort: c.agent.effort }) } : {}),
+      choices,
+      ...(unavailable ? { unavailable } : {}),
+    }
   }
 
   private cliOf(key: string) {
@@ -829,6 +869,43 @@ export class DemoWorld extends Emitter<SourceEvents> implements Source {
         // pi's models are the ones it lists here, as live has them: none before it was asked, never an invented name
         await modelsOnceKnown('pi')
         return { ok: true, choices: taskAgentChoices(['claude', 'codex', 'pi']) }
+      }
+      case 'model-choices': {
+        const c = this.chat(a.chat)
+        if (!c) return { ok: true, choices: [] }
+        await modelsOnceKnown(kindOf(c.cli) ?? c.agent?.kind ?? 'claude')
+        this.emit('chat', a.chat)
+        return { ok: true, choices: this.chat(a.chat)?.model?.choices ?? [] }
+      }
+      case 'model-switch': {
+        const c = this.chat(a.chat)
+        if (!c) return { ok: false, error: 'No such chat.' }
+        if (!a.runtime || !a.from) return { ok: false, error: 'Open the model list again to change the model.' }
+        const m = this.modelInfo(c)
+        if (m.unavailable) return { ok: false, error: m.unavailable }
+        const chosen = m.choices?.find((x) => x.id === a.model)
+        if (!chosen) return { ok: false, error: `${m.cli} has no available model ${a.model}.` }
+        if (c.agent && a.runtime !== JSON.stringify({ kind: c.agent.kind, model: c.agent.model, modelLabel: c.agent.modelLabel, effort: c.agent.effort })) return { ok: false, error: 'Its agent changed while you were choosing: open the list again.' }
+        if (a.from === 'unknown' ? !!m.id : m.id !== a.from) return { ok: false, error: 'Its model changed while you were choosing: open the list again.' }
+        const kind = kindOf(c.cli) ?? c.agent?.kind ?? 'claude'
+        const effort = c.agent?.runtime?.effort
+        if (a.restart) {
+          // as live: the launch is recorded, and the observation stays Not reported until its CLI next says so
+          const kept = effort && chosen.efforts.includes(effort) ? effort : undefined
+          c.agent = { kind, model: chosen.id, modelLabel: chosen.label, ...(kept ? { effort: kept } : {}) }
+          c.cli = CLI_NAME[kind] ?? kind
+          c.restart = undefined
+          const words = harnessWords({ kind, model: chosen.id, ...(kept ? { effort: kept } : {}) })
+          c.messages.push(cardMessage({ id: `restart-${id()}`, restart: true, text: `Restarted on ${words}` }, Date.now() + seq))
+          this.emit('chat', a.chat)
+          return { ok: true, on: words }
+        }
+        if (!chosen.inPlace) return { ok: false, error: `Changing the model in ${m.cli} needs a restart.` }
+        // in place: the launch record stays what it was; what it runs on now is the CLI's own report
+        const launch = c.agent ?? { kind }
+        c.agent = { ...launch, runtime: { model: chosen.id, modelLabel: chosen.label, ...(effort ? { effort } : {}), source: 'session', at: Date.now() } }
+        this.emit('chat', a.chat)
+        return { ok: true, model: chosen.label }
       }
       case 'restart-info': {
         const c = this.chat(a.chat)

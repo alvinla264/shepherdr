@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
-import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type ExchangeNote, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
+import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type AgentRuntime, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type ExchangeNote, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { stripHidden, type Agents, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, yours, type Parsed } from './chatlines.ts'
@@ -21,6 +21,7 @@ import { sameCommand } from './commands.ts'
 import { dismissedLabel } from '../../shared/alerts.ts'
 import { sessionRuntime } from './runtime.ts'
 import { launchHarness } from './restart.ts'
+import { runtimeModel } from './model-switch.ts'
 import { CLI_NAME } from './settings.ts'
 import { HANDOFF_CAPS, humanFirst } from './handoff.ts'
 import { replyOnScreen } from './streaming.ts'
@@ -338,6 +339,8 @@ export class Chats {
   private jobLogs = new JobLogs()
   private threadLogs = new Map<string, string>()
   private jobsSeen = new Map<string, string>()
+  /** the last model a run reported, kept for a chat whose agent has stopped: its button says last used, not Not reported */
+  private lastRuntime = new Map<string, { started: number; rt: AgentRuntime }>()
 
   constructor(
     private agents: Agents,
@@ -366,7 +369,7 @@ export class Chats {
     for (const f of this.agents.record(key)?.logs ?? []) {
       this.histories.delete(f)
     }
-    for (const m of [this.events, this.fileLists, this.reading, this.logs, this.menus, this.menuAt, this.shown, this.rx]) m.delete(key)
+    for (const m of [this.events, this.fileLists, this.reading, this.logs, this.menus, this.menuAt, this.shown, this.rx, this.lastRuntime]) m.delete(key)
     rmSync(join(HOME, 'chatlog', `${safe(key)}.json`), { force: true })
   }
 
@@ -1176,15 +1179,7 @@ export class Chats {
     }
     const st = this.agents.status(key)
     const failed = this.agents.failedLately(key)
-    const active = this.agents.info(key)?.agent_session
-    const file = active?.kind === 'path' ? r?.logs.find((f) => f.endsWith('/' + active.value.split('/').at(-1)))
-      : r?.sessionId ? r.logs.find((f) => f.endsWith(`${r.sessionId}.jsonl`)) : r?.logs.at(-1)
-    const runtimeEvents = this.files(key).flatMap((f) => this.histories.get(f)?.runtime ?? [])
-    let runtime = sessionRuntime([...runtimeEvents, ...ev], file, r?.started ?? 0)
-    if (st !== 'working' || !runtime) runtime = this.agents.runtime(key) ?? runtime
-    const hook = this.agents.runtimeHook(key)
-    if (hook) runtime = !runtime || hook.at >= runtime.at ? { ...(hook.model && runtime?.model && hook.model !== runtime.model ? {} : runtime), ...hook, source: 'hook' } : { ...(hook.model && runtime.model && hook.model !== runtime.model ? {} : hook), ...runtime }
-    if (runtime?.model) runtime.modelLabel = findModel(kind, runtime.model)?.label
+    const runtime = this.runtimeOf(key, ev)
     const jobs = this.jobs(key, act).map(({ log: _l, output: _o, ...j }): Job => j)
     // what it launched on, as args passed it then: a later catalog does not rewrite it. A record kept from before this
     // was stored resolves it now, once
@@ -1205,6 +1200,29 @@ export class Chats {
       jobs: jobs.length ? jobs : undefined,
       controls: this.controls(key, kind),
     }
+  }
+
+  /** what this chat's CLI last reported running on: the active transcript's own events, then herdr's read and the hooks
+   *  it installed. No thread is started or read, and a missing observation stays missing. */
+  runtimeOf(key: string, ev?: LogEvent[]): AgentRuntime | undefined {
+    const r = this.agents.record(key)
+    if (!r) return undefined
+    const active = this.agents.info(key)?.agent_session
+    const file = active?.kind === 'path' ? r.logs.find((f) => f.endsWith('/' + active.value.split('/').at(-1)))
+      : r.sessionId ? r.logs.find((f) => f.endsWith(`${r.sessionId}.jsonl`)) : r.logs.at(-1)
+    const runtimeEvents = this.files(key).flatMap((f) => this.histories.get(f)?.runtime ?? [])
+    let runtime = sessionRuntime([...runtimeEvents, ...(ev ?? this.events.get(key) ?? [])], file, r.started)
+    if (this.agents.status(key) !== 'working' || !runtime) runtime = this.agents.runtime(key) ?? runtime
+    const hook = this.agents.runtimeHook(key)
+    if (hook) runtime = !runtime || hook.at >= runtime.at ? { ...(hook.model && runtime?.model && hook.model !== runtime.model ? {} : runtime), ...hook, source: 'hook' } : { ...(hook.model && runtime.model && hook.model !== runtime.model ? {} : hook), ...runtime }
+    if (runtime?.model) runtime = { ...runtime, modelLabel: findModel(r.kind, runtimeModel(runtime))?.label }
+    if (runtime) {
+      this.lastRuntime.set(key, { started: r.started, rt: runtime })
+      return runtime
+    }
+    // its agent is gone: what this launch last reported is still what it last ran on
+    const kept = this.lastRuntime.get(key)
+    return !this.agents.info(key) && kept?.started === r.started ? kept.rt : undefined
   }
 
   private replying(key: string, ev: LogEvent[]) {
