@@ -800,3 +800,25 @@ test('one failed attempt does not take the proof a concurrent attempt of the sam
     w.a.stop()
   }
 }, 20_000)
+
+test('a write that fails takes back the proof it minted, so the run is left with none rather than a dead file', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let proof = ''
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    proof = route.capability
+    return { code: 1, out: '', err: 'refused' }
+  }
+  try {
+    await w.a.refresh()
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(false)
+    // the attempt's own proof proves nothing now, and the run's record is untouched for the next pass
+    expect(proof).toMatch(/^[a-f0-9]{64}$/)
+    expect(w.a.secretAccess.authenticate(proof)).toBeUndefined()
+    expect(w.a.record(key)?.finished).toBe(false)
+    expect(w.closed).toEqual([])
+  } finally { w.a.stop() }
+}, 20_000)

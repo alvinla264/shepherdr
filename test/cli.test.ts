@@ -232,8 +232,9 @@ describe.if(perl)('a session owns its command route', () => {
     const home = mkdtempSync(join(tmpdir(), 'shep-overtaken-'))
     const file = join(home, '.shepherdr', 'helper', 'credentials', '11111111-1111-4111-8111-111111111111')
     const owner = spawn('/bin/sleep', ['20'], { stdio: 'ignore' })
-    const bindWith = (started: number, capability: string, seq: number) =>
-      spawnSync('perl', [router, '--bind', String(owner.pid), JSON.stringify({ chat: 'SHE-9/Agent', url: 'http://127.0.0.1:7787', capability, credentialFile: file, started, seq })], { env: { ...process.env, HOME: home } })
+    // one attempt: the run it is for (started), when it was made (at), and which attempt of this worker it is (seq)
+    const bindWith = (started: number, capability: string, seq: number, at = started) =>
+      spawnSync('perl', [router, '--bind', String(owner.pid), JSON.stringify({ chat: 'SHE-9/Agent', url: 'http://127.0.0.1:7787', capability, credentialFile: file, started, at, seq })], { env: { ...process.env, HOME: home } })
     const bind = (started: number, capability: string) => bindWith(started, capability, 1)
     try {
       // the run a restart replaced wrote first, then the replacement; then the replaced one's write lands late
@@ -247,6 +248,10 @@ describe.if(perl)('a session owns its command route', () => {
       expect(bindWith(3000, 'later', 5).status).toBe(0)
       expect(bindWith(3000, 'earlier', 4).status).toBe(0)
       expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'later', seq: 5 })
+      // after a worker restart the attempt sequence starts again, and the run's start time has not moved: the attempt's own
+      // clock is what says the new worker's write is the newer one, so a live run is not left with a dead proof
+      expect(bindWith(3000, 'next-worker', 1, 9000).status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'next-worker', seq: 1 })
       // the ordering is what the write holds while it compares and renames
       expect(existsSync(`${file}.lock`)).toBe(true)
     } finally {

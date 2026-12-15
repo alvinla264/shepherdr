@@ -23,6 +23,11 @@ export class SecretAccess {
     this.owners.delete(chat)
   }
 
+  /** take back one proof, and only while it is still the chat's: a failed attempt never takes a newer one with it */
+  revokeProof(chat: string, token: string) {
+    if (this.owners.get(chat)?.token === token) this.revoke(chat)
+  }
+
   /** the run a chat's capability is issued for, if any: a late attempt takes back only what it issued itself */
   binding(chat: string) {
     return this.owners.get(chat)?.binding

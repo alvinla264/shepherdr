@@ -428,9 +428,12 @@ export class Agents extends Emitter<Events> {
   private routeEpoch = new Map<string, number>()
   /** the condition a chat's last route attempt stopped on, so one that keeps failing says it once rather than every pass */
   private routeSaid = new Map<string, string>()
-  /** this worker's attempts, in order: two attempts of the same run are ordered by this, so a retry that lands after an
-   *  earlier attempt's late write is the one the helper keeps */
+  /** this worker's attempts, in order: two attempts made in one tick are ordered by this, so the helper keeps the later
+   *  one's write and an earlier attempt's late write cannot land on top of it */
   private routeSeq = 0
+  /** the attempts in flight for each chat: an attempt that fails leaves a proof alone while another attempt of the same
+   *  chat may be writing it (see withdrawProof) */
+  private routeInFlight = new Map<string, number>()
   /** how often the timer repairs routes, and how soon it asks again while a chat that is up has no route yet (each
    *  attempt is bounded, and a test turns both off or shortens them) */
   routesEvery = 30_000
@@ -841,6 +844,22 @@ export class Agents extends Emitter<Events> {
     return false
   }
 
+  /**
+   * Take back the proof one attempt minted, and only where nothing else holds it: a route this chat already has carries a
+   * working proof (a concurrent attempt of the same run, or a newer run's), and an attempt still in flight for this chat
+   * may be about to write this very proof (the run's proof is one per run, so a retry shares it). An attempt that is on
+   * its own and registered nothing withdraws it, so a write that partly landed leaves a dead credential rather than a
+   * working one, and the next pass asks again.
+   */
+  private withdrawProof(key: string, capability?: string) {
+    if (!capability) return
+    const held = this.routes.get(key)
+    if (held && held.includes(capability)) return
+    // the count includes this attempt: more than one means another attempt of this chat is writing right now
+    if ((this.routeInFlight.get(key) ?? 1) > 1) return
+    this.secretAccess.revokeProof(key, capability)
+  }
+
   /** the promise's own answer, or a rejection once its budget is spent: whatever it would have said later changes nothing */
   private withinRoute<T>(work: Promise<T>, ms: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -870,6 +889,19 @@ export class Agents extends Emitter<Events> {
       this.emit('routed', key)
       return true
     }
+    this.routeInFlight.set(key, (this.routeInFlight.get(key) ?? 0) + 1)
+    try {
+      return await this.bindTo(r, pane)
+    } finally {
+      const left = (this.routeInFlight.get(key) ?? 1) - 1
+      if (left > 0) this.routeInFlight.set(key, left)
+      else this.routeInFlight.delete(key)
+    }
+  }
+
+  /** one attempt: see bindRoute */
+  private async bindTo(r: AgentRecord, pane: string): Promise<boolean> {
+    const key = r.key
     // the run this bind is for: a bind that crosses a new launch must not hand the new run's chat a route to an older process
     const launch = r.launchId
     const epoch = this.routeEpochOf(key)
@@ -899,13 +931,14 @@ export class Agents extends Emitter<Events> {
     if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
     const env = agentEnv(key, ROOT)
     const chain = this.secretScope(key)
-    // what the credential issued for this attempt proves: this chat and this process, never a chat or a pane it was not
-    // verified in
+    // what the credential proves: this chat and this process, never a chat or a pane it was not verified in. It belongs to
+    // the run, so asking again for the same run keeps the same proof and writes nothing (below).
+    const attempt = ++this.routeSeq
     const capability = chain ? this.secretAccess.issue(key, `${proc.pid}:${r.started}`, chain) : undefined
     const route = { chat: key, cwd: r.cwd, capability, credentialFile: this.records[key]?.env?.SHEPHERDR_SECRET_FILE ?? r.env?.SHEPHERDR_SECRET_FILE ?? env.SHEPHERDR_SECRET_FILE, ...(BOX ? { helper: env.SHEPHERDR_COMMAND } : { url: env.SHEPHERDR_URL }) }
     // the run this route is for, by when it started: a credential file is not overwritten by a run older than the one it
     // already holds (helper/route.pl), so a write overtaken by a replacement leaves that replacement's proof in place
-    const payload = { ...route, started: r.started, seq: ++this.routeSeq }
+    const payload = { ...route, started: r.started, at: Date.now(), seq: attempt }
     const signature = JSON.stringify([proc.pid, route])
     if (this.routes.get(key) === signature) { this.routeSaid.delete(key); this.emit('routed', key); return true }
     const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
@@ -913,16 +946,21 @@ export class Agents extends Emitter<Events> {
     try {
       result = await this.withinRoute(this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(payload), timeoutMs: Math.max(2_500, endsAt - Date.now()) }), Math.max(2_500, endsAt - Date.now()))
     } catch (e) {
-      // the write never ran to an answer: no route is installed, and the next pass asks again. What this attempt minted is
-      // left in place on purpose: an attempt of this same run may be about to write that very capability, and one nobody
-      // holds proves nothing (a newer run's own launch revokes it).
+      // the write never ran to an answer: nothing is installed and the proof this attempt minted is taken back (a write that
+      // partly landed then leaves a dead credential, never a working one), and the next pass asks again
+      this.withdrawProof(key, capability)
       this.routeDeferred(key, (e as { code?: string }).code === 'timeout' ? 'the provisioning write did not finish in time (asked again later)' : 'the provisioning write could not be made (asked again later)')
       throw new Error(ROUTING_FAILURE)
     }
     // A stop, a finish or a newer launch may have raced the asynchronous provisioning write: never restore its authority
     // (only what this attempt issued is taken back; a newer run's route and proof are left untouched).
-    if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
+    if (!current()) {
+      // superseded while it wrote: this attempt's proof says nothing now (and a newer run's is not touched)
+      this.withdrawProof(key, capability)
+      return this.routeDeferred(key, 'the run was replaced or stopped')
+    }
     if (result.code) {
+      this.withdrawProof(key, capability)
       this.routeDeferred(key, result.code === 124 ? 'the provisioning write timed out (asked again later)' : `the provisioning write was refused (${result.code})`)
       throw new Error(ROUTING_FAILURE)
     }
