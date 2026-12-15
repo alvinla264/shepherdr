@@ -543,9 +543,9 @@ describe.skipIf(!browser)('the keyboard, like iMessage and Slack', () => {
       // sideways keeps it too, and so does a thumb's arc from the edge that opens the drawer, dipping past the box
       await slide([x, 400], [x - 50, 405])
       await keeps()
-      // above the model row and in the chat even with the keyboard up: the composer moved after the first measurement
-      const rowTop = await page.$eval('[data-model-row]', (b) => b.getBoundingClientRect().top)
-      const y0 = rowTop - 40
+      // in the chat, above the whole composer block (its jobs line and model row included), even with the keyboard up
+      const wrapTop = await page.$eval('[data-composer]', (b) => b.parentElement!.getBoundingClientRect().top)
+      const y0 = wrapTop - 20
       await touch('touchStart', 4, y0)
       for (const [dx, dy] of [[12, 16], [18, 28], [76, 80], [216, 135]]) await touch('touchMove', 4 + dx, y0 + dy)
       await touch('touchEnd')
