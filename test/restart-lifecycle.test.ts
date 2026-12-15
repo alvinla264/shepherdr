@@ -744,3 +744,59 @@ test('a record from before runs kept their pane learns it from herdr once, and i
     expect(w.binds).toEqual([])
   } finally { w.a.stop() }
 }, 20_000)
+
+test('a record from before runs kept their pane is not pinned to a pane herdr has in another folder', async () => {
+  const w = world({ routing: true, paneUnrecorded: true })
+  routing(w)
+  try {
+    // herdr has that name in a pane working somewhere else: a name alone says nothing about where this run was started
+    w.agents.set(name, { ...w.agents.get(name)!, cwd: join(home, 'elsewhere') })
+    await w.a.refresh()
+    expect(w.a.record(key)?.startedPane).toBeUndefined()
+    await w.a.repairRoutes()
+    expect(w.binds).toEqual([])
+    expect(w.a.routed(key)).toBe(false)
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('one failed attempt does not take the proof a concurrent attempt of the same run installs', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let releaseA!: () => void, releaseB!: () => void, bWriting!: () => void
+  const gateA = new Promise<void>((resolve) => (releaseA = resolve))
+  const gateB = new Promise<void>((resolve) => (releaseB = resolve))
+  const writingB = new Promise<void>((resolve) => (bWriting = resolve))
+  let calls = 0
+  let proof = ''
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    // the first attempt of this run answers last, and fails; the second is in its write when that happens
+    if (++calls === 1) {
+      await gateA
+      return { code: 1, out: '', err: 'refused' }
+    }
+    proof = route.capability
+    bWriting()
+    await gateB
+    return { code: 0, out: '', err: '' }
+  }
+  try {
+    await w.a.refresh()
+    const failed = w.a.bindRouteNow(key)
+    const pass = w.a.repairRoutes()
+    await writingB
+    releaseA()
+    expect(await failed).toBe(false)
+    releaseB()
+    await pass
+    // the proof the attempt that did finish installed still authenticates this chat and scope
+    expect(proof).toMatch(/^[a-f0-9]{64}$/)
+    expect(w.a.routed(key)).toBe(true)
+    expect(w.a.secretAccess.authenticate(proof)).toEqual({ chat: key, chain })
+  } finally {
+    releaseA()
+    releaseB()
+    w.a.stop()
+  }
+}, 20_000)

@@ -27,6 +27,20 @@ sub process_identity {
 
 sub route_dir { return "$ENV{HOME}/.shepherdr/helper/routes"; }
 
+# Whether this write is the newest for the file it would replace: a run started later wins, and within one run a later
+# attempt (its seq) wins over an earlier one, so an attempt overtaken by a retry or a replacement leaves it alone. An
+# expected stamp says the file must belong to this same process (a reused pid's older file does not count).
+sub newer_than {
+  my ($file, $r, $stamp) = @_;
+  return 1 unless -f $file;
+  my $old = eval { open(my $f, '<', $file) or die; local $/; JSON::PP->new->decode(<$f>) };
+  return 1 unless $old;
+  return 1 if defined($stamp) && "$old->{stamp}" ne "$stamp";
+  my ($oldRun, $newRun) = ($old->{started} // 0, $r->{started} // 0);
+  return $newRun > $oldRun if $newRun != $oldRun;
+  return ($r->{seq} // 0) >= ($old->{seq} // 0);
+}
+
 sub read_route {
   my ($file, $pid) = @_;
   open(my $f, '<', $file) or return;
@@ -162,11 +176,15 @@ sub bind_route {
   make_path($d, { mode => 0700 });
   die "Unsafe route directory owner\n" unless (stat($d))[4] == $<;
   chmod(0700, $d) or die "route directory permissions: $!";
-  my $tmp = "$d/$pid.$$.tmp";
-  sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "route file creation failed: $!";
-  chmod(0600, $tmp) or die "route permissions: $!";
-  print $f JSON::PP->new->canonical->encode($r); close $f;
-  rename($tmp, "$d/$pid.json") or die "route: $!";
+  # Newest write wins: an attempt overtaken by a later one for this same process (a retry of the same run) does not put
+  # its own older file back. A file left at this pid by another process (a reused pid) does not count.
+  if (newer_than("$d/$pid.json", $r, $r->{stamp})) {
+    my $tmp = "$d/$pid.$$.tmp";
+    sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "route file creation failed: $!";
+    chmod(0600, $tmp) or die "route permissions: $!";
+    print $f JSON::PP->new->canonical->encode($r); close $f;
+    rename($tmp, "$d/$pid.json") or die "route: $!";
+  }
   if (my $file = $r->{credentialFile}) {
     my $base = "$ENV{HOME}/.shepherdr/helper/credentials";
     die "Invalid credential path\n" unless $file =~ m{^\Q$base\E/[a-f0-9-]{36}$};
@@ -180,12 +198,7 @@ sub bind_route {
     sysopen(my $lock, "$file.lock", O_WRONLY | O_CREAT, 0600) or die "credential lock failed: $!";
     chmod(0600, "$file.lock");
     flock($lock, LOCK_EX) or die "credential lock: $!";
-    my $newest = 1;
-    if (-f $file) {
-      my $old = eval { open(my $f, '<', $file) or die; local $/; JSON::PP->new->decode(<$f>) };
-      $newest = 0 if $old && ($old->{started} // 0) > ($r->{started} // 0);
-    }
-    if ($newest) {
+    if (newer_than($file, $r)) {
       my $tmp = "$file.$$.tmp";
       sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
       print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";

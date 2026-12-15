@@ -232,8 +232,9 @@ describe.if(perl)('a session owns its command route', () => {
     const home = mkdtempSync(join(tmpdir(), 'shep-overtaken-'))
     const file = join(home, '.shepherdr', 'helper', 'credentials', '11111111-1111-4111-8111-111111111111')
     const owner = spawn('/bin/sleep', ['20'], { stdio: 'ignore' })
-    const bind = (started: number, capability: string) =>
-      spawnSync('perl', [router, '--bind', String(owner.pid), JSON.stringify({ chat: 'SHE-9/Agent', url: 'http://127.0.0.1:7787', capability, credentialFile: file, started })], { env: { ...process.env, HOME: home } })
+    const bindWith = (started: number, capability: string, seq: number) =>
+      spawnSync('perl', [router, '--bind', String(owner.pid), JSON.stringify({ chat: 'SHE-9/Agent', url: 'http://127.0.0.1:7787', capability, credentialFile: file, started, seq })], { env: { ...process.env, HOME: home } })
+    const bind = (started: number, capability: string) => bindWith(started, capability, 1)
     try {
       // the run a restart replaced wrote first, then the replacement; then the replaced one's write lands late
       expect(bind(2000, 'newer').status).toBe(0)
@@ -242,6 +243,10 @@ describe.if(perl)('a session owns its command route', () => {
       // a run that really is newer still replaces it
       expect(bind(3000, 'newest').status).toBe(0)
       expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'newest', started: 3000 })
+      // a retry of the same run is ordered by its attempt: an earlier attempt's late write leaves the later one in place
+      expect(bindWith(3000, 'later', 5).status).toBe(0)
+      expect(bindWith(3000, 'earlier', 4).status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'later', seq: 5 })
       // the ordering is what the write holds while it compares and renames
       expect(existsSync(`${file}.lock`)).toBe(true)
     } finally {

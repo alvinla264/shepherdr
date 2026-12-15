@@ -428,6 +428,9 @@ export class Agents extends Emitter<Events> {
   private routeEpoch = new Map<string, number>()
   /** the condition a chat's last route attempt stopped on, so one that keeps failing says it once rather than every pass */
   private routeSaid = new Map<string, string>()
+  /** this worker's attempts, in order: two attempts of the same run are ordered by this, so a retry that lands after an
+   *  earlier attempt's late write is the one the helper keeps */
+  private routeSeq = 0
   /** how often the timer repairs routes, and how soon it asks again while a chat that is up has no route yet (each
    *  attempt is bounded, and a test turns both off or shortens them) */
   routesEvery = 30_000
@@ -740,15 +743,17 @@ export class Agents extends Emitter<Events> {
         }
       }
       if (revived) this.save()
-      // a record from before a run kept the pane it started in learns it once, from herdr's own answer for its name: a
-      // route binds only a pane the run itself started in, so without it such a record could never be routed again
+      // a record from before a run kept the pane it started in learns it once, from herdr's answer for its name in the
+      // folder that record runs in: a route binds only a pane the run itself started in, so without it such a record could
+      // never be routed again — and a name herdr has in some other folder is no evidence of where this run was started
       let pinned = false
       for (const r of Object.values(this.records)) {
         const a = this.live.get(r.name)
-        if (r.startedPane === undefined && a && !r.finished) {
-          r.startedPane = a.pane_id
-          pinned = true
-        }
+        if (r.startedPane !== undefined || !a || r.finished) continue
+        const at = (a.foreground_cwd ?? a.cwd ?? '').replace(/\/+$/, '')
+        if (!r.cwd || at !== r.cwd.replace(/\/+$/, '')) continue
+        r.startedPane = a.pane_id
+        pinned = true
       }
       if (pinned) this.save()
       for (const key of this.byName.values()) {
@@ -836,17 +841,6 @@ export class Agents extends Emitter<Events> {
     return false
   }
 
-  /**
-   * Take back the authority one attempt issued, and only its own: an attempt that found nothing to bind is over, so the
-   * capability it minted says nothing now. A newer run's route and credential stay exactly as they are, and a route this
-   * chat already holds for this same process (an earlier attempt of the same run) keeps the proof it carries.
-   */
-  private withdrawRoute(key: string, binding: string, capability?: string) {
-    const held = this.routes.get(key)
-    const carries = !!capability && !!held && held.includes(capability)
-    if (!carries && this.secretAccess.binding(key) === binding) this.secretAccess.revoke(key)
-  }
-
   /** the promise's own answer, or a rejection once its budget is spent: whatever it would have said later changes nothing */
   private withinRoute<T>(work: Promise<T>, ms: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -907,12 +901,11 @@ export class Agents extends Emitter<Events> {
     const chain = this.secretScope(key)
     // what the credential issued for this attempt proves: this chat and this process, never a chat or a pane it was not
     // verified in
-    const binding = `${proc.pid}:${r.started}`
-    const capability = chain ? this.secretAccess.issue(key, binding, chain) : undefined
+    const capability = chain ? this.secretAccess.issue(key, `${proc.pid}:${r.started}`, chain) : undefined
     const route = { chat: key, cwd: r.cwd, capability, credentialFile: this.records[key]?.env?.SHEPHERDR_SECRET_FILE ?? r.env?.SHEPHERDR_SECRET_FILE ?? env.SHEPHERDR_SECRET_FILE, ...(BOX ? { helper: env.SHEPHERDR_COMMAND } : { url: env.SHEPHERDR_URL }) }
     // the run this route is for, by when it started: a credential file is not overwritten by a run older than the one it
     // already holds (helper/route.pl), so a write overtaken by a replacement leaves that replacement's proof in place
-    const payload = { ...route, started: r.started }
+    const payload = { ...route, started: r.started, seq: ++this.routeSeq }
     const signature = JSON.stringify([proc.pid, route])
     if (this.routes.get(key) === signature) { this.routeSaid.delete(key); this.emit('routed', key); return true }
     const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
@@ -920,19 +913,16 @@ export class Agents extends Emitter<Events> {
     try {
       result = await this.withinRoute(this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(payload), timeoutMs: Math.max(2_500, endsAt - Date.now()) }), Math.max(2_500, endsAt - Date.now()))
     } catch (e) {
-      // the write never ran to an answer: nothing was written on purpose, and this attempt grants nothing
-      this.withdrawRoute(key, binding, capability)
+      // the write never ran to an answer: no route is installed, and the next pass asks again. What this attempt minted is
+      // left in place on purpose: an attempt of this same run may be about to write that very capability, and one nobody
+      // holds proves nothing (a newer run's own launch revokes it).
       this.routeDeferred(key, (e as { code?: string }).code === 'timeout' ? 'the provisioning write did not finish in time (asked again later)' : 'the provisioning write could not be made (asked again later)')
       throw new Error(ROUTING_FAILURE)
     }
     // A stop, a finish or a newer launch may have raced the asynchronous provisioning write: never restore its authority
     // (only what this attempt issued is taken back; a newer run's route and proof are left untouched).
-    if (!current()) {
-      this.withdrawRoute(key, binding, capability)
-      return this.routeDeferred(key, 'the run was replaced or stopped')
-    }
+    if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
     if (result.code) {
-      this.withdrawRoute(key, binding, capability)
       this.routeDeferred(key, result.code === 124 ? 'the provisioning write timed out (asked again later)' : `the provisioning write was refused (${result.code})`)
       throw new Error(ROUTING_FAILURE)
     }
