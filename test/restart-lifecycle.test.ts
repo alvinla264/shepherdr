@@ -822,3 +822,24 @@ test('a write that fails takes back the proof it minted, so the run is left with
     expect(w.closed).toEqual([])
   } finally { w.a.stop() }
 }, 20_000)
+
+test('a write the helper says a newer one overtook installs nothing, and its own proof is taken back', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let proof = ''
+  // the helper kept another attempt's files as the newest: this attempt's route is not the one on disk
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    proof = route.capability
+    return { code: 0, out: 'superseded\n', err: '' }
+  }
+  try {
+    await w.a.refresh()
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(false)
+    expect(w.a.record(key)?.finished).toBe(false)
+    // the proof this attempt minted does not authenticate, so nothing of it is believed later
+    expect(w.a.secretAccess.authenticate(proof)).toBeUndefined()
+  } finally { w.a.stop() }
+}, 20_000)

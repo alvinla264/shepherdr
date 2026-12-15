@@ -27,26 +27,23 @@ sub process_identity {
 
 sub route_dir { return "$ENV{HOME}/.shepherdr/helper/routes"; }
 
-# When a write was made, and which attempt of this worker made it: the attempt's own clock first (it keeps counting across
-# a worker restart, where the run's start time does not change), then the attempt's sequence for two made in one tick.
-sub write_clock {
-  my ($r) = @_;
-  return ($r->{at} // $r->{started} // 0, $r->{seq} // 0);
-}
-
-# Whether this write is the newest for the file it would replace: an attempt made later wins, so a write overtaken by a
-# retry of the same run or by a replacement leaves the newer file alone. An expected stamp says the file must belong to
-# this same process (a reused pid's older file does not count).
+# Whether this write is the newest for the file it would replace. The same run asking again always may (its proof is one
+# per run, and its pid and start time say it is that same run, whatever this worker's attempt clock says after a restart).
+# Otherwise the run started later wins, then the attempt made later, then the attempt's sequence for two made in one tick,
+# so a write overtaken by a retry or by a replacement leaves the newer file alone. An expected stamp says the file must
+# belong to this same process (a reused pid's older file does not count).
 sub newer_than {
   my ($file, $r, $stamp) = @_;
   return 1 unless -f $file;
   my $old = eval { open(my $f, '<', $file) or die; local $/; JSON::PP->new->decode(<$f>) };
   return 1 unless $old;
   return 1 if defined($stamp) && "$old->{stamp}" ne "$stamp";
-  my ($oldAt, $oldSeq) = write_clock($old);
-  my ($newAt, $newSeq) = write_clock($r);
+  return 1 if ($old->{pid} // 0) == ($r->{pid} // 0) && ($old->{started} // 0) == ($r->{started} // 0);
+  my ($oldRun, $newRun) = ($old->{started} // 0, $r->{started} // 0);
+  return $newRun > $oldRun if $newRun != $oldRun;
+  my ($oldAt, $newAt) = ($old->{at} // $oldRun, $r->{at} // $newRun);
   return $newAt > $oldAt if $newAt != $oldAt;
-  return $newSeq >= $oldSeq;
+  return ($r->{seq} // 0) >= ($old->{seq} // 0);
 }
 
 sub read_route {
@@ -160,6 +157,8 @@ sub routed_chat {
 
 sub bind_route {
   my ($pid, $json) = @_;
+  # whether this attempt's files are the ones that were kept: a write overtaken by a newer one is not installed as bound
+  my $wrote = 1;
   $json //= do { local $/; <STDIN> };
   my (undef, $stamp) = process_identity($pid);
   die "Agent process $pid is gone\n" unless defined $stamp;
@@ -196,7 +195,7 @@ sub bind_route {
     chmod(0600, $tmp) or die "route permissions: $!";
     print $f JSON::PP->new->canonical->encode($r); close $f;
     rename($tmp, "$d/$pid.json") or die "route: $!";
-  }
+  } else { $wrote = 0 }
   flock($plock, LOCK_UN);
   close $plock;
   if (my $file = $r->{credentialFile}) {
@@ -217,10 +216,11 @@ sub bind_route {
       sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
       print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";
       rename($tmp, $file) or die "credential rename failed: $!";
-    }
+    } else { $wrote = 0 }
     flock($lock, LOCK_UN);
     close $lock;
   }
+  print $wrote ? "bound\n" : "superseded\n";
 }
 
 unless (caller) {

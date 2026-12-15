@@ -755,6 +755,8 @@ export class Agents extends Emitter<Events> {
         if (r.startedPane !== undefined || !a || r.finished) continue
         const at = (a.foreground_cwd ?? a.cwd ?? '').replace(/\/+$/, '')
         if (!r.cwd || at !== r.cwd.replace(/\/+$/, '')) continue
+        // a pane another chat already has is that chat's agent, whatever name it is registered under now
+        if (Object.values(this.records).some((o) => o !== r && o.startedPane === a.pane_id)) continue
         r.startedPane = a.pane_id
         pinned = true
       }
@@ -942,7 +944,7 @@ export class Agents extends Emitter<Events> {
     const signature = JSON.stringify([proc.pid, route])
     if (this.routes.get(key) === signature) { this.routeSaid.delete(key); this.emit('routed', key); return true }
     const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
-    let result: { code: number }
+    let result: { code: number; out?: string }
     try {
       result = await this.withinRoute(this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(payload), timeoutMs: Math.max(2_500, endsAt - Date.now()) }), Math.max(2_500, endsAt - Date.now()))
     } catch (e) {
@@ -963,6 +965,12 @@ export class Agents extends Emitter<Events> {
       this.withdrawProof(key, capability)
       this.routeDeferred(key, result.code === 124 ? 'the provisioning write timed out (asked again later)' : `the provisioning write was refused (${result.code})`)
       throw new Error(ROUTING_FAILURE)
+    }
+    // the helper kept another write as the newest (a newer run's, or a later attempt's): what is on disk is not this
+    // proof, so nothing is installed and this attempt's own proof is taken back rather than passing off a dead route
+    if (result.out?.includes('superseded')) {
+      this.withdrawProof(key, capability)
+      return this.routeDeferred(key, 'a newer route write holds its files (asked again later)')
     }
     this.routes.set(key, signature)
     this.routeSaid.delete(key)

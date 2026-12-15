@@ -238,16 +238,15 @@ describe.if(perl)('a session owns its command route', () => {
     const bind = (started: number, capability: string) => bindWith(started, capability, 1)
     try {
       // the run a restart replaced wrote first, then the replacement; then the replaced one's write lands late
-      expect(bind(2000, 'newer').status).toBe(0)
-      expect(bind(1000, 'older').status).toBe(0)
+      expect(bind(2000, 'newer').stdout.toString()).toContain('bound')
+      expect(bind(1000, 'older').stdout.toString()).toContain('superseded')
       expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'newer', started: 2000 })
       // a run that really is newer still replaces it
       expect(bind(3000, 'newest').status).toBe(0)
       expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'newest', started: 3000 })
-      // a retry of the same run is ordered by its attempt: an earlier attempt's late write leaves the later one in place
-      expect(bindWith(3000, 'later', 5).status).toBe(0)
-      expect(bindWith(3000, 'earlier', 4).status).toBe(0)
-      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'later', seq: 5 })
+      // the same run asking again always writes: its proof is one per run, so its own files are never 'older' than itself
+      expect(bindWith(3000, 'again', 5).status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'again', seq: 5 })
       // after a worker restart the attempt sequence starts again, and the run's start time has not moved: the attempt's own
       // clock is what says the new worker's write is the newer one, so a live run is not left with a dead proof
       expect(bindWith(3000, 'next-worker', 1, 9000).status).toBe(0)
