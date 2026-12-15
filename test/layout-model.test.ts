@@ -216,13 +216,13 @@ describe.skipIf(!browser)('the model beside the message box', () => {
         const el = document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement
         el.scrollTop = 0
       })
-      const reading = await page.evaluate(() => (document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop)
       await box.fill('a draft to keep')
       await own.locator('button[aria-label="Attach files and more"]').click()
       await page.setInputFiles('input[name="file"]', [{ name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') }])
       const files = page.getByRole('list', { name: 'Attached files' })
       await files.getByText('keep.txt').waitFor()
       await page.waitForFunction(() => !document.querySelector('[data-attachment-state="uploading"], [data-attachment-state="finishing"]'))
+      const reading = await page.evaluate(() => (document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop)
       // open a model, ask for the restart, then back out: the draft, the attachment and the reading place stay
       await b.click()
       await page.getByRole('menuitemradio', { name: /^Sonnet 5.5/ }).click()
