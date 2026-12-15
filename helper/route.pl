@@ -6,6 +6,7 @@ use warnings;
 use JSON::PP;
 use File::Path qw(make_path);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+use Fcntl qw(:flock);
 use Cwd qw(getcwd abs_path);
 
 sub process_identity {
@@ -173,10 +174,25 @@ sub bind_route {
     make_path($base, { mode => 0700 });
     die "Unsafe credential owner\n" unless (stat($base))[4] == $<;
     chmod(0700, $base) or die "credential permissions: $!";
-    my $tmp = "$file.$$.tmp";
-    sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
-    print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";
-    rename($tmp, $file) or die "credential rename failed: $!";
+    # One run's proof at a time, newest run wins: a write overtaken by a replacement (the run started after it) leaves the
+    # replacement's file in place rather than putting a revoked credential back. The lock makes the read, compare and
+    # rename one step against the replacement's own write.
+    sysopen(my $lock, "$file.lock", O_WRONLY | O_CREAT, 0600) or die "credential lock failed: $!";
+    chmod(0600, "$file.lock");
+    flock($lock, LOCK_EX) or die "credential lock: $!";
+    my $newest = 1;
+    if (-f $file) {
+      my $old = eval { open(my $f, '<', $file) or die; local $/; JSON::PP->new->decode(<$f>) };
+      $newest = 0 if $old && ($old->{started} // 0) > ($r->{started} // 0);
+    }
+    if ($newest) {
+      my $tmp = "$file.$$.tmp";
+      sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
+      print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";
+      rename($tmp, $file) or die "credential rename failed: $!";
+    }
+    flock($lock, LOCK_UN);
+    close $lock;
   }
 }
 

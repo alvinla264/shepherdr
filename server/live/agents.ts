@@ -442,6 +442,9 @@ export class Agents extends Emitter<Events> {
   private starting = new Map<string, Promise<AgentInfo | null>>()
   /** agents being stopped for a restart: what you send waits for the one it starts */
   private stopping = new Set<string>()
+  /** the run each of those stops was begun for: only a launch that makes a newer run than the one a stop was begun for may
+   *  bind a route while it lasts (see beginStop and bindRoute) */
+  private stopRun = new Map<string, string | undefined>()
   private delivering = new Map<string, Promise<void>>()
   /** what went in lately with a screen's id: the chat gives the id back once it reads the message from the log */
   private delivered: OutItem[] = []
@@ -737,6 +740,17 @@ export class Agents extends Emitter<Events> {
         }
       }
       if (revived) this.save()
+      // a record from before a run kept the pane it started in learns it once, from herdr's own answer for its name: a
+      // route binds only a pane the run itself started in, so without it such a record could never be routed again
+      let pinned = false
+      for (const r of Object.values(this.records)) {
+        const a = this.live.get(r.name)
+        if (r.startedPane === undefined && a && !r.finished) {
+          r.startedPane = a.pane_id
+          pinned = true
+        }
+      }
+      if (pinned) this.save()
       for (const key of this.byName.values()) {
         const now = this.status(key)
         const was = this.told.get(key) ?? 'gone'
@@ -791,6 +805,17 @@ export class Agents extends Emitter<Events> {
     return this.routeEpoch.get(key) ?? 0
   }
 
+  /** a chat's run is being stopped, for a restart, a relaunch or a sleep: the run it has now is the one the stop is for */
+  private beginStop(key: string) {
+    this.stopping.add(key)
+    this.stopRun.set(key, this.records[key]?.launchId)
+  }
+
+  private endStop(key: string) {
+    this.stopping.delete(key)
+    this.stopRun.delete(key)
+  }
+
   /** take this chat's route and credential away for good: only a bind that starts after this may grant them again */
   private revokeRoute(key: string) {
     this.routes.delete(key)
@@ -836,10 +861,12 @@ export class Agents extends Emitter<Events> {
    *
    * A bind is authorized for the run it was asked for, and only while that run is still the one this chat has: the same
    * launch, in the pane it was started in, and nothing revoked since it began (a stop, a finish, a newer launch — see
-   * routeEpochOf). A restart's or a relaunch's own launch makes its new run before it binds it, so the run it just started
-   * is authorized where the old one is not; the transition flags (`stopping`) say what words wait for, never which process
-   * may hold this chat's route, so a bind does not ask them. Everything here is bounded (routeWithin), so a pane herdr is
-   * slow or silent about ends this attempt; nothing is granted on a failed or superseded one, and the next pass asks again.
+   * routeEpochOf). A stop that is still going (a restart, a relaunch, a sleep) may only be crossed by a launch that made a
+   * newer run than the one the stop was begun for, so a restart's or a relaunch's own new run is authorized where the run
+   * before it, and anything that starts a bind while it is being stopped, is not; the transition flags (`stopping`) hold
+   * what words wait for, and this is the one thing they say about authority. Everything here is bounded (routeWithin), the
+   * pane answer and the write each, so a pane herdr is slow or silent about, or a write that never ends, ends this attempt;
+   * nothing is granted on a failed or superseded one, and the next pass asks again.
    */
   private async bindRoute(r: AgentRecord, pane: string): Promise<boolean> {
     const key = r.key
@@ -856,8 +883,10 @@ export class Agents extends Emitter<Events> {
       const now = this.records[key]
       if (now ? now.finished : r.finished) return false
       if (now && now.launchId !== launch) return false
-      const started = now?.startedPane ?? r.startedPane
-      if (started !== undefined && started !== pane) return false
+      // only the run a chat was started in, recorded when it started: a pane herdr names today is not that run
+      if ((now?.startedPane ?? r.startedPane) !== pane) return false
+      // stopped right now: only a launch that made a newer run than the one the stop was begun for may grant anything
+      if (this.stopping.has(key) && this.stopRun.get(key) === launch) return false
       return this.routeEpochOf(key) === epoch
     }
     if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
@@ -881,16 +910,19 @@ export class Agents extends Emitter<Events> {
     const binding = `${proc.pid}:${r.started}`
     const capability = chain ? this.secretAccess.issue(key, binding, chain) : undefined
     const route = { chat: key, cwd: r.cwd, capability, credentialFile: this.records[key]?.env?.SHEPHERDR_SECRET_FILE ?? r.env?.SHEPHERDR_SECRET_FILE ?? env.SHEPHERDR_SECRET_FILE, ...(BOX ? { helper: env.SHEPHERDR_COMMAND } : { url: env.SHEPHERDR_URL }) }
+    // the run this route is for, by when it started: a credential file is not overwritten by a run older than the one it
+    // already holds (helper/route.pl), so a write overtaken by a replacement leaves that replacement's proof in place
+    const payload = { ...route, started: r.started }
     const signature = JSON.stringify([proc.pid, route])
     if (this.routes.get(key) === signature) { this.routeSaid.delete(key); this.emit('routed', key); return true }
     const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
     let result: { code: number }
     try {
-      result = await this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(route), timeoutMs: Math.max(2_500, endsAt - Date.now()) })
+      result = await this.withinRoute(this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(payload), timeoutMs: Math.max(2_500, endsAt - Date.now()) }), Math.max(2_500, endsAt - Date.now()))
     } catch (e) {
       // the write never ran to an answer: nothing was written on purpose, and this attempt grants nothing
       this.withdrawRoute(key, binding, capability)
-      this.routeDeferred(key, `the provisioning write could not be made: ${routeCondition(e)}`)
+      this.routeDeferred(key, (e as { code?: string }).code === 'timeout' ? 'the provisioning write did not finish in time (asked again later)' : 'the provisioning write could not be made (asked again later)')
       throw new Error(ROUTING_FAILURE)
     }
     // A stop, a finish or a newer launch may have raced the asynchronous provisioning write: never restore its authority
@@ -1212,12 +1244,12 @@ export class Agents extends Emitter<Events> {
     const p0 = this.starting.get(spec.key)
     const p = (async () => {
       await p0?.catch(() => undefined)
-      this.stopping.add(spec.key)
+      this.beginStop(spec.key)
       try {
         const first = await before?.()
         return await this.launch({ ...spec, ...(first ? { first } : {}) }, true)
       } finally {
-        this.stopping.delete(spec.key)
+        this.endStop(spec.key)
         this.deliver(spec.key)
       }
     })().finally(() => this.starting.delete(spec.key))
@@ -1446,7 +1478,7 @@ export class Agents extends Emitter<Events> {
   async relaunch(key: string, close: boolean, start: () => Promise<unknown>) {
     // revoked before the stop begins: a bind of the run being replaced cannot grant authority afterwards
     this.revokeRoute(key)
-    this.stopping.add(key)
+    this.beginStop(key)
     this.relaunching.add(key)
     try {
       const a = close ? this.info(key) : undefined
@@ -1456,7 +1488,7 @@ export class Agents extends Emitter<Events> {
       }
       await start()
     } finally {
-      this.stopping.delete(key)
+      this.endStop(key)
       this.relaunching.delete(key)
       this.deliver(key)
     }
@@ -2104,7 +2136,7 @@ export class Agents extends Emitter<Events> {
       if (a && (!['idle', 'done'].includes(this.status(key)) || !['idle', 'done'].includes(current?.agent_status ?? '') || this.menuUp?.(key) || this.stillRuns(key) || this.waiting(key).length))
         throw new Error(`${key} is no longer safely idle.`)
     }
-    this.stopping.add(key)
+    this.beginStop(key)
     // revoked as the stop begins: a bind of the run being stopped cannot grant authority while it closes
     this.revokeRoute(key)
     try {
@@ -2135,7 +2167,7 @@ export class Agents extends Emitter<Events> {
       this.revokeRoute(key)
       await this.refresh()
     } finally {
-      this.stopping.delete(key)
+      this.endStop(key)
     }
   }
 

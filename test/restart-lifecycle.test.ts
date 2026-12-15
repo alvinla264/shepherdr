@@ -53,7 +53,7 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; startLost?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean; agentGetDown?: boolean; routing?: boolean; peer?: boolean } = {}) {
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; startLost?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean; agentGetDown?: boolean; routing?: boolean; peer?: boolean; paneUnrecorded?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
@@ -153,7 +153,7 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
   // a record Shepherdr launched: it writes `finished` on every launch, so a live one reads false, and only a stopped one
   // (`o.finished`) reads true. It knows the pane it was started in, as every launch records.
   writeJson('agents.json', {
-    [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, finished: !!o.finished, startedPane: old.pane_id },
+    [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, finished: !!o.finished, ...(o.paneUnrecorded ? {} : { startedPane: old.pane_id }) },
     ...(o.peer ? { [peerKey]: { ...peerSpec, sessionId: 'peer-session', logs: [], started: 1, finished: false, startedPane: sibling.pane_id } } : {}),
   })
   writeJson('outbox.json', [])
@@ -678,5 +678,69 @@ test('an agent herdr names in another pane is not this chat run, so its route is
     // nothing was closed, started or taken over either
     expect(w.closed).toEqual([])
     expect(w.started).toEqual([])
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a bind begun while the chat is being stopped is refused, and a restart crosses its own stop', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  try {
+    await w.a.refresh()
+    // a relaunch whose start does nothing leaves the chat mid-stop: a pass begun there may not grant its run anything,
+    // because that run is the one being stopped (the one a new launch makes is a different run, and is bound in its launch)
+    await w.a.relaunch(key, false, async () => {
+      await w.a.repairRoutes()
+      expect(w.binds).toEqual([])
+      expect(w.a.routed(key)).toBe(false)
+    })
+    // and once the stop is over, the same pass binds that run
+    expect(w.a.routed(key)).toBe(false)
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(true)
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a provisioning write that never ends is over at its budget, so it cannot pin a pass', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  w.a.routeWithin = 100
+  try {
+    await w.a.refresh()
+    let attempted!: () => void
+    const tried = new Promise<void>((resolve) => (attempted = resolve))
+    // the write is taken and never answers: only the attempt's own budget ends it
+    w.a.routeProvision = async (argv) => {
+      w.binds.push({ pid: Number(argv[3]), route: {} })
+      attempted()
+      return new Promise(() => undefined)
+    }
+    const pass = w.a.repairRoutes()
+    await tried
+    await pass
+    expect(w.a.routed(key)).toBe(false)
+    // and the chat is left alone, not finished or closed by an attempt that granted nothing
+    expect(w.a.record(key)?.finished).toBe(false)
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a record from before runs kept their pane learns it from herdr once, and is routed', async () => {
+  const w = world({ routing: true, paneUnrecorded: true })
+  routing(w)
+  try {
+    expect(w.a.record(key)?.startedPane).toBeUndefined()
+    await w.a.refresh()
+    // herdr's own answer for that name pins the pane it was found in, once
+    expect(w.a.record(key)?.startedPane).toBe(old.pane_id)
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(true)
+    expect(w.binds.at(-1)!.pid).toBe(w.pidOf(old.pane_id))
+    // and from then on only that pane is its run: another pane herdr names is never bound to it
+    w.binds.length = 0
+    w.agents.set(name, { ...w.agents.get(name)!, pane_id: sibling.pane_id })
+    await w.a.refresh()
+    await w.a.repairRoutes()
+    expect(w.binds).toEqual([])
   } finally { w.a.stop() }
 }, 20_000)
