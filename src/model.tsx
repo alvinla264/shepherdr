@@ -115,7 +115,7 @@ export function ModelBar({ chatKey }: { chatKey: string }) {
           aria-haspopup="menu"
           aria-expanded={open}
           aria-busy={busy ? true : undefined}
-          aria-disabled={why ? true : undefined}
+          data-model-readonly={why ? '' : undefined}
           aria-label={`Model: ${showed}${why ? `. ${why}` : busy ? '. Switching' : '. Change model'}`}
           onClick={toggle}
           className={clsx(

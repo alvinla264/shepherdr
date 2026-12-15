@@ -527,16 +527,17 @@ describe.skipIf(!browser)('the keyboard, like iMessage and Slack', () => {
       const top = () => page.evaluate(() => document.querySelector('[data-msg]')!.closest('.overflow-y-auto')!.scrollTop)
       const at = await top()
       // inside the chat, above the model row and the box: the box is taller now, so no fixed screen point is used
-      const from = Math.max(80, Math.round(box.top) - 260)
-      await slide([x, from], [x, from + 220])
+      const to = Math.round(box.top) - 80
+      const from = Math.max(80, to - 240)
+      await slide([x, from], [x, to])
       await still()
       const up = await top()
       expect(up).toBeLessThan(at - 100)
-      await slide([x, from + 220], [x, from])
+      await slide([x, to], [x, from])
       await still()
       expect(await top()).toBeGreaterThan(up + 100)
       await touch('touchStart', x, 250)
-      for (const y of [400, 550, 300, 150, 500, box.top - 40]) await touch('touchMove', x, y)
+      for (const y of [400, 550, 300, 150, 500, box.top - 80]) await touch('touchMove', x, y)
       await touch('touchEnd')
       await keeps()
       // sideways keeps it too, and so does a thumb's arc from the edge that opens the drawer, dipping past the box

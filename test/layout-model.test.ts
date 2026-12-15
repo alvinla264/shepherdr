@@ -161,7 +161,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await b.waitFor()
       expect(await b.textContent()).toContain('Opus 5.5')
       expect(await b.textContent()).toContain('last used')
-      expect(await b.getAttribute('aria-disabled')).toBe('true')
+      expect(await b.getAttribute('data-model-readonly')).toBe('')
       await b.click()
       expect(await page.getByRole('menu', { name: 'Models' }).textContent()).toContain('asleep')
       expect(await page.getByRole('menuitemradio').first().isDisabled()).toBe(true)
@@ -182,7 +182,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await b3.waitFor()
       expect(await b3.textContent()).toContain('Opus 5.5')
       expect(await b3.textContent()).toContain('last used')
-      expect(await b3.getAttribute('aria-disabled')).toBe('true')
+      expect(await b3.getAttribute('data-model-readonly')).toBe('')
       await b3.click()
       expect(await page.getByRole('menu', { name: 'Models' }).textContent()).toMatch(/done/i)
     } finally {
