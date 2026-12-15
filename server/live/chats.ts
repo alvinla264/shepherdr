@@ -1222,7 +1222,7 @@ export class Chats {
     }
     // its agent is gone: what this launch last reported is still what it last ran on
     const kept = this.lastRuntime.get(key)
-    return !this.agents.info(key) && kept?.started === r.started ? kept.rt : undefined
+    return !this.agents.info(key) && kept && kept.started === r.started ? kept.rt : undefined
   }
 
   private replying(key: string, ev: LogEvent[]) {
