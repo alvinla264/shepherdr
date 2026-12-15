@@ -290,6 +290,19 @@ export interface Sent {
 
 export const ROUTING_FAILURE = 'Could not provision private agent command routing'
 
+/**
+ * Why a route attempt could not ask herdr about a pane, in one plain condition: none of these is evidence about the run
+ * itself, so each is tried again on a later pass (and none of them carries a route, a credential or a socket's words).
+ */
+function routeCondition(e: unknown) {
+  const code = (e as { code?: string }).code ?? ''
+  const message = (e as Error)?.message ?? ''
+  if (code === 'pane_not_found' || code === 'stale_pane_target' || /no such pane|pane .*not found|gone/i.test(message)) return 'its pane is gone (asked again later)'
+  if (code === 'timeout' || /timed out/i.test(message)) return 'herdr did not answer for its pane in time (asked again later)'
+  if (code === 'unreachable' || code === 'lost' || code === 'closed') return 'herdr was not reachable (asked again later)'
+  return 'its pane could not be read (asked again later)'
+}
+
 type Events = {
   routed: [key: string]
   status: [key: string, status: AgentStatus | 'gone']
@@ -410,6 +423,22 @@ export class Agents extends Emitter<Events> {
   private routesAt = 0
   private routing = false
   private routes = new Map<string, string>()
+  /** what a run's authority is issued under: a stop, a finish or a newer launch revokes it, and a bind that started before
+   *  that can never grant authority afterwards (see bindRoute) */
+  private routeEpoch = new Map<string, number>()
+  /** the condition a chat's last route attempt stopped on, so one that keeps failing says it once rather than every pass */
+  private routeSaid = new Map<string, string>()
+  /** how often the timer repairs routes, and how soon it asks again while a chat that is up has no route yet (each
+   *  attempt is bounded, and a test turns both off or shortens them) */
+  routesEvery = 30_000
+  routesRetry = 5_000
+  /** one route attempt's whole budget, herdr's answer for the pane and the provisioning write together: a pane herdr is
+   *  slow or silent about ends an attempt rather than pinning a launch or a repair pass */
+  routeWithin = 8_000
+  /** how many chats one repair pass binds at a time: an agent herdr is slow about holds up no other agent */
+  routeFanout = 3
+  /** the provisioning command (helper/route.pl); a test fakes the write instead of running perl */
+  routeProvision = (argv: string[], o: { stdin?: string; timeoutMs?: number }) => run(argv, o)
   private starting = new Map<string, Promise<AgentInfo | null>>()
   /** agents being stopped for a restart: what you send waits for the one it starts */
   private stopping = new Set<string>()
@@ -715,13 +744,13 @@ export class Agents extends Emitter<Events> {
         if (was !== now) this.changed(key, now)
       }
       for (const r of Object.values(this.records)) {
-        if (!this.live.has(r.name) || r.finished) {
-          this.secretAccess.revoke(r.key)
-          this.routes.delete(r.key)
-        }
+        if (!this.live.has(r.name) || r.finished) this.revokeRoute(r.key)
       }
-      // Repair running sessions without interrupting them, including ones restored by herdr.
-      if (Date.now() - this.routesAt > 30_000 && !this.routing) {
+      // Repair running sessions without interrupting them, including ones restored by herdr. A chat that is up with no
+      // route yet is asked again soon: an agent whose own commands cannot reach Shepherdr (a coordinator's exchange and
+      // secret calls) must not wait out the timer's longer cycle for it.
+      const waiting = Object.values(this.records).some((r) => this.live.has(r.name) && !r.finished && !this.routes.has(r.key))
+      if (Date.now() - this.routesAt > (waiting ? this.routesRetry : this.routesEvery) && !this.routing) {
         this.routesAt = Date.now()
         void this.repairRoutes()
       }
@@ -757,46 +786,156 @@ export class Agents extends Emitter<Events> {
     }
   }
 
-  /** Bind the actual CLI process, not HERDR_PANE_ID (old shells can inherit another pane's id). */
-  private async bindRoute(r: AgentRecord, pane: string) {
-    if (r.isolation) {
-      if (!r.finished) { this.routes.set(r.key, `isolated:${r.isolation.run}`); this.emit('routed', r.key) }
-      return
-    }
-    // the run this bind is for: a bind that crosses a new launch must not hand the new run's chat a route to an older process
-    const launch = this.records[r.key]?.launchId
-    const p = await herdr.processInfo(pane)
-    const proc = p.foreground_processes?.find((x) => x.pid && isAgentProcess(r.kind, x.argv))
-    if (!proc?.pid || r.finished || this.records[r.key]?.finished || this.stopping.has(r.key)) { this.routes.delete(r.key); this.secretAccess.revoke(r.key); return }
-    const env = agentEnv(r.key, ROOT)
-    const chain = this.secretScope(r.key)
-    const capability = chain ? this.secretAccess.issue(r.key, `${proc.pid}:${r.started}`, chain) : undefined
-    const route = { chat: r.key, cwd: r.cwd, capability, credentialFile: this.records[r.key]?.env?.SHEPHERDR_SECRET_FILE ?? r.env?.SHEPHERDR_SECRET_FILE ?? env.SHEPHERDR_SECRET_FILE, ...(BOX ? { helper: env.SHEPHERDR_COMMAND } : { url: env.SHEPHERDR_URL }) }
-    const signature = JSON.stringify([proc.pid, route])
-    if (this.routes.get(r.key) === signature) { this.emit('routed', r.key); return }
-    const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
-    const result = await run(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(route), timeoutMs: 5000 })
-    if (result.code) {
-      this.routes.delete(r.key)
-      this.secretAccess.revoke(r.key)
-      throw new Error(ROUTING_FAILURE)
-    }
-    // A stop, or a new launch, may have raced the asynchronous provisioning write. Never restore its authority.
-    if (this.records[r.key]?.finished || this.stopping.has(r.key) || this.records[r.key]?.launchId !== launch) {
-      this.secretAccess.revoke(r.key)
-      return
-    }
-    this.routes.set(r.key, signature)
-    this.emit('routed', r.key)
+  /** what a run's route authority is issued under: every revocation (a stop, a finish, a newer launch) changes it */
+  private routeEpochOf(key: string) {
+    return this.routeEpoch.get(key) ?? 0
   }
 
-  private async repairRoutes() {
-    this.routing = true
+  /** take this chat's route and credential away for good: only a bind that starts after this may grant them again */
+  private revokeRoute(key: string) {
+    this.routes.delete(key)
+    this.secretAccess.revoke(key)
+    this.routeEpoch.set(key, this.routeEpochOf(key) + 1)
+  }
+
+  /**
+   * An attempt that verified nothing: no authority is granted and what the chat already holds is left alone (a pane herdr
+   * is briefly slow or silent about is no evidence that the run it holds is gone). Says once which condition it stopped
+   * on, never a route's contents, and the next pass asks again.
+   */
+  private routeDeferred(key: string, why: string) {
+    if (this.routeSaid.get(key) !== why) {
+      this.routeSaid.set(key, why)
+      console.error(`shepherdr: routing ${key}: ${why}`)
+    }
+    return false
+  }
+
+  /**
+   * Take back the authority one attempt issued, and only its own: an attempt that found nothing to bind is over, so the
+   * capability it minted says nothing now. A newer run's route and credential stay exactly as they are, and a route this
+   * chat already holds for this same process (an earlier attempt of the same run) keeps the proof it carries.
+   */
+  private withdrawRoute(key: string, binding: string, capability?: string) {
+    const held = this.routes.get(key)
+    const carries = !!capability && !!held && held.includes(capability)
+    if (!carries && this.secretAccess.binding(key) === binding) this.secretAccess.revoke(key)
+  }
+
+  /** the promise's own answer, or a rejection once its budget is spent: whatever it would have said later changes nothing */
+  private withinRoute<T>(work: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const spent = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('route attempt timed out'), { code: 'timeout' })), ms)
+    })
+    return Promise.race([work, spent]).finally(() => clearTimeout(timer))
+  }
+
+  /**
+   * Bind the actual CLI process, not HERDR_PANE_ID (old shells can inherit another pane's id).
+   *
+   * A bind is authorized for the run it was asked for, and only while that run is still the one this chat has: the same
+   * launch, in the pane it was started in, and nothing revoked since it began (a stop, a finish, a newer launch — see
+   * routeEpochOf). A restart's or a relaunch's own launch makes its new run before it binds it, so the run it just started
+   * is authorized where the old one is not; the transition flags (`stopping`) say what words wait for, never which process
+   * may hold this chat's route, so a bind does not ask them. Everything here is bounded (routeWithin), so a pane herdr is
+   * slow or silent about ends this attempt; nothing is granted on a failed or superseded one, and the next pass asks again.
+   */
+  private async bindRoute(r: AgentRecord, pane: string): Promise<boolean> {
+    const key = r.key
+    if (r.isolation) {
+      if (r.finished) return false
+      this.routes.set(key, `isolated:${r.isolation.run}`)
+      this.emit('routed', key)
+      return true
+    }
+    // the run this bind is for: a bind that crosses a new launch must not hand the new run's chat a route to an older process
+    const launch = r.launchId
+    const epoch = this.routeEpochOf(key)
+    const current = () => {
+      const now = this.records[key]
+      if (now ? now.finished : r.finished) return false
+      if (now && now.launchId !== launch) return false
+      const started = now?.startedPane ?? r.startedPane
+      if (started !== undefined && started !== pane) return false
+      return this.routeEpochOf(key) === epoch
+    }
+    if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
+    // one budget for this attempt: herdr's answer for the pane first (at most half of it), then the write with what is
+    // left and always enough for a helper to start (a long pane read must not leave the write a moment to run in)
+    const endsAt = Date.now() + this.routeWithin
+    const readFor = Math.max(250, Math.min(5_000, Math.round(this.routeWithin / 2)))
+    let proc: { pid?: number } | undefined
     try {
-      for (const r of Object.values(this.records)) {
-        const a = this.live.get(r.name)
-        if (a) await this.bindRoute(r, a.pane_id).catch((e) => console.error(`shepherdr: routing ${r.key}: ${e.message}`))
-      }
+      const p = await this.withinRoute(herdr.processInfo(pane), readFor)
+      proc = p.foreground_processes?.find((x) => x.pid && isAgentProcess(r.kind, x.argv))
+    } catch (e) {
+      return this.routeDeferred(key, routeCondition(e))
+    }
+    if (!proc?.pid) return this.routeDeferred(key, 'its pane holds no agent process (asked again later)')
+    if (!current()) return this.routeDeferred(key, 'the run was replaced or stopped')
+    const env = agentEnv(key, ROOT)
+    const chain = this.secretScope(key)
+    // what the credential issued for this attempt proves: this chat and this process, never a chat or a pane it was not
+    // verified in
+    const binding = `${proc.pid}:${r.started}`
+    const capability = chain ? this.secretAccess.issue(key, binding, chain) : undefined
+    const route = { chat: key, cwd: r.cwd, capability, credentialFile: this.records[key]?.env?.SHEPHERDR_SECRET_FILE ?? r.env?.SHEPHERDR_SECRET_FILE ?? env.SHEPHERDR_SECRET_FILE, ...(BOX ? { helper: env.SHEPHERDR_COMMAND } : { url: env.SHEPHERDR_URL }) }
+    const signature = JSON.stringify([proc.pid, route])
+    if (this.routes.get(key) === signature) { this.routeSaid.delete(key); this.emit('routed', key); return true }
+    const router = BOX ? join(helperDir(BOX.home), 'route.pl') : join(ROOT, 'helper', 'route.pl')
+    let result: { code: number }
+    try {
+      result = await this.routeProvision(['perl', router, '--bind', String(proc.pid)], { stdin: JSON.stringify(route), timeoutMs: Math.max(2_500, endsAt - Date.now()) })
+    } catch (e) {
+      // the write never ran to an answer: nothing was written on purpose, and this attempt grants nothing
+      this.withdrawRoute(key, binding, capability)
+      this.routeDeferred(key, `the provisioning write could not be made: ${routeCondition(e)}`)
+      throw new Error(ROUTING_FAILURE)
+    }
+    // A stop, a finish or a newer launch may have raced the asynchronous provisioning write: never restore its authority
+    // (only what this attempt issued is taken back; a newer run's route and proof are left untouched).
+    if (!current()) {
+      this.withdrawRoute(key, binding, capability)
+      return this.routeDeferred(key, 'the run was replaced or stopped')
+    }
+    if (result.code) {
+      this.withdrawRoute(key, binding, capability)
+      this.routeDeferred(key, result.code === 124 ? 'the provisioning write timed out (asked again later)' : `the provisioning write was refused (${result.code})`)
+      throw new Error(ROUTING_FAILURE)
+    }
+    this.routes.set(key, signature)
+    this.routeSaid.delete(key)
+    this.emit('routed', key)
+    return true
+  }
+
+  /**
+   * Repair the routes of the runs that are up, a few at a time, each attempt bounded by its own budget (bindRoute): one
+   * agent herdr is slow or silent about holds up neither another agent nor the next pass, and a pass that fails grants
+   * nothing and is asked again on a later one. Never starts, closes or renames anything.
+   */
+  async repairRoutes() {
+    if (this.routing) return
+    this.routing = true
+    const up = Object.values(this.records).flatMap((r) => {
+      const a = this.live.get(r.name)
+      return a ? [{ r, pane: a.pane_id }] : []
+    })
+    const queue = up.values()
+    try {
+      const workers = Math.max(1, Math.min(this.routeFanout, up.length))
+      await Promise.all(
+        Array.from({ length: workers }, async () => {
+          for (let next = queue.next(); !next.done; next = queue.next()) {
+            const { r, pane } = next.value
+            await this.bindRoute(r, pane).catch((e) => {
+              // a provisioning write that failed is said already, in its own words, by the attempt that made it
+              if ((e as Error).message !== ROUTING_FAILURE) console.error(`shepherdr: routing ${r.key}: ${(e as Error).message}`)
+            })
+          }
+        }),
+      )
     } finally { this.routing = false }
   }
 
@@ -1126,8 +1265,8 @@ export class Agents extends Emitter<Events> {
     this.launchAllowed?.(prepared)
     // gateRoute is for this launch only, never part of the record kept for the run
     const { first, pane: place, was, fresh, gateRoute, ...spec } = prepared
-    this.secretAccess.revoke(spec.key)
-    this.routes.delete(spec.key)
+    // a new run, and its authority starts empty: the one before it (and any bind of it still in flight) grants nothing
+    this.revokeRoute(spec.key)
     const old = this.records[spec.key]
     const resume = !fresh && old && old.kind === spec.kind && (old.sessionId || old.logs.length)
     const r: AgentRecord = old ?? { ...spec, logs: [], started: Date.now() }
@@ -1305,8 +1444,8 @@ export class Agents extends Emitter<Events> {
   /** started again by `start` (that resumes its session), its pane closed first where it still holds it (its CLI
    *  exited, or runs on outdated files). Meanwhile what you send waits for the one it starts, as in a restart */
   async relaunch(key: string, close: boolean, start: () => Promise<unknown>) {
-    this.secretAccess.revoke(key)
-    this.routes.delete(key)
+    // revoked before the stop begins: a bind of the run being replaced cannot grant authority afterwards
+    this.revokeRoute(key)
     this.stopping.add(key)
     this.relaunching.add(key)
     try {
@@ -1764,8 +1903,7 @@ export class Agents extends Emitter<Events> {
     // A restart's refused close did not finish the run. Keep its record and routing as they were, rather than
     // stranding messages behind finished:true until some later refresh happens to repair it.
     if (strict && a) await herdr.closePane(a.pane_id)
-    this.secretAccess.revoke(key)
-    this.routes.delete(key)
+    this.revokeRoute(key)
     if (r) r.finished = true
     this.save()
     if (!a) return
@@ -1967,6 +2105,8 @@ export class Agents extends Emitter<Events> {
         throw new Error(`${key} is no longer safely idle.`)
     }
     this.stopping.add(key)
+    // revoked as the stop begins: a bind of the run being stopped cannot grant authority while it closes
+    this.revokeRoute(key)
     try {
       if (a) {
         const pane = a.pane_id
@@ -1992,8 +2132,7 @@ export class Agents extends Emitter<Events> {
           } else throw e
         }
       }
-      this.secretAccess.revoke(key)
-      this.routes.delete(key)
+      this.revokeRoute(key)
       await this.refresh()
     } finally {
       this.stopping.delete(key)
@@ -2015,8 +2154,7 @@ export class Agents extends Emitter<Events> {
 
   /** a deleted task's agent, forgotten: its record (so its chat no longer reads its CLI's log) and what waited for it */
   forget(key: string) {
-    this.secretAccess.revoke(key)
-    this.routes.delete(key)
+    this.revokeRoute(key)
     const r = this.records[key]
     if (r && this.byName.get(r.name) === key) this.byName.delete(r.name)
     delete this.records[key]

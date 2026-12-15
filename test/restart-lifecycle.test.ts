@@ -20,6 +20,11 @@ const name = 'shep-repo'
 const cwd = join(home, 'repo')
 mkdirSync(cwd)
 const spec = { key, name, kind: 'pi', cwd, workspace: 'repo', tab: 'Coordinator' }
+// a second chat of the same space, in herdr's own workspace: what a repair pass must not hold up for another agent
+const peerKey = 'p:test:repo-peer'
+const peerSpec = { key: peerKey, name: 'someone-else', kind: 'pi', cwd, workspace: 'child', tab: 'Agent' }
+/** the scope a coordinator's scoped credential proof is issued for */
+const chain = ['p:test:repo', 'm:test', 'all']
 const old: AgentInfo = { name, agent: 'pi', agent_status: 'idle', pane_id: 'parent:old', workspace_id: 'parent', tab_id: 'old', cwd, interactive_ready: true }
 const sibling: AgentInfo = { ...old, name: 'someone-else', pane_id: 'child:agent', workspace_id: 'child', tab_id: 'child' }
 const sockets = new Set<Socket>()
@@ -48,13 +53,26 @@ const server = createServer((socket) => {
 await new Promise<void>((resolve) => server.listen(process.env.HERDR_SOCKET_PATH, resolve))
 afterAll(() => { for (const socket of sockets) socket.destroy(); server.close() })
 
-function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; startLost?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean; agentGetDown?: boolean } = {}) {
+function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: boolean; startLost?: boolean; extraPane?: boolean; wait?: () => Promise<void>; finished?: boolean; system?: string; atShell?: boolean; agentGetDown?: boolean; routing?: boolean; peer?: boolean } = {}) {
   const panes = new Set([old.pane_id, sibling.pane_id, ...(o.extraPane ? ['parent:human'] : [])])
   const agents = new Map([[name, { ...old }], ['someone-else', { ...sibling }]])
   const closed: string[] = []
   const started: { pane: string; args: string[] }[] = []
   const messages: { pane: string; text: string }[] = []
   const refused: string[] = []
+  // what a route attempt really asks herdr and the provisioning command, when a test wants to see it (`routing`): a pane
+  // herdr answers for holds one Pi with a pid of its own, and every pane keeps the same one. Two panes a test can make
+  // herdr slow to answer for, or say are gone, without touching anything real.
+  const pids = new Map<string, number>()
+  const pidOf = (pane: string) => {
+    if (!pids.has(pane)) pids.set(pane, 4000 + pids.size)
+    return pids.get(pane)!
+  }
+  const hang = new Set<string>()
+  /** the panes herdr has not answered for yet: a pass that came back while these are still open did not wait on them */
+  const open = new Set<string>()
+  const gone = new Set<string>()
+  const binds: { pid: number; route: Record<string, any> }[] = []
   let next = 0
   const fail = (code: string, message: string): never => { throw Object.assign(new Error(message), { code }) }
   answer = (method, p) => {
@@ -103,14 +121,22 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
         return { agent }
       }
       case 'pane.process_info': {
-        if (!panes.has(p.pane_id)) fail('pane_not_found', 'gone')
+        if (!panes.has(p.pane_id) || gone.has(p.pane_id)) fail('pane_not_found', 'gone')
+        // herdr answers for this pane late: an attempt that waits for it is over before the answer arrives
+        if (hang.has(p.pane_id)) {
+          open.add(p.pane_id)
+          return new Promise<void>((resolve) => setTimeout(resolve, 1_500)).then(() => {
+            open.delete(p.pane_id)
+            return { process_info: { shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ argv: ['/bin/sh'] }] } }
+          })
+        }
         const agent = [...agents.values()].find((a) => a.pane_id === p.pane_id)
         // No real PID: route provisioning must not bind a test to a host process. What herdr reports of a pane: a live pi
         // writes over its own command line as it starts, so it reads `pi` alone there whatever files it was started with;
         // a pane whose agent ended (`atShell`) or that holds none shows the shell at its prompt
         const info: ProcessInfo = (o.atShell && p.pane_id === old.pane_id) || !agent
           ? { shell_pid: 100, foreground_process_group_id: 100, foreground_processes: [{ argv: ['/bin/sh'] }] }
-          : { shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ argv: ['pi'] }] }
+          : { shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ argv: ['pi'], ...(o.routing ? { pid: pidOf(p.pane_id) } : {}) }] }
         return { process_info: info }
       }
       case 'agent.prompt': {
@@ -125,10 +151,13 @@ function world(o: { refuseClose?: boolean; refuseTab?: boolean; refuseStart?: bo
     }
   }
   // a record Shepherdr launched: it writes `finished` on every launch, so a live one reads false, and only a stopped one
-  // (`o.finished`) reads true
-  writeJson('agents.json', { [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, finished: !!o.finished } })
+  // (`o.finished`) reads true. It knows the pane it was started in, as every launch records.
+  writeJson('agents.json', {
+    [key]: { ...spec, ...(o.system ? { system: o.system } : {}), sessionId: 'saved-session', logs: [join(home, 'saved-session.jsonl')], started: 1, finished: !!o.finished, startedPane: old.pane_id },
+    ...(o.peer ? { [peerKey]: { ...peerSpec, sessionId: 'peer-session', logs: [], started: 1, finished: false, startedPane: sibling.pane_id } } : {}),
+  })
   writeJson('outbox.json', [])
-  return { a: new Agents(), panes, agents, closed, started, messages, refused }
+  return { a: new Agents(), panes, agents, closed, started, messages, refused, binds, hang, open, gone, pidOf }
 }
 
 test('restart preserves a parent worktree group, its other agent, and the coordinator session', async () => {
@@ -467,3 +496,187 @@ test('an agent herdr names in another pane is not the run this chat started', as
     expect(w.panes.has(started!.pane_id)).toBe(true)
   } finally { w.a.stop() }
 })
+
+/* ---------- the route a run's own commands reach Shepherdr through ---------- */
+
+// A route is bound to one verified process: the Pi herdr reports in the pane that run was started in. A restart and a
+// relaunch make a new run and bind it in that same launch; the one before it is revoked as it starts. Herdr's answer for
+// a pane and the provisioning write are each bounded, so a pane herdr is slow or silent about ends an attempt instead of
+// pinning a launch or a repair pass, and nothing is granted by one that did not finish.
+/** a world that really provisions routes, with the write faked: what the route carries is asserted, perl is not run */
+function routing(w: ReturnType<typeof world>) {
+  // every test drives its own pass: no timer pass lands in the middle of it
+  w.a.routesEvery = Infinity
+  w.a.routesRetry = Infinity
+  w.a.secretScope = () => chain
+  w.a.routeProvision = async (argv, o) => {
+    // the helper's own command line: bind this pid to the route on stdin, and never a test's own process
+    expect(argv[2]).toBe('--bind')
+    w.binds.push({ pid: Number(argv[3]), route: JSON.parse(o.stdin!) })
+    return { code: 0, out: '', err: '' }
+  }
+}
+
+test('a restart binds the route of the replacement run, and the run it replaced keeps no authority', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  try {
+    await w.a.refresh()
+    // the run up now, bound the way a wake's look binds it
+    expect(await w.a.bindRouteNow(key)).toBe(true)
+    const replaced = w.binds.at(-1)!
+    expect(replaced.pid).toBe(w.pidOf(old.pane_id))
+    const replacedProof = replaced.route.capability
+    expect(w.a.secretAccess.authenticate(replacedProof)).toEqual({ chat: key, chain })
+    const restarted = await w.a.restart(spec)
+    // the replacement is bound in its own launch, to the Pi herdr reports in the pane it started in
+    const bound = w.binds.at(-1)!
+    expect(bound.pid).toBe(w.pidOf(restarted!.pane_id))
+    expect(bound.route).toMatchObject({ chat: key })
+    expect(w.a.routed(key)).toBe(true)
+    // what the route carries is the scoped proof the coordinator's own exchange and secret commands authenticate through
+    expect(w.a.secretAccess.authenticate(bound.route.capability)).toEqual({ chat: key, chain })
+    // and the run it replaced holds nothing any more
+    expect(w.a.secretAccess.authenticate(replacedProof)).toBeUndefined()
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a relaunch binds the route of the run it starts, on that run own Pi', async () => {
+  const w = world({ routing: true, atShell: true, extraPane: true, system: 'You are the coordinator of this space.' })
+  routing(w)
+  try {
+    await w.a.refresh()
+    expect(await w.a.wrong(key)).toBe('exited')
+    await w.a.relaunch(key, true, () => w.a.ensure({ ...spec, system: 'You are the coordinator of this space.' }))
+    expect(w.started).toHaveLength(1)
+    const bound = w.binds.at(-1)!
+    expect(bound.pid).toBe(w.pidOf(w.started[0]!.pane))
+    expect(bound.route.chat).toBe(key)
+    expect(w.a.routed(key)).toBe(true)
+    expect(w.a.secretAccess.authenticate(bound.route.capability)).toEqual({ chat: key, chain })
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a pane herdr is slow to answer for ends its attempt without holding up another agent or the next pass', async () => {
+  const w = world({ routing: true, peer: true })
+  routing(w)
+  w.a.routeWithin = 50
+  try {
+    await w.a.refresh()
+    // the coordinator's pane: herdr answers it only long after any attempt may wait
+    w.hang.add(old.pane_id)
+    await w.a.repairRoutes()
+    // the pass came back while herdr still owed an answer for that pane, and the other agent was bound in it
+    expect(w.open.has(old.pane_id)).toBe(true)
+    expect(w.a.routed(key)).toBe(false)
+    expect(w.a.routed(peerKey)).toBe(true)
+    expect(w.binds.map((b) => b.pid)).toEqual([w.pidOf(sibling.pane_id)])
+    // and the next pass, once the pane answers, binds that run: a slow answer costs one attempt, not the route
+    w.hang.delete(old.pane_id)
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(true)
+    expect(w.binds.at(-1)!.route.chat).toBe(key)
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a pane herdr says is gone ends that attempt, and a later pass binds the run that is back', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  try {
+    await w.a.refresh()
+    w.gone.add(old.pane_id)
+    // nothing throws and nothing is granted: herdr's answer about the pane says nothing about the run
+    await w.a.repairRoutes()
+    expect(w.binds).toEqual([])
+    expect(w.a.routed(key)).toBe(false)
+    // pane_not_found is transient: the next pass asks again and binds it
+    w.gone.delete(old.pane_id)
+    await w.a.repairRoutes()
+    expect(w.a.routed(key)).toBe(true)
+    expect(w.binds.at(-1)!.route.chat).toBe(key)
+  } finally { w.a.stop() }
+}, 20_000)
+
+test('a stop ends the attempt in flight, and the proof it minted authenticates nothing', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let writing!: () => void
+  const reached = new Promise<void>((resolve) => (writing = resolve))
+  let proof = ''
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    proof = route.capability
+    writing()
+    await held
+    return { code: 0, out: '', err: '' }
+  }
+  try {
+    await w.a.refresh()
+    const inFlight = w.a.bindRouteNow(key)
+    await reached
+    // the genuine stop: this run is over while the write is still out
+    await w.a.finish(key)
+    release()
+    expect(await inFlight).toBe(false)
+    expect(w.a.routed(key)).toBe(false)
+    // what that attempt minted proves no chat and no scope, so a command of the run it was for gets nothing
+    expect(proof).toMatch(/^[a-f0-9]{64}$/)
+    expect(w.a.secretAccess.authenticate(proof)).toBeUndefined()
+  } finally { release(); w.a.stop() }
+}, 20_000)
+
+test('a late write from the run before cannot take the new run route or proof away', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let writing!: () => void
+  const reached = new Promise<void>((resolve) => (writing = resolve))
+  let staleFirst = true
+  w.a.routeProvision = async (argv, o) => {
+    const route = JSON.parse(o.stdin!)
+    w.binds.push({ pid: Number(argv[3]), route })
+    if (staleFirst) { staleFirst = false; writing(); await held }
+    return { code: 0, out: '', err: '' }
+  }
+  try {
+    await w.a.refresh()
+    const inFlight = w.a.bindRouteNow(key)
+    await reached
+    // a new run of the same chat, made and bound while that write is still out
+    const reloaded = await w.a.restart(spec)
+    const current = w.binds.at(-1)!
+    expect(current.pid).toBe(w.pidOf(reloaded!.pane_id))
+    const newerProof = current.route.capability
+    release()
+    // the chat has a bound route: the one its new run got, which the attempt that came back did not touch
+    expect(await inFlight).toBe(true)
+    // the new run keeps its route: asking again finds it bound as it is, and writes nothing
+    const writes = w.binds.length
+    expect(await w.a.bindRouteNow(key)).toBe(true)
+    expect(w.binds).toHaveLength(writes)
+    expect(w.a.routed(key)).toBe(true)
+    // and its proof still authenticates that chat and scope
+    expect(w.a.secretAccess.authenticate(newerProof)).toEqual({ chat: key, chain })
+  } finally { release(); w.a.stop() }
+}, 20_000)
+
+test('an agent herdr names in another pane is not this chat run, so its route is never bound', async () => {
+  const w = world({ routing: true })
+  routing(w)
+  try {
+    await w.a.refresh()
+    // herdr has that name in a pane this chat never started it in
+    w.agents.set(name, { ...w.agents.get(name)!, pane_id: sibling.pane_id })
+    await w.a.refresh()
+    await w.a.repairRoutes()
+    expect(w.binds).toEqual([])
+    expect(w.a.routed(key)).toBe(false)
+    // nothing was closed, started or taken over either
+    expect(w.closed).toEqual([])
+    expect(w.started).toEqual([])
+  } finally { w.a.stop() }
+}, 20_000)

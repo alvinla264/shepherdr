@@ -23,6 +23,11 @@ export class SecretAccess {
     this.owners.delete(chat)
   }
 
+  /** the run a chat's capability is issued for, if any: a late attempt takes back only what it issued itself */
+  binding(chat: string) {
+    return this.owners.get(chat)?.binding
+  }
+
   authenticate(proof?: string) {
     if (!proof || !/^[a-f0-9]{64}$/.test(proof)) return undefined
     const chat = this.proofs.get(this.hash(proof))
