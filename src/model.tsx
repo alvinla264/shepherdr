@@ -105,11 +105,12 @@ export function ModelBar({ chatKey }: { chatKey: string }) {
         ? `Effort stays ${level(confirm.effort)}.`
         : `Its new model doesn't take ${level(confirm.effort)}: effort returns to the CLI's default.`
   return (
-    <div data-model-row className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1">
+    <div data-model-row data-chat={chatKey} className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-1">
       <div className="relative min-w-0 max-w-full">
         <button
           type="button"
           data-model-button
+          data-chat={chatKey}
           data-model-last-used={model.lastUsed ? '' : undefined}
           aria-haspopup="menu"
           aria-expanded={open}

@@ -11,7 +11,9 @@ afterAll(() => setModels('pi', undefined))
 
 const runtime = (model: string, modelLabel: string, effort?: string) => ({ model, modelLabel, ...(effort ? { effort } : {}), source: 'session' as const, at: Date.now() })
 const at = (path: string) => `http://127.0.0.1:${server!.port}/${path}`
-const button = (page: Page) => page.locator('[data-model-button]').first()
+const button = (page: Page, chat: string) => page.locator(`[data-model-button][data-chat="${chat}"]`).first()
+const composer = (page: Page, chat: string) => page.locator('[data-composer]').filter({ has: page.locator(`textarea[data-chat="${chat}"]`) }).first()
+const boxOf = (page: Page, chat: string) => page.locator(`textarea[data-chat="${chat}"]`).first()
 
 describe.skipIf(!browser)('the model beside the message box', () => {
   test('is always there in a coordinator and a task chat, and names the CLI’s own observed model, on phone and desktop', async () => {
@@ -27,9 +29,8 @@ describe.skipIf(!browser)('the model beside the message box', () => {
         try {
           for (const [taskId, want, absent] of [[undefined, 'Sonnet 5.5', 'Opus 5.5'], ['GTM-15', 'GPT-6.1-Sol', 'GPT-6-Sol']] as const) {
             await page.goto(at(`?place=${encodeURIComponent(p.id)}${taskId ? `&task=${taskId}` : ''}`))
-            await page.locator('[data-composer]').first().waitFor()
             // nothing to open: it is there with the box, before any menu
-            const b = button(page)
+            const b = button(page, taskId ? 'GTM-15/Agent' : p.chat)
             await b.waitFor()
             expect(await b.isVisible()).toBe(true)
             expect(await b.textContent()).toContain(want)
@@ -72,18 +73,18 @@ describe.skipIf(!browser)('the model beside the message box', () => {
     const page = await browser!.newPage({ viewport: { width: 320, height: 844 }, hasTouch: true })
     try {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
-      const b = button(page)
+      const b = button(page, p.chat)
       await b.waitFor()
       const box = (await b.boundingBox())!
-      const composer = (await page.locator('[data-composer]').first().boundingBox())!
-      const words = await page.locator('[data-model-label]').first().evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }))
+      const composerBox = (await composer(page, p.chat).boundingBox())!
+      const words = await b.locator('[data-model-label]').evaluate((el) => ({ client: el.clientWidth, scroll: el.scrollWidth }))
       // cut with an ellipsis, its whole name still there for a screen reader, inside the phone's width
       expect(words.scroll).toBeGreaterThan(words.client)
       expect(await b.getAttribute('aria-label')).toContain(long)
       expect(box.x + box.width).toBeLessThanOrEqual(320)
       // attached above the box, never over it, and the words keep room to type
-      expect(box.y + box.height).toBeLessThanOrEqual(composer.y + 1)
-      expect((await page.locator('[data-composer] textarea').first().boundingBox())!.width).toBeGreaterThan(60)
+      expect(box.y + box.height).toBeLessThanOrEqual(composerBox.y + 1)
+      expect((await boxOf(page, p.chat).boundingBox())!.width).toBeGreaterThan(60)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
       // Escape closes it from the keyboard too
       await b.click()
@@ -115,7 +116,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
     try {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}&task=GTM-15`))
-      const b = button(page)
+      const b = button(page, key)
       await b.waitFor()
       expect(await b.textContent()).toContain('GPT-5.5')
       await b.click()
@@ -156,7 +157,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
     try {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
-      const b = button(page)
+      const b = button(page, p.chat)
       await b.waitFor()
       expect(await b.textContent()).toContain('Opus 5.5')
       expect(await b.textContent()).toContain('last used')
@@ -167,7 +168,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       await page.keyboard.press('Escape')
       // a working task: visible, read only, with why
       await page.goto(at('?place=p%3Avm-str%3Aherdr-projects&task=HP-202'))
-      const b2 = page.locator('[data-model-button]').first()
+      const b2 = button(page, 'HP-202/Agent')
       await b2.waitFor()
       await b2.click()
       expect(await page.getByRole('menu', { name: 'Models' }).textContent()).toMatch(/working/i)
@@ -177,7 +178,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       doneWas = world.chats[done].agent
       world.chats[done].agent = { kind: 'claude', model: 'claude-opus-5-5', modelLabel: 'Opus 5.5', effort: 'high', runtime: runtime('claude-opus-5-5', 'Opus 5.5', 'high') }
       await page.goto(at('?place=p%3Avm-str%3Agtm&task=GTM-12'))
-      const b3 = page.locator('[data-model-button]').first()
+      const b3 = button(page, 'GTM-12/Agent')
       await b3.waitFor()
       expect(await b3.textContent()).toContain('Opus 5.5')
       expect(await b3.textContent()).toContain('last used')
@@ -206,9 +207,10 @@ describe.skipIf(!browser)('the model beside the message box', () => {
     }
     try {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
-      const b = button(page)
+      const b = button(page, p.chat)
       await b.waitFor()
-      const box = page.locator('[data-composer] textarea').first()
+      const box = boxOf(page, p.chat)
+      const own = composer(page, p.chat)
       // read further up: the picker must leave that place alone
       await page.evaluate(() => {
         const el = document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement
@@ -216,7 +218,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       })
       const reading = await page.evaluate(() => (document.querySelector('[data-msg]')!.closest('.overflow-y-auto') as HTMLElement).scrollTop)
       await box.fill('a draft to keep')
-      await page.getByRole('button', { name: 'Attach files and more' }).first().click()
+      await own.locator('button[aria-label="Attach files and more"]').click()
       await page.setInputFiles('input[name="file"]', [{ name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') }])
       const files = page.getByRole('list', { name: 'Attached files' })
       await files.getByText('keep.txt').waitFor()
@@ -232,7 +234,7 @@ describe.skipIf(!browser)('the model beside the message box', () => {
       // a message on its way while the picker opens again: it is left to go in
       sending.hold = new Promise<void>((r) => (release = r))
       await box.fill('on its way')
-      await page.locator('[data-composer] button[aria-label=Send]').first().click()
+      await own.locator('button[aria-label=Send]').click()
       const waiting = page.getByText('on its way').last()
       await waiting.waitFor()
       await b.click()
@@ -260,9 +262,10 @@ describe.skipIf(!browser)('the model beside the message box', () => {
     const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
     try {
       await page.goto(at(`?place=${encodeURIComponent(p.id)}`))
-      const b = button(page)
+      const b = button(page, p.chat)
       await b.waitFor()
-      const box = page.locator('[data-composer] textarea').first()
+      const box = boxOf(page, p.chat)
+      const own = composer(page, p.chat)
       await page.getByRole('button', { name: 'Attach files and more' }).first().click()
       await page.setInputFiles('input[name="file"]', [{ name: 'span.txt', mimeType: 'text/plain', buffer: Buffer.from('span') }])
       const files = page.getByRole('list', { name: 'Attached files' })
