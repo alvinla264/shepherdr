@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { BODY_MAX, clip, dismissedLabel, lastReply, openCards, taskAlert, TITLE_MAX } from '../../shared/alerts.ts'
 import { deleteSection, moveSpace, newSection, PINNED, renameSection, sectionProblem, sortPlaces } from '../../shared/order.ts'
-import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, QUESTION_DISMISSED, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
+import { asEmoji, doneNewestFirst, modeCard, NAME_MAX, nameProblem, QUESTION_DISMISSED, slugify, STATUS_MAX, type Action, type ActivityAnswer, type ActivityAsk, type AddSpace, type Alert, type Artifact, type CardAsk, type Chat, type ChatHistoryPage, type ChatModel, type RestartInfo, type Question, type Folders, type Machine, type Place, type PortServer, type Section, type Snapshot, type SpaceFilesAsk, type Task, type TaskStatus, type UpdateCard, type WorktreeAsk } from '../../shared/types.ts'
 import { Emitter, type Overview, type Source, type SourceEvents } from '../source.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
 import { ROOT } from '../root.ts'
@@ -44,6 +44,7 @@ import * as task from './mfs.ts'
 import { asMode, HOME_KEY, HOME_SPACE, HOST, NAME, placeId, Places, type Space } from './places.ts'
 import { privatePrompt, coordinatorPrompt, movedLine, moveNoteAsk, relaunchedLine, restartLine, resumedLine, settingsBlock, switchNoteAsk, switchNoteIn } from './prompts.ts'
 import { fitHarness, harnessProblem, harnessWords, recentChat, restartHint, restartInfo, taskAgentChoices, type Harness } from './restart.ts'
+import { modelChoices, modelCommand, namesModel, runtimeModel, runtimeToken } from './model-switch.ts'
 import { cap, HANDOFF_CAPS, redact } from './handoff.ts'
 import { Revivals, type Wrong } from './revive.ts'
 import { Sleep } from './sleep.ts'
@@ -156,6 +157,12 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
   moveWait = 90_000
   /** how long a leaving coordinator is given for its note at a CLI switch: then the switch goes on, chat alone */
   switchWait = 30_000
+  /** how long a CLI has to report an in-place model change before it counts as not applied, and how often it is asked:
+   *  longer than pi's own 15-second catalogue refresh, so a slow refresh is never reported as a failure and then applied */
+  modelWait = 20_000
+  modelPoll = 250
+  /** chats whose model is changing right now: one change at a time, so two cannot apply to different runtimes */
+  private switching = new Set<string>()
   /** agents that stopped or run on outdated files, started again by Shepherdr (revive.ts) */
   revivals = new Revivals()
   private reviving = new Set<string>()
@@ -808,8 +815,60 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
 
   chat(key: string): Chat | undefined {
     if (this.peers?.owner(key)) return this.peers.chat(key)
-    const c = { ...this.chats.chat(key), restart: this.restartHintOf(key) }
-    return key.includes('/') ? c : this.withAsks(c)
+    const c = this.chats.chat(key)
+    const withModel = { ...c, restart: this.restartHintOf(key), model: this.modelInfo(key, c) }
+    return key.includes('/') ? withModel : this.withAsks(withModel)
+  }
+
+  /** what the model button beside the message box shows: the CLI's own observation, the models it may change to, and
+   *  why it cannot change now. Settings and a pending pick never fill in a missing observation. */
+  private modelInfo(key: string, c: Chat): ChatModel {
+    const r = this.agents.record(key)
+    const kind = r?.kind ?? 'claude'
+    const t = key.includes('/') ? this.engine.task(key.split('/')[0]) : undefined
+    const asleep = key.includes('/') ? !!t && this.sleep.taskAsleep(t.project, key) : this.places.asleep(key)
+    const stopped = !r || !this.agents.info(key) || !!r.finished || this.agents.status(key) === 'gone'
+    const running = !stopped && !asleep && !(t && (ended(t) || t.archived || t.stopped))
+    const runtime = c.agent?.runtime
+    const observed = runtime?.modelLabel ?? runtimeModel(runtime)
+    const id = findModel(kind, runtimeModel(runtime))?.id
+    const unavailable = this.modelUnavailable(key, t, r, running)
+    return {
+      label: observed ?? 'Not reported',
+      ...(id ? { id } : {}),
+      ...(observed && !running ? { lastUsed: true } : {}),
+      cli: CLI_NAME[kind] ?? kind,
+      ...(runtime?.effort ? { effort: runtime.effort } : {}),
+      ...(r ? { runtime: runtimeToken(r) } : {}),
+      choices: modelChoices(kind, id),
+      ...(unavailable ? { unavailable } : {}),
+    }
+  }
+
+  /** why this chat cannot change its model now, in the human's words: its agent must be running and ready, and no turn,
+   *  prompt or waiting message may be cut. Nothing when it can. */
+  private modelUnavailable(key: string, t = key.includes('/') ? this.engine.task(key.split('/')[0]) : undefined, r = this.agents.record(key), running?: boolean): string | undefined {
+    if (!r) return 'Its agent was never started here.'
+    if (key.includes('/') && !t) return 'No such task.'
+    if (key.includes('/') && !key.endsWith('/Agent')) return 'Only a task agent changes its model here.'
+    if (t) {
+      if (ended(t)) return `${t.id} is done.`
+      if (t.archived || t.stopped) return 'Its agent is stopped.'
+      if (this.sleep.taskAsleep(t.project, key)) return 'Its agent is asleep.'
+      if (!t.worktree) return "Its agent hasn't started yet."
+    } else {
+      if (this.places.mode(key) === 'autopilot') return 'Autopilot coordinators change model in Settings.'
+      if (this.places.asleep(key)) return 'Its coordinator is asleep.'
+    }
+    const live = running ?? (!!this.agents.info(key) && !r.finished && this.agents.status(key) !== 'gone')
+    if (!live) return "Its agent isn't running."
+    const st = this.agents.status(key)
+    if (st === 'working') return "It's working: try again when it's idle."
+    if (st === 'blocked') return "It's waiting on you: answer it first."
+    if (this.agents.busy(key)) return "It's starting or stopping."
+    if (this.agents.waiting(key).length) return 'A message is waiting to go in: try again after it.'
+    if (!modelChoices(r.kind).length) return "Its CLI hasn't named its models yet."
+    return undefined
   }
 
   async history(key: string, before: string): Promise<ChatHistoryPage> {
@@ -1985,6 +2044,113 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
     return words
   }
 
+  /**
+   * A chat's model, changed on the agent that runs now and nowhere else. Its CLI must take the exact id in place and
+   * report it in this session's transcript; the label stays what it was until that report matches, and a rejected switch
+   * leaves the old one. A CLI without that path gets a restart only when the screen asked (`restart`), which keeps this
+   * chat, its CLI, its session and its work, never wakes a sleeping or stopped agent, and saves no Settings.
+   */
+  private async switchModel(key: string, model: string, restart = false, from = '', runtime = '') {
+    const r = this.agents.record(key)
+    if (!r) return { ok: false, error: 'There is no agent in this chat to change.' }
+    // every switch names the run and the model its list was drawn on: one sent without them is stale by construction
+    if (!runtime || !from) return { ok: false, error: 'Open the model list again to change the model.' }
+    const kind = r.kind
+    const chosen = findModel(kind, model)
+    // only the exact id the catalogue offered: never a label, another CLI's model or a new agent kind
+    if (!chosen || chosen.id !== model) return { ok: false, error: `${CLI_NAME[kind] ?? kind} has no available model ${model}.` }
+    // fresh, not a cached screen: a turn that started since the list opened is never stopped for this
+    await this.agents.refresh().catch(() => undefined)
+    const blocked = this.modelUnavailable(key)
+    if (blocked) return { ok: false, error: blocked }
+    if (this.switching.has(key)) return { ok: false, error: 'A model change is already under way in this chat.' }
+    // a pick from a list drawn before this run was replaced: never applied to another launch or session
+    if (runtime !== runtimeToken(r)) return { ok: false, error: 'Its agent changed while you were choosing: open the list again.' }
+    this.chats.pull(key)
+    // a pick from a list drawn before another change: it never applies to a runtime it was not chosen on. 'unknown' is
+    // what the list showed when nothing had been reported; it is stale as soon as anything is.
+    const now = findModel(kind, runtimeModel(this.chats.runtimeOf(key)))?.id
+    if (from === 'unknown' ? !!now : now !== from) return { ok: false, error: 'Its model changed while you were choosing: open the list again.' }
+    if (restart) {
+      // again, at apply time: a message or a herdr event may have started a turn since the list was drawn
+      await this.agents.refresh().catch(() => undefined)
+      const since = this.modelUnavailable(key)
+      if (since) return { ok: false, error: since }
+      // keep the effort its CLI reports where the new model takes it; never round one silently, and never take a level
+      // from Settings for a chat whose own effort is unknown
+      const seen = this.chats.runtimeOf(key)?.effort
+      const effort = seen && effortsOf(kind, chosen.id).includes(seen) ? seen : undefined
+      this.switching.add(key)
+      try {
+        const words = await this.restart(key, { kind, model: chosen.id, effort: effort ?? '' }, false)
+        return { ok: true, on: words }
+      } finally {
+        this.switching.delete(key)
+      }
+    }
+    const command = modelCommand(kind, chosen.id)
+    if (!command) return { ok: false, error: `Changing the model in ${CLI_NAME[kind] ?? kind} needs a restart.` }
+    // this run and no other: the command, its report and the keys after a failure are all bound to it
+    const run = runtime
+    this.switching.add(key)
+    const at = Date.now()
+    try {
+      // already on it: nothing is typed, and nothing later is claimed as this change
+      if (findModel(kind, runtimeModel(this.chats.runtimeOf(key)))?.id === chosen.id) return { ok: true, model: chosen.label }
+      const sent = await this.agents.send(key, command, { command: true, idle: true })
+      // it went into the outbox rather than the terminal (still starting, a menu, a turn): take it back, so nothing
+      // changes later, after this has said it did not
+      if (sent.waiting) {
+        this.agents.drop(key, sent.item.id)
+        await this.closeModelPicker(key, run)
+        return { ok: false, error: "It isn't taking commands right now: nothing changed." }
+      }
+      // a restart or a replacement while the command was going in: its report is not this run's
+      if (runtimeToken(this.agents.record(key)) !== run) return { ok: false, error: "Its agent changed while the model was changing: nothing was verified." }
+      const changed = await this.modelSettles(key, chosen.id, at, run)
+      this.emit('chat', key)
+      if (changed) return { ok: true, model: chosen.label }
+      // a picker it opened instead waits for keys: close it, so the next message goes in
+      await this.closeModelPicker(key, run)
+      const now = findModel(kind, runtimeModel(this.chats.runtimeOf(key)))
+      return { ok: false, error: now && now.id !== chosen.id ? `The CLI is on ${now.label} instead: nothing changed.` : "Its CLI didn't report the change: nothing changed." }
+    } finally {
+      this.switching.delete(key)
+    }
+  }
+
+  /** wait for this session's own report of the exact model, and only that: a hook or another run's value is no proof,
+   *  and a different model or none before the bound is a change that did not happen */
+  private async modelSettles(key: string, id: string, after: number, run: string): Promise<boolean> {
+    const kind = this.agents.record(key)?.kind ?? ''
+    const settled = () => {
+      if (runtimeToken(this.agents.record(key)) !== run) return false
+      const seen = this.chats.runtimeOf(key)
+      return !!seen && seen.source === 'session' && seen.at >= after && namesModel(kind, runtimeModel(seen), id)
+    }
+    for (const end = Date.now() + this.modelWait; Date.now() < end; await new Promise((r) => setTimeout(r, this.modelPoll))) {
+      this.chats.pull(key)
+      if (settled()) return true
+      // a turn or a prompt started meanwhile: it never settles this way, and the old model stays
+      if (this.agents.status(key) === 'working' || this.agents.status(key) === 'blocked') return false
+      if (runtimeToken(this.agents.record(key)) !== run) return false
+    }
+    this.chats.pull(key)
+    return settled()
+  }
+
+  /** step back out of a picker a rejected in-place change opened, so the chat's next message goes in. Never into a turn
+   *  or a prompt the agent put up itself: those are the human's to answer. */
+  private async closeModelPicker(key: string, run?: string) {
+    for (let i = 0; i < 2; i++) {
+      if (run && runtimeToken(this.agents.record(key)) !== run) return
+      const st = this.agents.status(key)
+      if (st === 'working' || (st === 'blocked' && this.chats.menu(key))) return
+      await this.agents.keys(key, ['esc']).catch(() => undefined)
+      await new Promise((r) => setTimeout(r, 150))
+    }
+  }
+
   /** a coordinator that runs outside its folder (another machine's started in the main machine's path for it, where
    *  that machine had no such folder, or a home space's that was its machine's coordinator): started again in its own,
    *  with its session, once its turn is over */
@@ -2519,6 +2685,21 @@ export class LiveSource extends Emitter<SourceEvents> implements Source {
         await Promise.all(kinds.map((kind) => modelsOnceKnown(kind)))
         return { ok: true, choices: taskAgentChoices(kinds) }
       }
+      /** the models the model button may offer, from the CLI's own catalogue; nothing is started or changed */
+      case 'model-choices': {
+        const r = this.agents.record(a.chat)
+        if (!r) return { ok: true, choices: [] }
+        await modelsOnceKnown(r.kind)
+        // a CLI that was still saying its models has now said them: this chat's model view is drawn again
+        this.emit('chat', a.chat)
+        return { ok: true, choices: this.chat(a.chat)?.model?.choices ?? [] }
+      }
+      case 'model-switch':
+        try {
+          return await this.switchModel(a.chat, a.model, !!a.restart, a.from, a.runtime)
+        } catch (e) {
+          return { ok: false, error: (e as Error).message }
+        }
       case 'react':
         return this.react(a.chat, a.message, a.emoji)
       case 'answer':

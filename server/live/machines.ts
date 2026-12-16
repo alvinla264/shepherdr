@@ -563,6 +563,9 @@ export class Machines extends Emitter<Events> {
 
   async act(l: Link, a: Action): Promise<unknown> {
     if (!l.reachable) {
+      // a model change is deliberate and immediate: queued for a machine that is not answering, it would apply later,
+      // after the human was told nothing. Reads and messages may still wait.
+      if (a.type === 'model-switch') return { ok: false, error: `${l.rec.machine} is unreachable: nothing was changed.` }
       l.waiting.push(a)
       return { waiting: true }
     }
@@ -570,9 +573,10 @@ export class Machines extends Emitter<Events> {
   }
 
   private async forward(l: Link, a: Action) {
-    // a restart asks the outgoing coordinator for a last note first (30 seconds at most) before it launches: its answer
-    // is waited for that long, never cut at the patience of a plain action and then reported as failed while it lands
-    const r = await fetch(`${l.rec.url}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a), signal: AbortSignal.timeout(a.type === 'restart' ? 60_000 : 20_000) })
+    // a restart, or a model change that needs one, asks the outgoing coordinator for a last note first (30 seconds at
+    // most) before it launches: its answer is waited for that long, never cut at the patience of a plain action and
+    // then reported as failed while it lands
+    const r = await fetch(`${l.rec.url}/api/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a), signal: AbortSignal.timeout(a.type === 'restart' || a.type === 'model-switch' ? 60_000 : 20_000) })
     // its refusal is a refusal here too: a body read past a failed status would look like the send went in, and the
     // screen would wait on it instead of showing why (a pick its catalog no longer offers, a switched mode)
     if (!r.ok) {

@@ -81,10 +81,15 @@ slots below are public: plugins outside the repo rely on them, so they change on
     `chatBody` (replaces a chat's body while its `when` holds)
   - headers and menus: `placeHeader`, `placeMark`, `placeMenu` (a coordinator's), `agentHeader`, `agentMenu` (a task's)
   - the composer: `composerAbove`, `composerLive`, `composerSettings`, `composerIdle`, `composerPlus`, `composerMic`
-    (unchanged). The base chat shows launch controls inside its + popup; attachment menu contributions still
-    use `composerSettings`. Model/effort changes use `restart-info` and `restart`; legacy `model`/`effort` actions
-    return a restart-required error rather than claim an unapplied change. `Chat.agent` is optional launch metadata,
-    not telemetry of terminal changes.
+    (unchanged). The base chat shows launch controls inside its + popup and the always-visible model button beside the
+    message box; attachment menu contributions still use `composerSettings`. `Chat.model` is what it shows: the CLI's
+    observation, its catalogue by exact id and why a change is unavailable now. `model-choices` reads that catalogue
+    (`choices`), and `model-switch` changes only that chat: in place where the CLI can verify it, or with
+    `restart: true` after the human confirms. Every `model-switch` carries `from` (the model the list showed, or
+    `unknown`) and `runtime` (`Chat.model.runtime`): a pick drawn before another change or another launch is refused
+    rather than applied to a runtime the human did not see. Model/effort changes that need a whole restart still use `restart-info`
+    and `restart`; legacy `model`/`effort` actions return a restart-required error rather than claim an unapplied
+    change. `Chat.agent` is optional launch metadata, not telemetry of terminal changes.
   - the screen: `taskPanel` (a task's side panel items), `spacePanel` (a space's own side panel items: an `id`, an
     `order`, a `label`, an `Icon` and a `View` that gets `{ place, chatKey }`), `overlays`, `topBars`, `tasksFooter`, `keys`
     (keyboard handlers)

@@ -103,7 +103,13 @@ async function open(opts: BrowserContextOptions) {
 }
 
 /** everything the composer shows above its box */
-const above = (page: Page) => page.$eval(box, (b) => b.previousElementSibling?.textContent ?? '')
+/** what the chat draws just above the box (the model row is part of the box's own furniture, not a status line) */
+const above = (page: Page) =>
+  page.$eval(box, (b) => {
+    let prev = b.previousElementSibling
+    while (prev?.hasAttribute('data-model-row')) prev = prev.previousElementSibling
+    return prev?.textContent ?? ''
+  })
 
 describe.skipIf(!browser)('a voice call lives in the chat box', () => {
   test('the box turns into the call: no typing, the wave, what it is doing, a timer, Mute and End', async () => {

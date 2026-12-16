@@ -2,7 +2,7 @@
 // (layout.ts).
 import { describe, expect, test } from 'bun:test'
 import { sealedPage } from '../shared/sealed.ts'
-import { layout } from './layout.ts'
+import { layout, settled, until } from './layout.ts'
 
 const { browser, server } = await layout()
 
@@ -69,6 +69,70 @@ describe.skipIf(!browser)("a worktree's files by their kind", () => {
     await tree.getByRole('treeitem', { name: 'server.ts' }).click()
     await panel.locator('.code-view').getByText('Bun', { exact: false }).first().waitFor()
     expect(await panel.locator('.code-view tr').count()).toBe(10)
+    await page.close()
+  }, 30_000)
+
+  test('a table in a Markdown document keeps readable columns and scrolls sideways instead of squeezing (phone)', async () => {
+    const page = await browser!.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+    await page.goto(task('GTM-15'))
+    await page.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Files' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Files · GTM-15' })
+    await sheet.waitFor()
+    await settled(page)
+    const box0 = (await sheet.boundingBox())!
+    await sheet.getByRole('treeitem', { name: 'docs' }).click()
+    await sheet.getByRole('treeitem', { name: 'table.md' }).click()
+    const doc = sheet.locator('.prose-doc')
+    await doc.getByRole('heading', { name: 'Quarterly' }).waitFor()
+    // the marks are drawn as a table, not left as pipes in a paragraph
+    expect(await doc.getByText('| --- |', { exact: false }).count()).toBe(0)
+    const table = doc.getByRole('table')
+    // its cells keep a floor wide enough to read (6em of the document's 16px), so the table can't shrink to the pane:
+    // it is wider than its box, and that box scrolls sideways as prose-reply's own table rule intends
+    const box = await table.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      cell: (el.querySelector('td') as HTMLElement).getBoundingClientRect().width,
+      trimmed: el.querySelector('td')!.textContent?.trim(),
+    }))
+    expect(box.trimmed).toBe('Q1')
+    expect(box.cell).toBeGreaterThanOrEqual(6 * 16 - 1)
+    expect(box.scrollWidth).toBeGreaterThan(box.clientWidth + 20)
+    // the rest of it is reachable: scrolled to its end, the table's last column shows inside the table's own box
+    const last = await table.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth
+      const box = el.getBoundingClientRect()
+      const cell = [...el.querySelectorAll('tr:first-child th')].at(-1)!.getBoundingClientRect()
+      return { scrollLeft: el.scrollLeft, inside: cell.right <= box.right + 1 && cell.left >= box.left - 1, word: [...el.querySelectorAll('tr:first-child th')].at(-1)!.textContent }
+    })
+    expect(last.word).toBe('Notes')
+    expect(last.scrollLeft).toBeGreaterThan(20)
+    expect(last.inside).toBe(true)
+    // and a finger gets there: a sideways swipe over the table pans the table, not the app around it
+    const cdp = await page.context().newCDPSession(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x?: number, y?: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y: y! }] })
+    await table.evaluate((el) => (el.scrollLeft = 0))
+    const at = (await table.boundingBox())!
+    const y = at.y + 30
+    const from = at.x + at.width - 30
+    await touch('touchStart', from, y)
+    for (let i = 1; i <= 8; i++) await touch('touchMove', from - (i * 180) / 8, y)
+    await touch('touchEnd')
+    expect(await until(() => table.evaluate((el) => el.scrollLeft), (n) => n > 20)).toBeGreaterThan(20)
+    // the sheet itself stayed where it was: a sideways finger pans the table, not the panel around it
+    expect(await sheet.isVisible()).toBe(true)
+    const stayed = (await sheet.boundingBox())!
+    expect(Math.abs(stayed.x - box0.x)).toBeLessThanOrEqual(1)
+    expect(Math.abs(stayed.y - box0.y)).toBeLessThanOrEqual(1)
+    // the document itself stays the pane's width: nothing pushes the file's words off its own edge
+    const scrolls = await doc.evaluate((el) => ({
+      doc: el.parentElement!.scrollWidth - el.parentElement!.clientWidth,
+      page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }))
+    expect(scrolls.doc).toBeLessThanOrEqual(0)
+    expect(scrolls.page).toBeLessThanOrEqual(0)
     await page.close()
   }, 30_000)
 })

@@ -33,6 +33,9 @@ interface Block {
 }
 
 const EASE = 'transform 160ms cubic-bezier(0.2, 0, 0, 1)'
+/** A press that carried its row nowhere and stayed within this of where it pressed is a click: a hand drifts a few pixels
+ *  between going down and letting go, and sets a drag off (over 4 px, for a mouse). */
+const CLICK = 8
 let active = false
 
 /** a row is being dragged: what a held finger would do otherwise (a context menu) waits */
@@ -53,6 +56,8 @@ export function press(e: ReactPointerEvent<HTMLElement>, o: Press) {
   let to = -1
   let dy = 0
   let gap = 0
+  /** how far the pointer got from where it pressed: how a click is told from a drag that was pulled back */
+  let far = 0
   /** another group it is over, where it may go: its heading lit, and the row it goes before */
   let over: { group: string; before?: string; lit: HTMLElement[] } | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -128,7 +133,8 @@ export function press(e: ReactPointerEvent<HTMLElement>, o: Press) {
   const clear = () => {
     for (const b of blocks) for (const x of b.els) Object.assign(x.style, { transform: '', transition: '' })
   }
-  /** let go: the rows take their new order, and the dragged one glides the last bit into its slot */
+  /** let go: the rows take their new order, and the dragged one glides the last bit into its slot. Says whether it went
+   *  anywhere: a press the pointer drifted a few pixels in, without passing a row or another group, went nowhere. */
   const settle = () => {
     const me = blocks[from]
     if (over) {
@@ -137,7 +143,7 @@ export function press(e: ReactPointerEvent<HTMLElement>, o: Press) {
       clear()
       for (const x of me.els) delete x.dataset.dragging
       flushSync(() => o.into!.go(group, before))
-      return
+      return true
     }
     const at = me.top + dy
     const ids = blocks.filter((_, i) => i !== from).map((b) => b.id)
@@ -154,15 +160,17 @@ export function press(e: ReactPointerEvent<HTMLElement>, o: Press) {
         x.style.transition = ''
       }
     }, still() ? 0 : 170)
+    return to !== from
   }
 
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== id) return
+    const away = Math.hypot(ev.clientX - x0, ev.clientY - y0)
+    if (away > far) far = away
     if (active) return place(ev.clientY, ev.clientX)
-    const far = Math.hypot(ev.clientX - x0, ev.clientY - y0)
     // a finger that moves before the hold scrolls the list
-    if (!held) return far > 8 && end()
-    if (movable && far > (mouse ? 4 : 8) && begin()) place(ev.clientY, ev.clientX)
+    if (!held) return away > 8 && end()
+    if (movable && away > (mouse ? 4 : 8) && begin()) place(ev.clientY, ev.clientX)
   }
   // once held, the finger drags the row instead of scrolling the list
   const touch = (ev: TouchEvent) => (held || active) && ev.cancelable && ev.preventDefault()
@@ -171,7 +179,10 @@ export function press(e: ReactPointerEvent<HTMLElement>, o: Press) {
     const was = active
     end()
     if (!was) return
-    settle()
+    // a press that carried the row nowhere, and never got further than a hand drifts while it clicks, is still a click: it
+    // opens what it pressed, as any row does. A drag that went somewhere, or went away and came back, opens nothing.
+    const went = settle()
+    if (!went && far <= CLICK) return
     // the click a drag ends with opens nothing
     const swallow = (c: MouseEvent) => (c.stopPropagation(), c.preventDefault())
     addEventListener('click', swallow, { capture: true, once: true })

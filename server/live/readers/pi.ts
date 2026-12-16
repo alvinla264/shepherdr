@@ -66,6 +66,7 @@ export class PiReader implements Reader {
       } else if (l.type === 'model_change' || l.type === 'thinking_level_change') {
         const runtime = { source: 'session' as const, at: t,
           ...(l.type === 'model_change' && typeof l.modelId === 'string' ? { model: l.modelId } : {}),
+          ...(l.type === 'model_change' && typeof l.provider === 'string' ? { provider: l.provider } : {}),
           ...(l.type === 'thinking_level_change' && typeof l.thinkingLevel === 'string' ? { effort: l.thinkingLevel } : {}),
         }
         out.push({ kind: 'runtime', file, id: `runtime-${offset}`, at: t, runtime })
