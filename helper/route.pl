@@ -6,6 +6,7 @@ use warnings;
 use JSON::PP;
 use File::Path qw(make_path);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+use Fcntl qw(:flock);
 use Cwd qw(getcwd abs_path);
 
 sub process_identity {
@@ -25,6 +26,25 @@ sub process_identity {
 }
 
 sub route_dir { return "$ENV{HOME}/.shepherdr/helper/routes"; }
+
+# Whether this write is the newest for the file it would replace. The same run asking again always may (its proof is one
+# per run, and its pid and start time say it is that same run, whatever this worker's attempt clock says after a restart).
+# Otherwise the run started later wins, then the attempt made later, then the attempt's sequence for two made in one tick,
+# so a write overtaken by a retry or by a replacement leaves the newer file alone. An expected stamp says the file must
+# belong to this same process (a reused pid's older file does not count).
+sub newer_than {
+  my ($file, $r, $stamp) = @_;
+  return 1 unless -f $file;
+  my $old = eval { open(my $f, '<', $file) or die; local $/; JSON::PP->new->decode(<$f>) };
+  return 1 unless $old;
+  return 1 if defined($stamp) && "$old->{stamp}" ne "$stamp";
+  return 1 if ($old->{pid} // 0) == ($r->{pid} // 0) && ($old->{started} // 0) == ($r->{started} // 0);
+  my ($oldRun, $newRun) = ($old->{started} // 0, $r->{started} // 0);
+  return $newRun > $oldRun if $newRun != $oldRun;
+  my ($oldAt, $newAt) = ($old->{at} // $oldRun, $r->{at} // $newRun);
+  return $newAt > $oldAt if $newAt != $oldAt;
+  return ($r->{seq} // 0) >= ($old->{seq} // 0);
+}
 
 sub read_route {
   my ($file, $pid) = @_;
@@ -137,6 +157,8 @@ sub routed_chat {
 
 sub bind_route {
   my ($pid, $json) = @_;
+  # whether this attempt's files are the ones that were kept: a write overtaken by a newer one is not installed as bound
+  my $wrote = 1;
   $json //= do { local $/; <STDIN> };
   my (undef, $stamp) = process_identity($pid);
   die "Agent process $pid is gone\n" unless defined $stamp;
@@ -161,11 +183,21 @@ sub bind_route {
   make_path($d, { mode => 0700 });
   die "Unsafe route directory owner\n" unless (stat($d))[4] == $<;
   chmod(0700, $d) or die "route directory permissions: $!";
-  my $tmp = "$d/$pid.$$.tmp";
-  sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "route file creation failed: $!";
-  chmod(0600, $tmp) or die "route permissions: $!";
-  print $f JSON::PP->new->canonical->encode($r); close $f;
-  rename($tmp, "$d/$pid.json") or die "route: $!";
+  # Newest write wins, as for the credential below, and settled under this pid's lock so two overlapping attempts for one
+  # process cannot both pass the comparison and then land in the older order. A file left at this pid by another process
+  # (a reused pid) does not count.
+  sysopen(my $plock, "$d/$pid.lock", O_WRONLY | O_CREAT, 0600) or die "route lock failed: $!";
+  chmod(0600, "$d/$pid.lock");
+  flock($plock, LOCK_EX) or die "route lock: $!";
+  if (newer_than("$d/$pid.json", $r, $r->{stamp})) {
+    my $tmp = "$d/$pid.$$.tmp";
+    sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "route file creation failed: $!";
+    chmod(0600, $tmp) or die "route permissions: $!";
+    print $f JSON::PP->new->canonical->encode($r); close $f;
+    rename($tmp, "$d/$pid.json") or die "route: $!";
+  } else { $wrote = 0 }
+  flock($plock, LOCK_UN);
+  close $plock;
   if (my $file = $r->{credentialFile}) {
     my $base = "$ENV{HOME}/.shepherdr/helper/credentials";
     die "Invalid credential path\n" unless $file =~ m{^\Q$base\E/[a-f0-9-]{36}$};
@@ -173,11 +205,22 @@ sub bind_route {
     make_path($base, { mode => 0700 });
     die "Unsafe credential owner\n" unless (stat($base))[4] == $<;
     chmod(0700, $base) or die "credential permissions: $!";
-    my $tmp = "$file.$$.tmp";
-    sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
-    print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";
-    rename($tmp, $file) or die "credential rename failed: $!";
+    # One run's proof at a time, newest run wins: a write overtaken by a replacement (the run started after it) leaves the
+    # replacement's file in place rather than putting a revoked credential back. The lock makes the read, compare and
+    # rename one step against the replacement's own write.
+    sysopen(my $lock, "$file.lock", O_WRONLY | O_CREAT, 0600) or die "credential lock failed: $!";
+    chmod(0600, "$file.lock");
+    flock($lock, LOCK_EX) or die "credential lock: $!";
+    if (newer_than($file, $r)) {
+      my $tmp = "$file.$$.tmp";
+      sysopen(my $f, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or die "credential creation failed: $!";
+      print $f JSON::PP->new->canonical->encode($r); close $f or die "credential write failed: $!";
+      rename($tmp, $file) or die "credential rename failed: $!";
+    } else { $wrote = 0 }
+    flock($lock, LOCK_UN);
+    close $lock;
   }
+  print $wrote ? "bound\n" : "superseded\n";
 }
 
 unless (caller) {

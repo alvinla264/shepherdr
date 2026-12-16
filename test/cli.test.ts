@@ -228,6 +228,39 @@ describe.if(perl)('a session owns its command route', () => {
     }
   })
 
+  test("a write overtaken by a newer run leaves that run's credential in place", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'shep-overtaken-'))
+    const file = join(home, '.shepherdr', 'helper', 'credentials', '11111111-1111-4111-8111-111111111111')
+    const owner = spawn('/bin/sleep', ['20'], { stdio: 'ignore' })
+    // one attempt: the run it is for (started), when it was made (at), and which attempt of this worker it is (seq)
+    const bindWith = (started: number, capability: string, seq: number, at = started) =>
+      spawnSync('perl', [router, '--bind', String(owner.pid), JSON.stringify({ chat: 'SHE-9/Agent', url: 'http://127.0.0.1:7787', capability, credentialFile: file, started, at, seq })], { env: { ...process.env, HOME: home } })
+    const bind = (started: number, capability: string) => bindWith(started, capability, 1)
+    try {
+      // the run a restart replaced wrote first, then the replacement; then the replaced one's write lands late
+      expect(bind(2000, 'newer').stdout.toString()).toContain('bound')
+      expect(bind(1000, 'older').stdout.toString()).toContain('superseded')
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'newer', started: 2000 })
+      // a run that really is newer still replaces it
+      expect(bind(3000, 'newest').status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'newest', started: 3000 })
+      // the same run asking again always writes: its proof is one per run, so its own files are never 'older' than itself
+      expect(bindWith(3000, 'again', 5).status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'again', seq: 5 })
+      // after a worker restart the attempt sequence starts again, and the run's start time has not moved: the attempt's own
+      // clock is what says the new worker's write is the newer one, so a live run is not left with a dead proof
+      expect(bindWith(3000, 'next-worker', 1, 9000).status).toBe(0)
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ capability: 'next-worker', seq: 1 })
+      // the ordering is what the write holds while it compares and renames
+      expect(existsSync(`${file}.lock`)).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => {
+        owner.once('exit', () => resolve())
+        owner.kill()
+      })
+    }
+  })
+
   test('a route left at a reused pid does not claim the new process', async () => {
     const local = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ out: 'local target\n', code: 0 }) })
     const home = mkdtempSync(join(tmpdir(), 'shep-reused-'))
