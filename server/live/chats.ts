@@ -5,13 +5,13 @@ import { rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { apart, cardMessage, QUESTION_DISMISSED, type ActivityAnswer, type ActivityAsk, type AgentRuntime, type Chat, type ChatControls, type ChatHistory, type ChatHistoryPage, type ArtifactPost, type ExchangeNote, type Job, type Message, type Question, type Reaction, type SecretAsk, type UpdateCard } from '../../shared/types.ts'
 import { HOME, readJson, writeJson } from '../store.ts'
-import { stripHidden, type Agents, type OutItem } from './agents.ts'
+import { stripHidden, type Agents, type AgentRecord, type OutItem } from './agents.ts'
 import { agentLines, excerpt, findQuoted, markerSoFar, parseBrowserNotes, parseMentionIn, parseReply, parseUserLine, userLines, yours, type Parsed } from './chatlines.ts'
 import { shortUrl } from '../../shared/browser.ts'
 import { herdr } from './herdr.ts'
 import { capturedTranscript, privateRuntimePath } from './autopilot-sandbox.ts'
 import { homedir } from 'node:os'
-import { logKind } from './readers/find.ts'
+import { logKind, piLogHeader, piSessionIdFromName } from './readers/find.ts'
 import { FileHistory, HISTORY_RECENT, type PiPosition } from './readers/history.ts'
 import { historyAdapter } from './readers/history-adapters.ts'
 import type { LogEvent } from './readers/types.ts'
@@ -423,10 +423,27 @@ export class Chats {
     return changed
   }
 
+  /** A linked Pi transcript stays unless positive evidence says another chat owns it: its own current/owned/active session
+   *  always stays, and an unknown or legacy transcript is kept rather than guessed foreign by path or time. */
+  private linkedPiLog(key: string, r: AgentRecord, file: string): boolean {
+    if ((logKind(file) ?? r.kind) !== 'pi') return true
+    const h = piLogHeader(file)
+    if (!h?.id) return true
+    const active = this.agents.info(key)?.agent_session
+    const activeId = active?.kind === 'id' ? active.value
+      : active?.kind === 'path' ? piLogHeader(active.value)?.id ?? piSessionIdFromName(active.value) : undefined
+    // this chat's own session/history/active transcript stays; absence from the ledger alone never proves a log foreign
+    if (h.id === r.sessionId || r.ownedSessions?.includes(h.id) || activeId === h.id) return true
+    // positive evidence another chat owns the session removes an ambiguous legacy link from this chat
+    return !this.agents.sessionOwner?.(h.id, key)
+  }
+
   private files(key: string): string[] {
-    return (this.agents.record(key)?.logs ?? []).filter((f) => {
+    const r = this.agents.record(key)
+    return (r?.logs ?? []).filter((f) => {
       const home = f.match(/^(.*\/autopilot-runtime\/[^/]+\/[^/]+\/captures)\//)?.[1]
-      return !home || !!privateRuntimePath(home, f)
+      if (home && !privateRuntimePath(home, f)) return false
+      return !r || this.linkedPiLog(key, r, f)
     })
   }
 

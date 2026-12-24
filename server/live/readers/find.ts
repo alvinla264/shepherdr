@@ -152,6 +152,106 @@ export function piSessionDir(cwd: string): string {
 /** the newest pi session log for this cwd, changed at or after sinceMs */
 export const findPiLog = (cwd: string, sinceMs?: number) => newestLog(piSessionDir(cwd), sinceMs)
 
+/** every pi session log for this cwd changed at or after sinceMs, newest first */
+export function findPiLogsSince(cwd: string, sinceMs = 0): string[] {
+  const dir = piSessionDir(cwd)
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const files: { f: string; m: number }[] = []
+  for (const n of names) {
+    if (!n.endsWith('.jsonl')) continue
+    const f = join(dir, n)
+    try {
+      const m = statSync(f).mtimeMs
+      if (m >= sinceMs) files.push({ f, m })
+    } catch {}
+  }
+  return files.sort((a, b) => b.m - a.m).map((x) => x.f)
+}
+
+/** a Pi session log's own header (session version 3): the id and cwd it says it belongs to, plus when it started */
+export function piLogHeader(file: string): { id: string; cwd?: string; at?: number; parent?: string } | undefined {
+  try {
+    const h = JSON.parse(firstLine(file, 128 << 10) ?? '')
+    if (h?.type !== 'session' || typeof h.id !== 'string' || !h.id) return undefined
+    const at = typeof h.timestamp === 'string' ? Date.parse(h.timestamp) : NaN
+    return { id: h.id, ...(typeof h.cwd === 'string' ? { cwd: h.cwd } : {}), ...(Number.isFinite(at) ? { at } : {}), ...(typeof h.parentSession === 'string' ? { parent: h.parentSession } : {}) }
+  } catch {
+    return undefined
+  }
+}
+
+/** the session id in a Pi log's path (`<time>_<id>.jsonl`), without reading it (for a path only on another machine) */
+export function piSessionIdFromName(file: string): string | undefined {
+  const base = file.slice(file.lastIndexOf('/') + 1)
+  if (!base.endsWith('.jsonl')) return undefined
+  const i = base.indexOf('_')
+  return (i >= 0 ? base.slice(i + 1) : base).slice(0, -6) || undefined
+}
+
+/** user texts with their timestamps in a Pi transcript (head and tail bounded), for matching what this chat sent after /new or /resume */
+export function piUserTexts(file: string, span = 512 << 10): { text: string; at: number }[] {
+  let fd: number
+  let size: number
+  try {
+    fd = openSync(file, 'r')
+    size = statSync(file).size
+  } catch {
+    return []
+  }
+  try {
+    const pieces: string[] = []
+    const readAt = (pos: number, len: number) => {
+      if (len <= 0) return
+      const buf = Buffer.alloc(len)
+      const got = readSync(fd, buf, 0, len, pos)
+      if (got > 0) pieces.push(buf.toString('utf8', 0, got))
+    }
+    readAt(0, Math.min(size, span))
+    if (size > span) readAt(Math.max(0, size - span), span)
+    const out: { text: string; at: number }[] = []
+    for (const piece of pieces) {
+      for (const line of piece.split('\n')) {
+        try {
+          const l = JSON.parse(line)
+          if (l?.type !== 'message' || l.message?.role !== 'user') continue
+          const c = l.message.content
+          const texts = typeof c === 'string' ? [c] : Array.isArray(c) ? c.filter((b: any) => b?.type === 'text' && typeof b.text === 'string').map((b: any) => b.text) : []
+          const t = texts.join('\n\n').trim()
+          const at = Date.parse(l.timestamp ?? '') || (typeof l.message?.timestamp === 'number' ? l.message.timestamp : 0)
+          if (t) out.push({ text: t, at })
+        } catch {}
+      }
+    }
+    return out
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** the Pi log for one exact session id in this cwd, only when its own header proves it is that session */
+export function findPiLogById(cwd: string, id: string): string | undefined {
+  if (!id) return undefined
+  const dir = piSessionDir(cwd)
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return undefined
+  }
+  for (const n of names) {
+    if (!n.endsWith('.jsonl') || !n.endsWith(`${id}.jsonl`)) continue
+    const f = join(dir, n)
+    const h = piLogHeader(f)
+    if (h?.id === id && (!h.cwd || trimSlash(h.cwd) === trimSlash(cwd))) return f
+  }
+  return undefined
+}
+
 /** Runtime log discovery, also used to decide which kinds can supply chat. */
 export const LOG_FINDERS: Record<string, (cwd: string, sinceMs?: number) => string | undefined> = {
   claude: findClaudeLog,
