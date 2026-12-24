@@ -14,7 +14,7 @@ import type { AgentRuntime, TermScreen } from '../../shared/types.ts'
 import { herdr, Subscription, type AgentInfo, type AgentStatus, type HerdrError, type HerdrEvent, type ProcessInfo } from './herdr.ts'
 import { missingWords, paneProgram, paneState, PaneMissing, waitsForAgent, type PaneLook, type PaneState } from './pane.ts'
 import { ClaudeSessions, Reviewers, screenBackground, sessionBackground, type Background } from './readers/background.ts'
-import { claudeHome, claudeLogPath, findClaudeLog, findCodexLog, findLog, findPiLog, logKind, mainCodexLog } from './readers/find.ts'
+import { claudeHome, claudeLogPath, findClaudeLog, findCodexLog, findLog, findPiLogById, findPiLogsSince, logKind, mainCodexLog, piLogHeader, piUserTexts } from './readers/find.ts'
 import { effortFor, modelArg } from './models.ts'
 import { tag } from './chatlines.ts'
 import { hookSettings, HookLogs, type Said } from './readers/hooks.ts'
@@ -200,6 +200,9 @@ export interface AgentRecord {
   logs: string[]
   /** the CLI's own session id (claude, pi), for resuming */
   sessionId?: string
+  /** session ids this chat positively owns (launched or resumed by Shepherdr, reported active by herdr, or switched to by
+   *  its own session command). Absent on records written before this was kept: their linked Pi logs stay unverified. */
+  ownedSessions?: string[]
   /** the herdr pane this run was started in: a look at it never takes an agent of the same name in another pane for it */
   startedPane?: string
   started: number
@@ -1192,10 +1195,74 @@ export class Agents extends Emitter<Events> {
     if (status !== 'gone') this.emit('logs', key)
   }
 
+  /** Add a session id this chat positively owns. An older record keeps only the session it was known to run; its other
+   *  linked logs stay unverified and are not treated as owned. */
+  private ownSession(r: AgentRecord, id?: string): boolean {
+    if (!id) return false
+    if (!r.ownedSessions) r.ownedSessions = r.sessionId ? [r.sessionId] : []
+    if (r.ownedSessions.includes(id)) return false
+    r.ownedSessions.push(id)
+    return true
+  }
+
+  /** an isolated Pi transcript in this run's captures, only when its own header names the session */
+  private findIsolatedPiLogById(r: AgentRecord, id: string): string | undefined {
+    const root = r.isolation?.captures
+    if (!root || !id) return undefined
+    const dir = join(root, '.pi/agent/sessions')
+    if (!privateRuntimePath(root, dir)) return undefined
+    try {
+      const files = Array.from(new Bun.Glob('**/*.jsonl').scanSync({ cwd: dir, absolute: true, onlyFiles: true, throwErrorOnBrokenSymlink: false }))
+        .filter((f) => privateRuntimePath(root, f) && f.endsWith(`${id}.jsonl`))
+      for (const f of files) if (piLogHeader(f)?.id === id) return f
+    } catch {}
+    return undefined
+  }
+
+  /** the other chat that positively owns this session id, if one does */
+  sessionOwner(id: string, key: string): string | undefined {
+    return Object.entries(this.records).find(([k, o]) => k !== key && (o.sessionId === id || o.ownedSessions?.includes(id)))?.[0]
+  }
+
+  private sameCwd(a: string, b: string) {
+    return a.replace(/[/\\]+$/, '') === b.replace(/[/\\]+$/, '')
+  }
+
+  /** Attach a Pi log only when its own header names the session this chat owns (or herdr says is its active session). */
+  private attachPiLog(r: AgentRecord, file: string, id: string, activate: boolean): boolean {
+    if (!file || !id) return false
+    const h = piLogHeader(file)
+    if (!h || h.id !== id) return false
+    if (!r.isolation && h.cwd && !this.sameCwd(h.cwd, r.cwd)) return false
+    // another chat's claim does not override this chat's own history or herdr's active-session evidence for it
+    if (this.sessionOwner(id, r.key) && !activate && r.sessionId !== id && !r.ownedSessions?.includes(id)) return false
+    const added = addLog(r, file)
+    const owned = this.ownSession(r, id)
+    const current = activate && r.sessionId !== id
+    if (current) r.sessionId = id
+    if (!added && !owned && !current) return false
+    this.save()
+    this.emit('logs', r.key)
+    return true
+  }
+
   private learnSession(key: string, a?: AgentInfo) {
     const r = this.records[key]
     const s = a?.agent_session
     if (!r || !s) return
+    if (r.kind === 'pi') {
+      if (s.kind === 'path') {
+        const f = r.isolation ? this.isolatedPath(r, s.value) : mirrored(s.value)
+        const h = f ? piLogHeader(f) : undefined
+        if (h?.id) this.attachPiLog(r, f, h.id, true)
+        return
+      }
+      if (s.kind === 'id') {
+        const f = r.isolation ? this.findIsolatedPiLogById(r, s.value) : findPiLogById(r.cwd, s.value)
+        if (f) this.attachPiLog(r, f, s.value, true)
+        return
+      }
+    }
     if (s.kind === 'path' && addLog(r, r.isolation ? this.isolatedPath(r, s.value) : mirrored(s.value))) {
       this.save()
       this.emit('logs', key)
@@ -1226,20 +1293,56 @@ export class Agents extends Emitter<Events> {
 
   /** after a command that may start another session (/new, /clear, /resume), for an agent whose hooks don't say so: its
    *  CLI's newest log changed since then, once it is one the chat doesn't read yet */
-  follow(key: string, since: number) {
+  follow(key: string, since: number, delays = [1500, 5000, 15000, 60000, 180000]) {
     const r = this.records[key]
     if (!r || (r.kind === 'claude' && r.hooks)) return
     const look = () => {
+      if (r.kind === 'pi') {
+        const now = this.records[key]
+        if (!now) return
+        // herdr's Pi integration reports the active session path/id: that is direct evidence of the session the command
+        // opened. If its file is not written yet (a fresh /new writes it at the next message), wait for a later look.
+        const active = this.info(key)?.agent_session
+        if (active?.kind === 'path') {
+          const f = now.isolation ? this.isolatedPath(now, active.value) : mirrored(active.value)
+          const h = f ? piLogHeader(f) : undefined
+          if (h?.id) this.attachPiLog(now, f, h.id, true)
+          return
+        }
+        if (active?.kind === 'id') {
+          const f = now.isolation ? this.findIsolatedPiLogById(now, active.value) : findPiLogById(now.cwd, active.value)
+          if (f) this.attachPiLog(now, f, active.value, true)
+          return
+        }
+        // without herdr naming it, only positive evidence can switch: an owned history session (/resume), or a transcript
+        // that contains words Shepherdr itself sent to this chat after the command (/new or /resume once the next message
+        // lands). Never pick an unknown Pi log by directory freshness or a helper fork by shared parentage.
+        if (now.isolation) return
+        const owned = (id: string) => id === now.sessionId || !!now.ownedSessions?.includes(id)
+        const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
+        const sent = new Set(this.typedSince(key, since - 50).map((o) => norm(o.text)).filter(Boolean))
+        const spokeTo = (f: string) => sent.size > 0 && piUserTexts(f).some((e) => e.at >= since - 100 && sent.has(norm(e.text)))
+        const candidates = findPiLogsSince(now.cwd, since - 1000)
+          .map((f) => ({ f, h: piLogHeader(f) }))
+          .filter((x): x is { f: string; h: NonNullable<ReturnType<typeof piLogHeader>> } => !!x.h && (!x.h.cwd || this.sameCwd(x.h.cwd, now.cwd)) && !this.sessionOwner(x.h.id, key))
+        const ownedPick = candidates.find((x) => owned(x.h.id))
+        if (ownedPick) { this.attachPiLog(now, ownedPick.f, ownedPick.h.id, true); return }
+        // a message this chat sent may also have gone to a same-cwd helper: only follow the transcript when exactly one
+        // candidate matches, otherwise leave ownership ambiguous instead of guessing by freshness
+        const matched = candidates.filter((x) => spokeTo(x.f))
+        if (matched.length === 1) this.attachPiLog(now, matched[0]!.f, matched[0]!.h.id, true)
+        return
+      }
       if (r.isolation) { this.discoverLog(key); return }
       const f = findLog(r.kind, r.cwd, since - 1000)
       if (!f || !addLog(r, f)) return
-      // Claude Code and pi resume by the id in its name; Codex by its last log
+      // Claude Code resumes by the id in its name; Codex by its last log
       if (r.kind !== 'codex') r.sessionId = f.match(/([0-9a-f-]{36})\.jsonl$/)?.[1] ?? r.sessionId
       this.save()
       this.emit('logs', key)
     }
     // a menu it opened (Codex's /new asks where) may be answered a while later
-    for (const ms of [1500, 5000, 15000, 60000, 180000]) setTimeout(look, ms)
+    for (const ms of delays) setTimeout(look, ms)
   }
 
   private isolatedPath(r: AgentRecord, file: string) {
@@ -1255,6 +1358,11 @@ export class Agents extends Emitter<Events> {
     if (!r) return
     const since = r.started - 5000
     if (r.isolation) {
+      if (r.kind === 'pi') {
+        const f = r.sessionId ? this.findIsolatedPiLogById(r, r.sessionId) : undefined
+        if (f) this.attachPiLog(r, f, r.sessionId!, false)
+        return
+      }
       const dir = join(r.isolation.captures ?? r.isolation.home, r.kind === 'claude' ? '.claude/projects' : r.kind === 'codex' ? '.codex/sessions' : '.pi/agent/sessions')
       if (!r.isolation.captures || !privateRuntimePath(r.isolation.captures, dir)) return
       const files = Array.from(new Bun.Glob('**/*.jsonl').scanSync({ cwd: dir, absolute: true, onlyFiles: true, throwErrorOnBrokenSymlink: false })).filter((f) => privateRuntimePath(r.isolation!.captures!, f) && statSync(f).mtimeMs >= since).sort((a,b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
@@ -1262,7 +1370,14 @@ export class Agents extends Emitter<Events> {
       if (f && addLog(r, f)) { this.save(); this.emit('logs', key) }
       return
     }
-    const f = r.kind === 'claude' ? (r.sessionId ? claudeLogPath(r.cwd, r.sessionId) : findClaudeLog(r.cwd, since)) : r.kind === 'codex' ? findCodexLog(r.cwd, since) : r.kind === 'pi' ? findPiLog(r.cwd, since) : undefined
+    if (r.kind === 'pi') {
+      // only the exact session this chat owns: another Pi in the same folder (a helper) is never the coordinator by freshness
+      const id = r.sessionId
+      const f = id ? findPiLogById(r.cwd, id) : undefined
+      if (f) this.attachPiLog(r, f, id!, false)
+      return
+    }
+    const f = r.kind === 'claude' ? (r.sessionId ? claudeLogPath(r.cwd, r.sessionId) : findClaudeLog(r.cwd, since)) : r.kind === 'codex' ? findCodexLog(r.cwd, since) : undefined
     if (f && addLog(r, f)) {
       this.save()
       this.emit('logs', key)
@@ -1365,6 +1480,7 @@ export class Agents extends Emitter<Events> {
     // would pass today
     r.launch = launchOf(r)
     if (!resume) r.sessionId = r.kind === 'codex' ? undefined : randomUUID()
+    if (r.kind === 'pi' && r.sessionId) this.ownSession(r, r.sessionId)
     // a run of its own: what its hooks record starts over
     if (r.hooks) this.hooks.forget(mirrored(r.hooks))
     r.hooks = undefined
